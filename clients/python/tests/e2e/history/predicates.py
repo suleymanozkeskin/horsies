@@ -6,12 +6,17 @@ two different sources: the history event order, the ledger row order and the fen
 
 from __future__ import annotations
 
-import dataclasses
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Final
 
+from tests.e2e.history.findings import CheckReport, Finding, SubjectCount, by_scenario, evidence
+from tests.e2e.history.predicates_calls import (
+    check_maybe_resolved_one_way,
+    check_no_accepted_run_lost,
+    check_signals_once,
+    subjects_of_calls,
+)
 from tests.e2e.history.form import (
     Answer,
     Attempt,
@@ -29,7 +34,10 @@ from tests.e2e.history.form import (
     HistoryRunEnd,
     Record,
     RunForm,
+    RunSeenEnded,
+    RunSeenOpen,
     RunStarted,
+    Setting,
     SignalAccepted,
     SignalConsumed,
     SignalNotConsumedAtEnd,
@@ -38,6 +46,7 @@ from tests.e2e.history.form import (
     StateOutcome,
     StepRead,
     StepRecorded,
+    TaskPolicy,
     WaitOutcome,
     WakeUpEnd,
 )
@@ -49,7 +58,11 @@ PREDICATE_NAMES: Final = (
     'legal_end_order',
     'no_steps_after_stop',
     'bounded_wake_ups',
+    'no_accepted_run_lost',
+    'maybe_resolved_one_way',
+    'signals_once',
 )
+"""Every predicate, in report order. The last three read the calls of a long run (`predicates_calls`)."""
 
 WAKE_UP_FACTOR: Final = 2
 """From the generated-program design: wake-ups of a run are at most twice its wake causes."""
@@ -96,6 +109,9 @@ LOSS_END_CODES: Final[frozenset[str]] = frozenset({
 })
 """The codes of `PROCESS_LOSS_CODES`, as texts: the history form holds no member of the package."""
 
+RUN_ENDING_ATTEMPT_ENDS: Final[frozenset[str]] = frozenset({'completed', 'cancelled'})
+"""The `end_kind` words of an attempt that end its task run (`recorder._attempt_raw`): no attempt follows one."""
+
 TERMINAL_STEP_STATES: Final[frozenset[str]] = frozenset({
     'SUCCEEDED',
     'FAILED',
@@ -103,56 +119,6 @@ TERMINAL_STEP_STATES: Final[frozenset[str]] = frozenset({
     'CANCELLED',
     'KEPT_RUNNING',
 })
-
-
-@dataclass(frozen=True, slots=True)
-class Finding:
-    """One broken predicate with its evidence."""
-
-    predicate: str
-    scenario: str
-    subject: str
-    expected: str
-    observed: str
-    evidence: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class CheckReport:
-    """The result of one checker run."""
-
-    findings: tuple[Finding, ...]
-    records: int
-    scenarios: int
-
-    @property
-    def clean(self) -> bool:
-        return not self.findings
-
-    def lines(self) -> list[str]:
-        lines: list[str] = []
-        for finding in self.findings:
-            lines.append(
-                f'{finding.predicate}: {finding.scenario}: {finding.subject}: '
-                f'expected {finding.expected}, observed {finding.observed}'
-            )
-            for item in finding.evidence:
-                lines.append(f'  evidence: {item}')
-        return lines
-
-
-def _by_scenario(records: tuple[Record, ...]) -> dict[str, list[Record]]:
-    result: dict[str, list[Record]] = defaultdict(list)
-    for record in records:
-        result[record.scenario].append(record)
-    return result
-
-
-def _evidence(record: Record) -> str:
-    detail = record.detail
-    values = dataclasses.asdict(detail)
-    facts = ', '.join(f'{key}={value!r}' for key, value in values.items() if value is not None)
-    return f'{record.source.value}#{record.source_order} {type(detail).__name__}({facts})'
 
 
 def _history_run_id(record: Record) -> str | None:
@@ -209,7 +175,7 @@ def _effect_groups(scenario: str, items: list[Record]) -> tuple[EffectGroups, li
                 if key in applied:
                     findings.append(Finding(
                         'effects_once', scenario, f'{effect.effect} {effect.key}', 'one applied effect',
-                        'two applied effect records', (_evidence(applied[key][1]), _evidence(record)),
+                        'two applied effect records', (evidence(applied[key][1]), evidence(record)),
                     ))
                 else:
                     applied[key] = (effect, record)
@@ -219,7 +185,7 @@ def _effect_groups(scenario: str, items: list[Record]) -> tuple[EffectGroups, li
                 refusals.append((refusal, record))
             case Effect(detail=EffectFence() as fence):
                 fences[fence.operation_key] = fence.fence
-            case Call() | Answer() | Attempt() | End():
+            case Call() | Answer() | Attempt() | End() | Setting():
                 pass
             case Effect():
                 raise AssertionError(f'an effect record with a detail that this check does not know: {record}')
@@ -237,7 +203,7 @@ def _repeat_findings(
         if key not in applied:
             findings.append(Finding(
                 'effects_once', scenario, f'{repeat.effect} {repeat.key}', 'a first apply before the repeat',
-                'repeat without an applied effect', (_evidence(record),),
+                'repeat without an applied effect', (evidence(record),),
             ))
             continue
         effect, first_record = applied[key]
@@ -245,20 +211,20 @@ def _repeat_findings(
             findings.append(Finding(
                 'effects_once', scenario, f'{repeat.effect} {repeat.key}',
                 f'operation key {effect.operation_key}', f'operation key {repeat.operation_key}',
-                (_evidence(first_record), _evidence(record)),
+                (evidence(first_record), evidence(record)),
             ))
         previous_attempt, previous_token = latest[key]
         if repeat.attempt <= previous_attempt:
             findings.append(Finding(
                 'effects_once', scenario, f'{repeat.effect} {repeat.key}',
                 f'attempt above {previous_attempt}', f'attempt {repeat.attempt}',
-                (_evidence(first_record), _evidence(record)),
+                (evidence(first_record), evidence(record)),
             ))
         if repeat.fencing_token <= previous_token:
             findings.append(Finding(
                 'effects_once', scenario, f'{repeat.effect} {repeat.key}',
                 f'fencing token above {previous_token}', f'fencing token {repeat.fencing_token}',
-                (_evidence(first_record), _evidence(record)),
+                (evidence(first_record), evidence(record)),
             ))
         latest[key] = (max(previous_attempt, repeat.attempt), max(previous_token, repeat.fencing_token))
         key_starts = starts.get(repeat.operation_key, [])
@@ -268,7 +234,7 @@ def _repeat_findings(
             findings.append(Finding(
                 'effects_once', scenario, f'{repeat.effect} {repeat.key}',
                 f'a body start at attempt {repeat.attempt} token {repeat.fencing_token}', 'no matching body start',
-                (_evidence(record),),
+                (evidence(record),),
             ))
     return findings
 
@@ -283,7 +249,7 @@ def _refusal_findings(
         if key not in applied:
             findings.append(Finding(
                 'effects_once', scenario, f'{refusal.effect} {refusal.key}', 'a refusal of an applied effect',
-                'no applied effect for the refusal', (_evidence(record),),
+                'no applied effect for the refusal', (evidence(record),),
             ))
             continue
         effect, first_record = applied[key]
@@ -291,7 +257,7 @@ def _refusal_findings(
             findings.append(Finding(
                 'effects_once', scenario, f'{refusal.effect} {refusal.key}',
                 f'operation key {effect.operation_key}', f'operation key {refusal.operation_key}',
-                (_evidence(first_record), _evidence(record)),
+                (evidence(first_record), evidence(record)),
             ))
         fence = fences.get(refusal.operation_key)
         if refusal.fencing_token >= effect.fencing_token or refusal.attempt >= effect.attempt:
@@ -299,13 +265,100 @@ def _refusal_findings(
                 'effects_once', scenario, f'{refusal.effect} {refusal.key}',
                 f'token below {effect.fencing_token} and attempt below {effect.attempt}',
                 f'token {refusal.fencing_token}, attempt {refusal.attempt}',
-                (_evidence(first_record), _evidence(record)),
+                (evidence(first_record), evidence(record)),
             ))
         if fence is not None and refusal.fencing_token >= fence:
             findings.append(Finding(
                 'effects_once', scenario, f'{refusal.effect} {refusal.key}',
                 f'fencing token below the fence {fence}', f'fencing token {refusal.fencing_token}',
-                (_evidence(record),),
+                (evidence(record),),
+            ))
+    return findings
+
+
+def _policies(items: list[Record]) -> dict[str, TaskPolicy]:
+    """The retry policy of each task of a long-run program, by task name; empty for a scenario capture."""
+    return {record.detail.task_name: record.detail for record in items if isinstance(record.detail, TaskPolicy)}
+
+
+def _last_attempts(items: list[Record]) -> dict[str, dict[int, AttemptFact]]:
+    """The engine's attempts of each task run, by number."""
+    attempts: dict[str, dict[int, AttemptFact]] = defaultdict(dict)
+    for record in items:
+        if isinstance(record.detail, AttemptFact):
+            attempts[record.detail.task_run_id][record.detail.number] = record.detail
+    return attempts
+
+
+def _apply_allowed(policy: TaskPolicy, number: int, attempts: dict[int, AttemptFact]) -> str | None:
+    """What attempt `number` ended with when the retry policy does not allow its apply; None when it allows it, or when
+    the engine lists no such attempt (`growing_fencing_tokens` reports that body start). An apply by the last attempt
+    is allowed; an apply by an earlier one only when that attempt ended with a loss that the policy retries (the
+    allowance of a lost end: the next attempt may apply the effect once more)."""
+    if number == max(attempts):
+        return None
+    attempt = attempts.get(number)
+    if attempt is None:
+        return None  # growing_fencing_tokens reports a body start whose attempt the engine does not list
+    if attempt.state == 'ended' and attempt.end_code in policy.retried_codes:
+        return None
+    return f'attempt {number} {attempt.state} {attempt.end_kind} {attempt.end_code}'
+
+
+def _retry_policy_findings(scenario: str, items: list[Record]) -> list[Finding]:
+    """Each apply of a task of a long-run program fits the retry policy of its task, and a completed run applied its
+    effect. A history with no task policy (a scenario capture) has nothing to check here."""
+    policies = _policies(items)
+    if not policies:
+        return []
+    attempts = _last_attempts(items)
+    runs_of_key: dict[str, str] = {}
+    starts: dict[str, list[Record]] = defaultdict(list)
+    for record in items:
+        if isinstance(record.detail, BodyStart) and record.detail.task_run_id is not None:
+            runs_of_key[record.detail.operation_key] = record.detail.task_run_id
+            starts[record.detail.task_run_id].append(record)
+    findings: list[Finding] = []
+    applied_keys: set[tuple[str, str]] = set()
+    for record in items:
+        match record.detail:
+            case EffectApplied(effect=effect, key=key, operation_key=operation_key, attempt=number) \
+                    | EffectRepeat(effect=effect, key=key, operation_key=operation_key, attempt=number):
+                applied_keys.add((effect, key))
+                run_id = runs_of_key.get(operation_key)
+                policy = policies.get(effect)
+                if policy is None or run_id is None or not attempts.get(run_id):
+                    continue
+                refused = _apply_allowed(policy, number, attempts[run_id])
+                if refused is not None:
+                    findings.append(Finding(
+                        'effects_once', scenario, f'{effect} {key}',
+                        f'an apply only by the last attempt, or after a loss that {effect} retries', refused,
+                        (evidence(record),),
+                    ))
+            case _:
+                pass
+    findings.extend(_completed_without_effect(scenario, policies, attempts, starts, applied_keys))
+    return findings
+
+
+def _completed_without_effect(
+    scenario: str, policies: dict[str, TaskPolicy], attempts: dict[str, dict[int, AttemptFact]],
+    starts: dict[str, list[Record]], applied_keys: set[tuple[str, str]],
+) -> list[Finding]:
+    """A task run of a long-run program whose last attempt completed has the effect of its key: its body applies the
+    effect before it returns."""
+    findings: list[Finding] = []
+    for run_id, run_starts in sorted(starts.items()):
+        numbers = attempts.get(run_id)
+        if not numbers or numbers[max(numbers)].end_kind != 'completed':
+            continue
+        start = run_starts[-1].detail
+        assert isinstance(start, BodyStart)
+        if start.body in policies and (start.body, start.key) not in applied_keys:
+            findings.append(Finding(
+                'effects_once', scenario, f'{start.body} {start.key}', 'the effect of a completed run',
+                'no applied effect', tuple(evidence(record) for record in run_starts),
             ))
     return findings
 
@@ -314,13 +367,14 @@ def _check_effects_scenario(scenario: str, items: list[Record]) -> list[Finding]
     (applied, repeats, refusals, fences, starts), findings = _effect_groups(scenario, items)
     findings.extend(_repeat_findings(scenario, applied, repeats, starts))
     findings.extend(_refusal_findings(scenario, applied, refusals, fences))
+    findings.extend(_retry_policy_findings(scenario, items))
     return findings
 
 
 def check_effects_once(records: tuple[Record, ...]) -> list[Finding]:
     """Each business effect is applied once; a repeat or refusal follows the documented fence rule."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_effects_scenario(scenario, items))
     return findings
 
@@ -370,7 +424,7 @@ def _workflow_end_findings(
     if len(ends) > 1:
         findings.append(Finding(
             'one_end_per_run', scenario, f'workflow run {run_id}', 'one end event',
-            f'{len(ends)} end events', tuple(_evidence(record) for record in ends),
+            f'{len(ends)} end events', tuple(evidence(record) for record in ends),
         ))
     if len(ends) == 1:
         end_detail = ends[0].detail
@@ -380,27 +434,27 @@ def _workflow_end_findings(
                 findings.append(Finding(
                     'one_end_per_run', scenario, f'workflow run {run_id}',
                     f'wait ended {end_detail.end}', f'wait ended={wait.ended} end={wait.end}',
-                    (_evidence(ends[0]), _evidence(record)),
+                    (evidence(ends[0]), evidence(record)),
                 ))
         for state, record in states:
             if not state.ended or state.end != end_detail.end:
                 findings.append(Finding(
                     'one_end_per_run', scenario, f'workflow run {run_id}',
                     f'state ended {end_detail.end}', f'state ended={state.ended} end={state.end}',
-                    (_evidence(ends[0]), _evidence(record)),
+                    (evidence(ends[0]), evidence(record)),
                 ))
         return findings
     for wait, record in waits:
         if wait.ended:
             findings.append(Finding(
                 'one_end_per_run', scenario, f'workflow run {run_id}', 'one end event after an ended wait',
-                'no end event', (_evidence(record),),
+                'no end event', (evidence(record),),
             ))
     for state, record in states:
         if state.ended:
             findings.append(Finding(
                 'one_end_per_run', scenario, f'workflow run {run_id}', 'one end event after an ended state',
-                'no end event', (_evidence(record),),
+                'no end event', (evidence(record),),
             ))
     return findings
 
@@ -417,39 +471,82 @@ def _task_end_findings(
         findings.append(Finding(
             'one_end_per_run', scenario, f'task run {run_id}',
             'wait and state agree on the end', 'wait ended, state open',
-            (_evidence(ended_waits[0][1]), _evidence(states[0][1])),
+            (evidence(ended_waits[0][1]), evidence(states[0][1])),
         ))
     if ended_states and waits and not ended_waits:
         findings.append(Finding(
             'one_end_per_run', scenario, f'task run {run_id}',
             'wait and state agree on the end', 'state ended, wait open',
-            (_evidence(ended_states[0][1]), _evidence(waits[0][1])),
+            (evidence(ended_states[0][1]), evidence(waits[0][1])),
         ))
     if ended_waits and ended_states and ended_waits[0][0].end != ended_states[0][0].end:
         findings.append(Finding(
             'one_end_per_run', scenario, f'task run {run_id}',
             f'wait and state end {ended_waits[0][0].end}', f'state end {ended_states[0][0].end}',
-            (_evidence(ended_waits[0][1]), _evidence(ended_states[0][1])),
+            (evidence(ended_waits[0][1]), evidence(ended_states[0][1])),
         ))
     if not (ended_waits or ended_states):
         return findings
     if attempts and attempts[-1][0].state != 'ended':
         findings.append(Finding(
             'one_end_per_run', scenario, f'task run {run_id}', 'last attempt ended',
-            f'last attempt state {attempts[-1][0].state}', (_evidence(attempts[-1][1]),),
+            f'last attempt state {attempts[-1][0].state}', (evidence(attempts[-1][1]),),
         ))
     for detail, record in attempts:
         if detail.state == 'open':
             findings.append(Finding(
                 'one_end_per_run', scenario, f'task run {run_id}', 'no open attempt at the task end',
-                f'attempt {detail.number} is open', (_evidence(record),),
+                f'attempt {detail.number} is open', (evidence(record),),
             ))
+    for (detail, record), (after, after_record) in zip(attempts, attempts[1:], strict=False):
+        if detail.end_kind in RUN_ENDING_ATTEMPT_ENDS:
+            findings.append(Finding(
+                'one_end_per_run', scenario, f'task run {run_id}', f'no attempt after an attempt that {detail.end_kind}',
+                f'attempt {after.number} after attempt {detail.number}', (evidence(record), evidence(after_record)),
+            ))
+    return findings
+
+
+def _sighting_findings(
+    scenario: str, items: list[Record], wait_by_run: dict[tuple[str, str], list[tuple[WaitOutcome, Record]]],
+) -> list[Finding]:
+    """An observer sees one end of a run: every sighting of an end equals the run's end in the final `wait` read, and
+    a run seen ended is never seen open later (the end is immutable)."""
+    final: dict[str, tuple[WaitOutcome, Record]] = {
+        run_id: reads[-1] for (_kind, run_id), reads in wait_by_run.items() if reads
+    }
+    sightings = sorted(
+        ((record.detail.at_ns, record) for record in items if isinstance(record.detail, RunSeenOpen | RunSeenEnded)),
+        key=lambda pair: pair[0],
+    )
+    findings: list[Finding] = []
+    seen_ended: dict[str, Record] = {}
+    for _at, record in sightings:
+        match record.detail:
+            case RunSeenEnded(run_id=run_id, end=end, outcome_class=outcome_class, reason_code=reason_code):
+                seen_ended.setdefault(run_id, record)
+                last = final.get(run_id)
+                if last is not None and (last[0].end, last[0].outcome_class, last[0].reason_code) != (
+                    end, outcome_class, reason_code,
+                ):
+                    findings.append(Finding(
+                        'one_end_per_run', scenario, f'run {run_id}',
+                        f'the end {last[0].end} {last[0].outcome_class} {last[0].reason_code} of the final read',
+                        f'an observer saw {end} {outcome_class} {reason_code}', (evidence(last[1]), evidence(record)),
+                    ))
+            case RunSeenOpen(run_id=run_id) if run_id in seen_ended:
+                findings.append(Finding(
+                    'one_end_per_run', scenario, f'run {run_id}', 'a run seen ended is never seen open again',
+                    'seen open after an end', (evidence(seen_ended[run_id]), evidence(record)),
+                ))
+            case _:
+                pass
     return findings
 
 
 def _check_one_end_scenario(scenario: str, items: list[Record]) -> list[Finding]:
     histories, workflow_ids, wait_by_run, state_by_run, attempts_by_run = _collect_run_reads(items)
-    findings: list[Finding] = []
+    findings: list[Finding] = _sighting_findings(scenario, items, wait_by_run)
     for run_id in sorted(workflow_ids):
         findings.extend(_workflow_end_findings(
             scenario, run_id, histories.get(run_id, []),
@@ -470,7 +567,7 @@ def _check_one_end_scenario(scenario: str, items: list[Record]) -> list[Finding]
 def check_one_end_per_run(records: tuple[Record, ...]) -> list[Finding]:
     """Every ended run has one end event and its read surfaces agree."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_one_end_scenario(scenario, items))
     return findings
 
@@ -484,7 +581,7 @@ def _body_start_findings(scenario: str, starts_by_body: dict[tuple[str, str], li
             findings.append(Finding(
                 'growing_fencing_tokens', scenario, f'body {body} {key}',
                 'one operation key across attempts', f'operation keys {sorted(operation_keys)}',
-                tuple(_evidence(record) for _, record in ordered),
+                tuple(evidence(record) for _, record in ordered),
             ))
         previous: tuple[BodyStart, Record] | None = None
         for detail, record in ordered:
@@ -494,13 +591,13 @@ def _body_start_findings(scenario: str, starts_by_body: dict[tuple[str, str], li
                     findings.append(Finding(
                         'growing_fencing_tokens', scenario, f'body {body} {key}',
                         f'attempt above {before.attempt}', f'attempt {detail.attempt}',
-                        (_evidence(previous[1]), _evidence(record)),
+                        (evidence(previous[1]), evidence(record)),
                     ))
                 if detail.fencing_token <= before.fencing_token:
                     findings.append(Finding(
                         'growing_fencing_tokens', scenario, f'body {body} {key}',
                         f'fencing token above {before.fencing_token}', f'fencing token {detail.fencing_token}',
-                        (_evidence(previous[1]), _evidence(record)),
+                        (evidence(previous[1]), evidence(record)),
                     ))
             previous = (detail, record)
     return findings
@@ -517,20 +614,20 @@ def _attempt_fact_findings(scenario: str, run_id: str, facts_items: list[tuple[A
                 findings.append(Finding(
                     'growing_fencing_tokens', scenario, f'task run {run_id}',
                     f'attempt above {before.number}', f'attempt {detail.number}',
-                    (_evidence(before_record), _evidence(record)),
+                    (evidence(before_record), evidence(record)),
                 ))
             elif detail.number == before.number and before.state != 'released_at_drain':
                 findings.append(Finding(
                     'growing_fencing_tokens', scenario, f'task run {run_id}',
                     f'attempt above {before.number} unless released at drain', f'attempt {detail.number} again',
-                    (_evidence(before_record), _evidence(record)),
+                    (evidence(before_record), evidence(record)),
                 ))
             elif detail.number > before.number and before.state == 'open':
                 findings.append(Finding(
                     'growing_fencing_tokens', scenario, f'task run {run_id}',
                     'the previous attempt ended before the next begins',
                     f'attempt {before.number} is open before attempt {detail.number}',
-                    (_evidence(before_record), _evidence(record)),
+                    (evidence(before_record), evidence(record)),
                 ))
             if (
                 before.state == 'ended' and before.ended_by == 'RECOVERY'
@@ -540,7 +637,7 @@ def _attempt_fact_findings(scenario: str, run_id: str, facts_items: list[tuple[A
                     'growing_fencing_tokens', scenario, f'task run {run_id}',
                     'a retry after a recovery loss runs on another worker',
                     f'worker {detail.worker} for attempts {before.number} and {detail.number}',
-                    (_evidence(before_record), _evidence(record)),
+                    (evidence(before_record), evidence(record)),
                 ))
         previous = (detail, record)
     return findings
@@ -566,17 +663,43 @@ def _check_growing_scenario(scenario: str, items: list[Record]) -> list[Finding]
                 findings.append(Finding(
                     'growing_fencing_tokens', scenario, f'task run {run_id}',
                     f'attempt {detail.attempt} in the engine attempts read', 'not present',
-                    (_evidence(record),),
+                    (evidence(record),),
                 ))
     for run_id, facts_items in sorted(attempts_by_run.items()):
         findings.extend(_attempt_fact_findings(scenario, run_id, facts_items))
+    findings.extend(_fence_findings(scenario, items))
+    return findings
+
+
+def _fence_findings(scenario: str, items: list[Record]) -> list[Finding]:
+    """The fence of an operation key is the highest token that took it: at least the token of each apply of that key.
+    An apply whose operation key has no fence record is not judged: a ledger may keep no fences."""
+    fences = {record.detail.operation_key: record for record in items if isinstance(record.detail, EffectFence)}
+    findings: list[Finding] = []
+    for record in items:
+        match record.detail:
+            case EffectApplied(operation_key=operation_key, fencing_token=token) \
+                    | EffectRepeat(operation_key=operation_key, fencing_token=token):
+                fence_record = fences.get(operation_key)
+                if fence_record is None:
+                    continue
+                fence = fence_record.detail
+                assert isinstance(fence, EffectFence)
+                if fence.fence < token:
+                    findings.append(Finding(
+                        'growing_fencing_tokens', scenario, f'operation key {operation_key}',
+                        f'a fence of at least {token}', f'fence {fence.fence}',
+                        (evidence(fence_record), evidence(record)),
+                    ))
+            case _:
+                pass
     return findings
 
 
 def check_growing_fencing_tokens(records: tuple[Record, ...]) -> list[Finding]:
     """Fencing tokens strictly grow per body key; attempts are unique, ordered and do not overlap."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_growing_scenario(scenario, items))
     return findings
 
@@ -593,7 +716,7 @@ def _signal_order_findings(scenario: str, run_id: str, events: list[Record]) -> 
                 findings.append(Finding(
                     'legal_end_order', scenario, f'workflow run {run_id}',
                     f'consumed signal {detail.signal} accepted before', 'no earlier acceptance',
-                    (_evidence(record),),
+                    (evidence(record),),
                 ))
             else:
                 accepted[detail.signal] -= 1
@@ -602,7 +725,7 @@ def _signal_order_findings(scenario: str, run_id: str, events: list[Record]) -> 
                 findings.append(Finding(
                     'legal_end_order', scenario, f'workflow run {run_id}',
                     f'left signal {detail.signal} accepted before', 'no earlier acceptance',
-                    (_evidence(record),),
+                    (evidence(record),),
                 ))
             else:
                 accepted[detail.signal] -= 1
@@ -611,7 +734,7 @@ def _signal_order_findings(scenario: str, run_id: str, events: list[Record]) -> 
         findings.append(Finding(
             'legal_end_order', scenario, f'workflow run {run_id}', 'every accepted signal resolved',
             f'unresolved {unresolved}',
-            tuple(_evidence(record) for record in events if isinstance(record.detail, SignalAccepted)),
+            tuple(evidence(record) for record in events if isinstance(record.detail, SignalAccepted)),
         ))
     return findings
 
@@ -627,14 +750,14 @@ def _graph_order_findings(
                 findings.append(Finding(
                     'legal_end_order', scenario, f'graph run {run_id}',
                     'node step end before the run end', f'step {detail.step} ended after the run end',
-                    (_evidence(end), _evidence(record)),
+                    (evidence(end), evidence(record)),
                 ))
     for detail, record in steps:
         if detail.state not in TERMINAL_STEP_STATES:
             findings.append(Finding(
                 'legal_end_order', scenario, f'graph run {run_id}',
                 f'node {detail.node or detail.step} terminal at the run end',
-                f'node state {detail.state}', (_evidence(end), _evidence(record)),
+                f'node state {detail.state}', (evidence(end), evidence(record)),
             ))
     return findings
 
@@ -647,19 +770,19 @@ def _event_order_findings(
     if not isinstance(first.detail, RunStarted):
         findings.append(Finding(
             'legal_end_order', scenario, f'workflow run {run_id}', 'run started first',
-            f'{_history_event_name(first)} first', (_evidence(first),),
+            f'{_history_event_name(first)} first', (evidence(first),),
         ))
     starts = [record for record in events if isinstance(record.detail, RunStarted)]
     if len(starts) != 1:
         findings.append(Finding(
             'legal_end_order', scenario, f'workflow run {run_id}', 'one start event',
-            f'{len(starts)} start events', tuple(_evidence(record) for record in starts),
+            f'{len(starts)} start events', tuple(evidence(record) for record in starts),
         ))
     ends = [record for record in events if isinstance(record.detail, HistoryRunEnd)]
     if len(ends) > 1:
         findings.append(Finding(
             'legal_end_order', scenario, f'workflow run {run_id}', 'one end event',
-            f'{len(ends)} end events', tuple(_evidence(record) for record in ends),
+            f'{len(ends)} end events', tuple(evidence(record) for record in ends),
         ))
     if len(ends) == 1:
         end_index = events.index(ends[0])
@@ -668,7 +791,7 @@ def _event_order_findings(
             findings.append(Finding(
                 'legal_end_order', scenario, f'workflow run {run_id}', 'only end-of-run events after the end',
                 f'{len(late)} events after the end',
-                tuple([_evidence(ends[0])] + [_evidence(record) for record in late]),
+                tuple([evidence(ends[0])] + [evidence(record) for record in late]),
             ))
         if form == 'graph':
             findings.extend(_graph_order_findings(scenario, run_id, events, ends[0], steps))
@@ -700,7 +823,7 @@ def check_legal_end_order(records: tuple[Record, ...]) -> list[Finding]:
     """Each workflow history follows the legal order: start first, signals before their resolution, one end, no work
     after it, and a graph ends only after its nodes are terminal."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_legal_order_scenario(scenario, items))
     return findings
 
@@ -726,7 +849,7 @@ def _check_no_steps_scenario(scenario: str, items: list[Record]) -> list[Finding
                     'no_steps_after_stop', scenario, f'workflow run {run_id}',
                     f'no new recorded call after the stop at event {stop_record.source_order}',
                     f'step {detail.step} recorded after the stop',
-                    (_evidence(stop_record), _evidence(record)),
+                    (evidence(stop_record), evidence(record)),
                 ))
                 seen_steps.add(detail.step)
     return findings
@@ -735,7 +858,7 @@ def _check_no_steps_scenario(scenario: str, items: list[Record]) -> list[Finding
 def check_no_steps_after_stop(records: tuple[Record, ...]) -> list[Finding]:
     """After an accepted stop, no recorded call of the run creates a new step."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_no_steps_scenario(scenario, items))
     return findings
 
@@ -756,7 +879,7 @@ def _check_bounded_wake_ups_scenario(scenario: str, items: list[Record]) -> list
                     findings.append(Finding(
                         'bounded_wake_ups', scenario, f'workflow run {run_id}',
                         f'generation above {before.generation}', f'generation {detail.generation}',
-                        (_evidence(before_record), _evidence(record)),
+                        (evidence(before_record), evidence(record)),
                     ))
             previous = (_, detail, record)
         causes = 1
@@ -773,7 +896,7 @@ def _check_bounded_wake_ups_scenario(scenario: str, items: list[Record]) -> list
             findings.append(Finding(
                 'bounded_wake_ups', scenario, f'workflow run {run_id}',
                 f'at most {bound} wake-ups for {causes} wake causes', f'{len(wake_ups)} wake-ups',
-                tuple(_evidence(record) for _, record in wake_ups[:4]),
+                tuple(evidence(record) for _, record in wake_ups[:4]),
             ))
     return findings
 
@@ -781,7 +904,7 @@ def _check_bounded_wake_ups_scenario(scenario: str, items: list[Record]) -> list
 def check_bounded_wake_ups(records: tuple[Record, ...]) -> list[Finding]:
     """Wake-up generations strictly grow and the wake-up count stays bounded by the run's wake causes."""
     findings: list[Finding] = []
-    for scenario, items in sorted(_by_scenario(records).items()):
+    for scenario, items in sorted(by_scenario(records).items()):
         findings.extend(_check_bounded_wake_ups_scenario(scenario, items))
     return findings
 
@@ -793,13 +916,54 @@ PREDICATES: Final[dict[str, Callable[[tuple[Record, ...]], list[Finding]]]] = {
     'legal_end_order': check_legal_end_order,
     'no_steps_after_stop': check_no_steps_after_stop,
     'bounded_wake_ups': check_bounded_wake_ups,
+    'no_accepted_run_lost': check_no_accepted_run_lost,
+    'maybe_resolved_one_way': check_maybe_resolved_one_way,
+    'signals_once': check_signals_once,
 }
 
 
+def _subjects_of_runs(records: tuple[Record, ...]) -> dict[str, int]:
+    """How many subjects the first six predicates check: effect keys, runs with an end read, body keys and task runs
+    with attempts, workflow runs with a history, runs with a stop, runs with wake-ups."""
+    effect_keys: set[tuple[str, str, str]] = set()
+    ended_runs: set[tuple[str, str]] = set()
+    token_subjects: set[tuple[str, str, str]] = set()
+    histories: set[tuple[str, str]] = set()
+    stopped: set[tuple[str, str]] = set()
+    woken: set[tuple[str, str]] = set()
+    for record in records:
+        scenario = record.scenario
+        match record.detail:
+            case EffectApplied(effect=effect, key=key) | EffectRepeat(effect=effect, key=key) \
+                    | EffectRefusal(effect=effect, key=key):
+                effect_keys.add((scenario, effect, key))
+            case WaitOutcome(run_id=run_id) | StateOutcome(run_id=run_id) | HistoryRunEnd(run_id=run_id):
+                ended_runs.add((scenario, run_id))
+            case BodyStart(body=body, key=key):
+                token_subjects.add((scenario, body, key))
+            case AttemptFact(task_run_id=run_id):
+                token_subjects.add((scenario, 'task run', run_id))
+            case StateChanged(run_id=run_id, cause=cause) if cause in STOP_CAUSES:
+                stopped.add((scenario, run_id))
+            case WakeUpEnd(run_id=run_id):
+                woken.add((scenario, run_id))
+            case _:
+                pass
+        run_id = _history_run_id(record)
+        if run_id is not None:
+            histories.add((scenario, run_id))
+    return {
+        'effects_once': len(effect_keys), 'one_end_per_run': len(ended_runs), 'growing_fencing_tokens': len(token_subjects),
+        'legal_end_order': len(histories), 'no_steps_after_stop': len(stopped), 'bounded_wake_ups': len(woken),
+    }
+
+
 def check_history(records: tuple[Record, ...]) -> CheckReport:
-    """Run every predicate over the whole history."""
+    """Run every predicate over the whole history, and count the subjects of each."""
     findings: list[Finding] = []
     for name in PREDICATE_NAMES:
         findings.extend(PREDICATES[name](records))
     scenarios = len({record.scenario for record in records})
-    return CheckReport(tuple(findings), len(records), scenarios)
+    counts = _subjects_of_runs(records) | subjects_of_calls(records)
+    subjects = tuple(SubjectCount(name, counts[name]) for name in PREDICATE_NAMES)
+    return CheckReport(tuple(findings), len(records), scenarios, subjects)
