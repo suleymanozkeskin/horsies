@@ -127,19 +127,26 @@ def _fault(item: Mapping[str, Any]) -> FaultClaim:
 
 def _check_kinds(claims: tuple[Claim, ...], faults: tuple[FaultClaim, ...], manifest: Manifest) -> list[str]:
     row_ids = {entry.id for entry in manifest.entries if entry.runner is RunnerKind.HARNESS_ROW}
+    missing_ids = {entry.id for entry in manifest.entries if entry.runner is RunnerKind.MISSING}
     test_ids = {entry.id for entry in manifest.entries if entry.runner not in (RunnerKind.HARNESS_ROW, RunnerKind.MISSING)}
     wrong: list[str] = []
     for claim in claims:
         for client, proof in claim.proofs.items():
             for test in proof.tests:
-                if test in row_ids:
+                if test in missing_ids:
+                    wrong.append(f'{claim.id}: {client.value}.tests holds unbuilt entry {test}')
+                elif test in row_ids:
                     wrong.append(f'{claim.id}: {client.value}.tests holds fault row {test}')
             for row in proof.rows:
-                if row in test_ids:
+                if row in missing_ids:
+                    wrong.append(f'{claim.id}: {client.value}.rows holds unbuilt entry {row}')
+                elif row in test_ids:
                     wrong.append(f'{claim.id}: {client.value}.rows holds test {row}')
     for fault in faults:
         for row in fault.rows:
-            if row in test_ids:
+            if row in missing_ids:
+                wrong.append(f'{fault.section}: rows holds unbuilt entry {row}')
+            elif row in test_ids:
                 wrong.append(f'{fault.section}: rows holds test {row}')
     return wrong
 

@@ -296,22 +296,34 @@ def test_a_proof_in_a_list_of_the_other_kind_is_refused(tmp_path: Path, text: st
     assert expected in refused.error.cause
 
 
-def test_a_missing_manifest_entry_is_not_treated_as_a_test_in_rows(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        (
+            'fault = []\n[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\npython.tests = ["B4"]\npython.not_covered = ""\n',
+            'kept: python.tests holds unbuilt entry B4',
+        ),
+        (
+            'fault = []\n[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\npython.rows = ["B4"]\npython.not_covered = ""\n',
+            'kept: python.rows holds unbuilt entry B4',
+        ),
+        (
+            'claim = []\n[[fault]]\nsection = "Outage"\nfault = "f"\nresult = "r"\nrows = ["B4"]\n',
+            'Outage: rows holds unbuilt entry B4',
+        ),
+    ],
+)
+def test_a_missing_manifest_entry_is_refused_in_claims_and_faults(tmp_path: Path, text: str, expected: str) -> None:
     manifest = Manifest(
         version=1,
         guarantees=('L2',),
-        entries=(*_manifest().entries, _entry('L99-planned', RunnerKind.MISSING)),
+        entries=(*_manifest().entries, _entry('B4', RunnerKind.MISSING)),
     )
     path = tmp_path / 'claims.toml'
-    path.write_text(
-        '[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\n'
-        'python.rows = ["L99-planned"]\npython.not_covered = ""\n'
-        '[[fault]]\nsection = "Outage"\nfault = "f"\nresult = "r"\nrows = ["L99-planned"]\n',
-    )
-    loaded = load_claims(path, manifest)
-    assert isinstance(loaded, Ok)
-    assert loaded.value.claims[0].proofs[ClientKind.PYTHON].rows == (RowId('L99-planned'),)
-    assert loaded.value.faults[0].rows == (RowId('L99-planned'),)
+    path.write_text(text)
+    refused = load_claims(path, manifest)
+    assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
+    assert expected in refused.error.cause
 
 
 def test_a_claim_with_only_a_fault_row_passes_and_writes_to_the_page() -> None:
@@ -334,7 +346,7 @@ def test_the_claims_of_the_page_name_entries_of_the_manifest_and_active_promises
         row for fault in claims.value.faults for row in fault.rows
     }
     assert (len(tests), len(rows), len(tests | rows)) == (246, 32, 278)
-    green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries}
+    green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries if entry.runner is not RunnerKind.MISSING}
     assert problems(claims.value, manifest.value, Results(COMMIT, (RUN,), green)) == ()
     promises = tomllib.loads((CLAIMS.parent / 'promises.toml').read_text(encoding='utf-8'))['promises']
     active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
@@ -346,7 +358,7 @@ def test_the_guarantees_page_has_the_blocks_of_its_claims() -> None:
     assert isinstance(manifest, Ok)
     claims = load_claims(CLAIMS, manifest.value)
     assert isinstance(claims, Ok)
-    green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries}
+    green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries if entry.runner is not RunnerKind.MISSING}
     results = Results(COMMIT, (RUN,), green)
     written = write_page(REAL_PAGE.read_text(encoding='utf-8'), claims.value, manifest.value, results)
     assert isinstance(written, Ok), written
@@ -431,3 +443,38 @@ def test_a_report_with_non_text_run_metadata_is_refused(tmp_path: Path, reposito
     bad = _report(tmp_path / 'bad.json', commit, source=read_source(root), extra={'runner_image': 123})
     refused = collect([bad], root)
     assert isinstance(refused, Err) and isinstance(refused.error, ReportUnreadable)
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'runner_image': 'ubuntu24\ninjected'},
+        {'postgres_version': '18.1 | evil'},
+        {'build_kind': 'release\r\nline'},
+        {'ci_run_url': 'https://github.com/o/r/actions/runs/'},
+        {'ci_run_url': 'https://github.com/o/r/actions/runs/42 extra'},
+        {'ci_run_url': 'https://github.com/o/r/actions/runs/42|pipe'},
+    ],
+)
+def test_bad_run_facts_are_refused_by_collect_and_write_check(
+    tmp_path: Path, repository: tuple[Path, str], extra: Mapping[str, object],
+) -> None:
+    root, commit = repository
+    bad = _report(tmp_path / 'bad.json', commit, profile='default-bounds', source=read_source(root), extra=extra)
+    refused = collect([bad], root)
+    assert isinstance(refused, Err) and isinstance(refused.error, ReportUnreadable)
+
+    run = RunFacts(
+        source=str(extra.get('ci_run_url', 'https://ci/runs/7')),
+        profile='default-bounds',
+        date='2027-01-02',
+        runner_image=str(extra.get('runner_image', '')),
+        postgres_version=str(extra.get('postgres_version', '')),
+        build_kind=str(extra.get('build_kind', '')),
+    )
+    results_path = tmp_path / 'results.json'
+    results_path.write_text(results_text(Results(commit, (run,), {TEST: {'fast': Verdict.GREEN}, 'L1-refuse': {'default-bounds': Verdict.GREEN}})))
+    assert isinstance(load_results(results_path), Err)
+    page_path = tmp_path / 'page.md'
+    page_path.write_text(PAGE)
+    assert main(['write', '--check', '--page', str(page_path), '--results', str(results_path)]) == 1

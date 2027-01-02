@@ -122,28 +122,51 @@ def _is_commit(text: str) -> bool:
     return len(text) >= SHORTEST_COMMIT and all(character in '0123456789abcdef' for character in text)
 
 
+def _check_fact(key: str, value: str) -> str:
+    if '\n' in value or '\r' in value or '|' in value:
+        raise ValueError(f'{key} holds a newline or table pipe: {value!r}')
+    return value
+
+
+def _check_url(key: str, value: str) -> str:
+    _check_fact(key, value)
+    if value.startswith(('http://', 'https://')):
+        if any(ch.isspace() for ch in value) or '(' in value or ')' in value:
+            raise ValueError(f'{key} is not a clean URL: {value!r}')
+        if value.endswith('/') or not value.rsplit('/', 1)[1]:
+            raise ValueError(f'{key} has no final path part: {value!r}')
+    return value
+
+
+def _required_text(document: Mapping[str, Any], key: str) -> str:
+    value = document[key]
+    if not isinstance(value, str):
+        raise ValueError(f'{key} is not a text: {value!r}')
+    return _check_fact(key, value)
+
+
 def _optional_text(document: Mapping[str, Any], key: str) -> str:
     value = document.get(key)
     if value is None:
         return ''
     if not isinstance(value, str):
         raise ValueError(f'{key} is not a text: {value!r}')
-    return value.strip()
+    return _check_fact(key, value.strip())
 
 
 def _parse_report(path: Path, document: Mapping[str, Any]) -> _Report:
     """Read either form of a report. Raises ``KeyError``, ``TypeError`` or ``ValueError`` for another form."""
     if 'entries' in document:
         found = tuple((str(item['id']), Verdict(item['verdict'])) for item in document['entries'])
-        name = _optional_text(document, 'ci_run_url') or f'faults/run {document["run_id"]}'
+        name = _check_url('ci_run_url', _optional_text(document, 'ci_run_url') or f'faults/run {_required_text(document, "run_id")}')
         source: CheckedOut | Recorded = Recorded({str(file): str(blob) for file, blob in document['source'].items()})
     else:
         found = tuple((str(item['row']), Verdict(item['verdict'])) for item in document['rows'])
-        name, source = str(document['ci_run_url']), CheckedOut()
+        name, source = _check_url('ci_run_url', _required_text(document, 'ci_run_url')), CheckedOut()
     run = RunFacts(
         source=name,
-        profile=str(document['profile']),
-        date=str(document['started_at'])[:10],
+        profile=_required_text(document, 'profile'),
+        date=_required_text(document, 'started_at')[:10],
         runner_image=_optional_text(document, 'runner_image'),
         postgres_version=_optional_text(document, 'postgres_version'),
         build_kind=_optional_text(document, 'build_kind'),
@@ -258,9 +281,9 @@ def load_results(path: Path) -> Outcome[Results, ReportUnreadable]:
             return Err(ReportUnreadable(path=str(path), cause=f'version {document["version"]!r} is not {RESULTS_VERSION}'))
         runs = tuple(
             RunFacts(
-                source=run['source'],
-                profile=run['profile'],
-                date=run['date'],
+                source=_check_url('source', _required_text(run, 'source')),
+                profile=_required_text(run, 'profile'),
+                date=_required_text(run, 'date'),
                 runner_image=_optional_text(run, 'runner_image'),
                 postgres_version=_optional_text(run, 'postgres_version'),
                 build_kind=_optional_text(run, 'build_kind'),
