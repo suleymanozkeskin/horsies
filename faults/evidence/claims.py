@@ -91,13 +91,18 @@ def _client_proof(item: Mapping[str, Any]) -> ClientProof:
 
 def _claim(item: Mapping[str, Any]) -> Claim:
     _known_keys(item, _CLAIM_KEYS)
+    promises = _texts(item, 'promises')
+    if not promises:
+        raise ValueError(f'{item["id"]}: no promise id')
+    if repeated := sorted({name for name in promises if promises.count(name) > 1}):
+        raise ValueError(f'{item["id"]}: repeated promise ids {repeated}')
     proofs = {client: _client_proof(item[client.value]) for client in PROOF_CLIENTS if client.value in item}
     if not proofs:
         raise ValueError(f'{item["id"]}: no proof')
     return Claim(
         id=_text(item, 'id'),
         area=_text(item, 'area'),
-        promises=_texts(item, 'promises'),
+        promises=promises,
         guarantee=_text(item, 'guarantee'),
         precondition=_text(item, 'precondition'),
         proofs=proofs,

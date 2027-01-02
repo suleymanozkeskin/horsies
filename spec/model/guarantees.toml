@@ -6,7 +6,7 @@
 [[claim]]
 id = "attempt-lost-with-worker"
 area = "Task Execution"
-promises = ["L2", "R10", "RR4", "C19"]
+promises = ["L2", "R1", "R10", "RR4", "C19"]
 guarantee = "A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. This is the default, because a task without a retry policy has `Retry.none()`. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last."
 precondition = "Another worker (or the same worker, started again) runs after the kill. No lost commit."
 python.tests = [
@@ -51,7 +51,7 @@ rust.not_covered = "A lost reply of a start. A second worker that starts while t
 [[claim]]
 id = "child-crash-one-attempt"
 area = "Task Execution"
-promises = ["X1", "R14", "R15"]
+promises = ["X1", "R1", "R14", "R15"]
 guarantee = "A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving. A task that kills its child process at each attempt uses its retries and no more: with 20 retries it fails after 21 attempts with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the same worker completes the next task."
 precondition = "None."
 python.tests = [
@@ -105,7 +105,7 @@ rust.not_covered = "A parent that is paused instead of killed. That the child ex
 [[claim]]
 id = "drain-on-stop"
 area = "Task Execution"
-promises = ["L12", "R13", "D01p"]
+promises = ["L10", "L12", "R13", "D01p"]
 guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A drain, by `SIGTERM` or by `drain_worker`, loses no step and no effect of a durable function: a running step finishes, or it ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` at the drain deadline and runs on another worker when its retry policy names that code. A task that holds the GIL past the claim lease is not failed as stale."
 precondition = "None."
 core.tests = [
@@ -356,7 +356,7 @@ python.not_covered = ""
 [[claim]]
 id = "child-graph-cycle-refused"
 area = "Graphs"
-promises = []
+promises = ["W13"]
 guarantee = "Two graphs that name each other as children are refused when the app is created, as unbounded child graph nesting."
 precondition = "None."
 python.tests = [
@@ -406,7 +406,7 @@ typescript.not_covered = "The same function on the test runtime, with its sleep 
 [[claim]]
 id = "invoice-lifecycle-live"
 area = "Durable Functions"
-promises = []
+promises = ["R14p"]
 guarantee = "On a live worker, a durable function that took a signal and replied stays open in the long sleep that follows, and accepts a cancel there."
 precondition = "None."
 python.tests = [
@@ -943,7 +943,7 @@ rust.not_covered = "That a repeated conflict gives the same answer, and that it 
 [[claim]]
 id = "schema-admission"
 area = "Admission and Keys"
-promises = []
+promises = ["P11"]
 guarantee = "A send to an installed database that is in another state (an edited checksum, the family of another client, a newer schema, no family row) is refused with its deploy code and writes nothing. A later migration that stays compatible with the build admits the database."
 precondition = "None."
 python.tests = [
@@ -978,18 +978,18 @@ rust.not_covered = "A batch whose reply stays lost. A real reset of the connecti
 [[claim]]
 id = "send-to-a-full-disk"
 area = "Admission and Keys"
-promises = []
-guarantee = "A send to a database whose data disk is full answers `NotSent` with the deploy error `DATABASE_SERVER_DISK_FULL`, and it writes no task run."
-precondition = "None."
+promises = ["S24"]
+guarantee = "A direct app send that PostgreSQL refuses with statement-scoped `ERROR 53100` (`disk_full`) answers `NotSent` with the deploy error `DATABASE_SERVER_DISK_FULL`, and it writes no task run."
+precondition = "PostgreSQL raises statement-scoped `ERROR 53100` on the send (for example, extending a table or TOAST page fails). A send that ends the session (`PANIC 53100`) answers `MaybeSent`; a small send that fits in existing free page space answers `Sent`; a caller-transaction send on the Perennial database answers `NotSent(CallerTransactionFailed)` with cause `DATABASE_SERVER_DISK_FULL`; a separate app database outbox send answers `SentOnCommit`."
 python.tests = [
   "L13-data-disk",
 ]
-python.not_covered = "The end of a task while the data disk is full."
+python.not_covered = "The end of a task while the data disk is full; side tables (`perennial_attempt_queue`, `perennial_feed_events`, `perennial_keys`, `perennial_notice_outbox`); recovery after freeing disk space; `send_keyed`, `send_batch`, `tx.now.send`, outbox sends, coalesced group sends, `PANIC 53100`, small sends that fit in existing free page space; TypeScript and Rust."
 
 [[claim]]
 id = "configuration-refused-at-create"
 area = "Admission and Keys"
-promises = []
+promises = ["K12"]
 guarantee = "Each invalid value that the specification lists is an `InvalidConfig` at create."
 precondition = "None."
 python.tests = [

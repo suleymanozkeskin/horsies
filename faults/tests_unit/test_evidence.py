@@ -12,11 +12,28 @@ from typing import Final
 import pytest
 
 from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, load_claims
-from faults.evidence.cli import CLAIMS, MANIFEST, main
+from faults.evidence.cli import CLAIMS, DOCS, MANIFEST, PROMISES, UNPROVEN, main
 from faults.evidence.cli import PAGE as REAL_PAGE
 from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
 from faults.evidence.judge import NoResult, NotInManifest, NotPassed, Problem, WrongClient, problem_text, problems
 from faults.evidence.page import BlocksDiffer, write_page
+from faults.evidence.traceability import (
+    AllowlistUnreadable,
+    BrokenGuaranteeLink,
+    ClaimWithoutPromises,
+    DocsUnreadable,
+    Promise,
+    ReleasedPromiseUnclaimed,
+    StaleAllowlistEntry,
+    TraceProblem,
+    UnknownClaimPromise,
+    UnprovenEntry,
+    doc_guarantee_links,
+    load_promises,
+    load_unproven,
+    trace_problem_text,
+    trace_problems,
+)
 from faults.evidence.results import (
     CommitsDiffer,
     CommitUnknown,
@@ -279,3 +296,214 @@ def test_a_refused_write_leaves_the_page_as_it_was(tmp_path: Path, capsys: pytes
     assert main(['write', '--page', str(page), '--results', str(results)]) == 1
     assert page.read_text() == PAGE
     assert 'has no result' in capsys.readouterr().err
+
+
+def test_a_claim_with_no_promise_is_refused_by_load_claims_and_trace_problems(tmp_path: Path) -> None:
+    path = tmp_path / 'claims.toml'
+    path.write_text(
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\n'
+        'python.tests = ["t"]\npython.not_covered = ""\n',
+    )
+    refused = load_claims(path)
+    assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
+    empty = Claim('a', 'b', (), 'c', 'd', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems((), Claims((empty,), ()), (), (), _manifest()) == (ClaimWithoutPromises('a'),)
+
+
+def test_duplicate_promise_ids_in_one_claim_are_refused(tmp_path: Path) -> None:
+    path = tmp_path / 'claims.toml'
+    path.write_text(
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = ["L2", "L2"]\nguarantee = "c"\nprecondition = "d"\n'
+        'python.tests = ["t"]\npython.not_covered = ""\n',
+    )
+    refused = load_claims(path)
+    assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
+
+
+def test_a_released_promise_needs_a_claim_or_allowlist_entry_while_a_planned_one_does_not() -> None:
+    claims = _claims()
+    planned = (Promise('L2', 'released'), Promise('D01p', 'planned'))
+    assert trace_problems(planned, claims, (), (), _manifest()) == ()
+    newly_released = (Promise('L2', 'released'), Promise('D01p', 'released'))
+    assert trace_problems(newly_released, claims, (), (), _manifest()) == (ReleasedPromiseUnclaimed('D01p'),)
+    listed = (UnprovenEntry('D01p', 'Not yet on the page.', 'no issue yet'),)
+    assert trace_problems(newly_released, claims, listed, (), _manifest()) == ()
+
+
+def test_stale_allowlist_entries_are_refused() -> None:
+    claims = _claims()
+    manifest = Manifest(
+        version=1,
+        guarantees=('L2', 'L10', 'P13'),
+        entries=(
+            _entry(TEST, RunnerKind.PYTEST),
+            ManifestEntry(
+                cell='L10/gil', guarantee='L10', client=ClientKind.PYTHON, runner=RunnerKind.PYTEST, id=TEST, requires=(), kind=CellKind.LINK,
+            ),
+            ManifestEntry(
+                cell='P13/row',
+                guarantee='P13',
+                client=ClientKind.PYTHON,
+                runner=RunnerKind.HARNESS_ROW,
+                id='L1-refuse',
+                requires=(),
+                kind=CellKind.ROW,
+            ),
+        ),
+    )
+    promises = (Promise('L2', 'released'), Promise('L10', 'released'), Promise('P13', 'released'), Promise('D01p', 'planned'), Promise('R9', 'retired'))
+    stale = (
+        UnprovenEntry('L2', 'Already claimed.', 'no issue yet'),
+        UnprovenEntry('L10', 'Evidenced by a claim test.', 'no issue yet'),
+        UnprovenEntry('P13', 'Evidenced by a fault row.', 'no issue yet'),
+        UnprovenEntry('D01p', 'Still planned.', 'no issue yet'),
+        UnprovenEntry('R9', 'Already retired.', 'no issue yet'),
+        UnprovenEntry('Z9', 'Does not exist.', 'no issue yet'),
+    )
+    assert trace_problems(promises, claims, stale, (), manifest) == (
+        StaleAllowlistEntry('L2', 'already claimed in guarantees.toml'),
+        StaleAllowlistEntry('L10', 'already evidenced via manifest.toml in guarantees.toml'),
+        StaleAllowlistEntry('P13', 'already evidenced via manifest.toml in guarantees.toml'),
+        StaleAllowlistEntry('D01p', 'status is planned, not released'),
+        StaleAllowlistEntry('R9', 'status is retired, not released'),
+        StaleAllowlistEntry('Z9', 'not in promises.toml'),
+    )
+
+
+def test_unknown_or_retired_claim_promise_is_refused_without_requiring_a_manifest_entry_of_its_own() -> None:
+    promises = (Promise('L2', 'released'), Promise('R9', 'retired'))
+    ok_claim = Claim('kept', 'Tasks', ('L2',), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems(promises, Claims((ok_claim,), ()), (), (), _manifest()) == ()
+    bad_claim = Claim('bad', 'Tasks', ('Z9', 'R9'), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems(promises, Claims((ok_claim, bad_claim), ()), (), (), _manifest()) == (
+        UnknownClaimPromise('bad', 'Z9'),
+        UnknownClaimPromise('bad', 'R9'),
+    )
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        '[[unproven]]\nid = "S1"\nreason = "missing issue"\n',
+        '[[unproven]]\nid = "S1"\nissue = "no issue yet"\n',
+        '[[unproven]]\nid = "S1"\nreason = "   "\nissue = "no issue yet"\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = ""\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = "no issue yet"\nextra = "no"\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = "no issue yet"\n[[unproven]]\nid = "S1"\nreason = "again"\nissue = "no issue yet"\n',
+    ],
+)
+def test_an_allowlist_entry_without_reason_and_issue_or_with_bad_shape_is_refused(tmp_path: Path, text: str) -> None:
+    path = tmp_path / 'unproven.toml'
+    path.write_text(text)
+    refused = load_unproven(path)
+    assert isinstance(refused, Err) and isinstance(refused.error, AllowlistUnreadable)
+
+
+def test_a_broken_guarantee_doc_link_is_refused_and_changelog_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / 'changelog.md').write_text('[old](#guarantee-gone)')
+    (tmp_path / 'guide.md').write_text(
+        '[good](#guarantee-kept) [suffix](#guarantee-kept_v2) [camel](#guarantee-keptV2) '
+        '[upper](#guarantee-Kept) [cap](#Guarantee-kept) [under](#guarantee-_kept) [empty](#guarantee-)',
+    )
+    links = doc_guarantee_links(tmp_path)
+    assert isinstance(links, Ok)
+    assert links.value == (
+        ('guide.md', 'guarantee-kept'),
+        ('guide.md', 'guarantee-kept_v2'),
+        ('guide.md', 'guarantee-keptV2'),
+        ('guide.md', 'guarantee-Kept'),
+        ('guide.md', 'Guarantee-kept'),
+        ('guide.md', 'guarantee-_kept'),
+        ('guide.md', 'guarantee-'),
+    )
+    assert trace_problems((Promise('L2', 'released'),), _claims(), (), links.value, _manifest()) == (
+        BrokenGuaranteeLink('guide.md', 'guarantee-kept_v2'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-keptV2'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-Kept'),
+        BrokenGuaranteeLink('guide.md', 'Guarantee-kept'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-_kept'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-'),
+    )
+
+
+def test_missing_empty_and_unreadable_docs_directories_are_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    missing = tmp_path / 'no-such-docs'
+    refused = doc_guarantee_links(missing)
+    assert isinstance(refused, Err) and isinstance(refused.error, DocsUnreadable)
+    assert main(['write', '--check', '--docs', str(missing)]) == 1
+    assert 'directory does not exist' in capsys.readouterr().err
+
+    empty = tmp_path / 'empty-docs'
+    empty.mkdir()
+    refused_empty = doc_guarantee_links(empty)
+    assert isinstance(refused_empty, Err) and isinstance(refused_empty.error, DocsUnreadable)
+    assert 'no markdown files found' in refused_empty.error.cause
+
+    changelog_only = tmp_path / 'changelog-only-docs'
+    changelog_only.mkdir()
+    (changelog_only / 'changelog.md').write_text('[old](#guarantee-gone)')
+    refused_changelog = doc_guarantee_links(changelog_only)
+    assert isinstance(refused_changelog, Err) and isinstance(refused_changelog.error, DocsUnreadable)
+    assert 'no markdown files found' in refused_changelog.error.cause
+
+
+def test_unreadable_docs_subdir_and_parent_are_refused(tmp_path: Path) -> None:
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip('root ignores directory mode bits')
+    root = tmp_path / 'docs'
+    sub = root / 'concepts'
+    sub.mkdir(parents=True)
+    (root / 'index.md').write_text('[ok](#guarantee-kept)')
+    (sub / 'bad.md').write_text('[bad](#guarantee-gone)')
+    sub.chmod(0)
+    try:
+        refused = doc_guarantee_links(root)
+        assert isinstance(refused, Err) and isinstance(refused.error, DocsUnreadable)
+    finally:
+        sub.chmod(0o755)
+    parent = tmp_path / 'locked'
+    nested = parent / 'docs'
+    nested.mkdir(parents=True)
+    (nested / 'index.md').write_text('[ok](#guarantee-kept)')
+    parent.chmod(0)
+    try:
+        refused_parent = doc_guarantee_links(nested)
+        assert isinstance(refused_parent, Err) and isinstance(refused_parent.error, DocsUnreadable)
+    finally:
+        parent.chmod(0o755)
+
+
+def test_cli_refuses_a_broken_guarantee_link(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    (docs / 'guide.md').write_text('[bad](#guarantee-does-not-exist)')
+    assert main(['write', '--check', '--docs', str(docs)]) == 1
+    assert 'promise traceability problems' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    'problem',
+    [
+        ReleasedPromiseUnclaimed('S1'),
+        StaleAllowlistEntry('S1', 'why'),
+        UnknownClaimPromise('c', 'Z9'),
+        ClaimWithoutPromises('c'),
+        BrokenGuaranteeLink('a.md', 'gone'),
+    ],
+)
+def test_each_trace_problem_formats_a_non_empty_message(problem: TraceProblem) -> None:
+    assert trace_problem_text(problem)
+
+
+def test_the_repository_promises_and_doc_links_trace_cleanly() -> None:
+    promises, claims, unproven, links, manifest = (
+        load_promises(PROMISES),
+        load_claims(CLAIMS),
+        load_unproven(UNPROVEN),
+        doc_guarantee_links(DOCS),
+        load_manifest(MANIFEST),
+    )
+    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok) and isinstance(links, Ok) and isinstance(manifest, Ok)
+    assert trace_problems(promises.value, claims.value, unproven.value, links.value, manifest.value) == ()

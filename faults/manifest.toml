@@ -18,7 +18,7 @@ guarantees = [
   "S8", "S1", "S2", "O22p", "O15p", "O18p", "R03p", "RR1", "D03p", "R14p", "D01p", "D60p",
   "R28p", "G4", "G6", "G8", "R38p", "G9", "W5", "G15", "SC2", "SC3", "SC5", "SC9",
   "O20p", "K12", "H2", "H1", "S9", "C4", "R08p", "O13", "O3", "K10", "K11", "K4",
-  "D22p", "D26p", "P11", "P12", "P13", "S23",
+  "D22p", "D26p", "P11", "P12", "P13", "S23", "S24",
   "C24", "R21", "P14", "H15", "L18", "P15", "L19", "K16", "P16",
   "C1", "C25p", "C5", "D04p", "D15p", "D43p", "D44p", "D45p", "G1", "G7",
   "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
@@ -1264,14 +1264,14 @@ kind = "ROW"
 note = "Full pg_wal tmpfs and full data disk under load (test_l13_wal_disk_full.py): workers self-stop cleanly, sends return DeployError(DATABASE_SERVER_DISK_FULL), and zero committed state is lost after space is restored"
 
 [[entry]]
-cell = "L5/disk-full"
-guarantee = "L5"
+cell = "S24/data-disk-full"
+guarantee = "S24"
 client = "python"
 runner = "harness-row"
 id = "L13-data-disk"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Full data disk, in the same test as L13: a send returns NotSent with DeployError(DATABASE_SERVER_DISK_FULL) and writes no task run"
+note = "Full data disk, in the same test as L13: a direct unkeyed 512 KB Python app.send hitting statement-scoped ERROR 53100 returns NotSent with DeployError(DATABASE_SERVER_DISK_FULL) and leaves COUNT(*) FROM perennial_task_runs unchanged"
 
 [[entry]]
 cell = "H11/partition-lapse"
