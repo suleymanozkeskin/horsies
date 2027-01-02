@@ -1,9 +1,8 @@
 //! The runs in flight on one shared child, the rules of their stop reports,
 //! and the end of each run when its child ends. Pure.
 //!
-//! The stop report of a run moves one frame at a time (Python executor
-//! design, section 8.4). A frame outside these rules is a protocol
-//! violation, and the slot kills the child:
+//! The stop report of a run moves one frame at a time. A frame outside
+//! these rules is a protocol violation, and the slot kills the child:
 //!
 //! | From | Frame | To | Work |
 //! |---|---|---|---|
