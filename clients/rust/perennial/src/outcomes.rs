@@ -443,7 +443,8 @@ pub enum SignaledOrStarted<W, R> {
 }
 
 /// `signal_or_start` may have committed. `run`: the run that a start would make. `reason.retry()`: `SameCallAgain` with a
-/// dedup key: the same call again is safe, and a signal that was written answers `SignalDelivery::Duplicate`.
+/// dedup key: the same call again is safe while the key names the run, and a signal that was written answers
+/// `SignalDelivery::Duplicate`.
 /// `OnlyAsRepeat` without one: `repeat` repairs it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

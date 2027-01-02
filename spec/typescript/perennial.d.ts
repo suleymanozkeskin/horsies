@@ -2429,7 +2429,7 @@ export interface NotSignaledOrStarted<Why extends Reason = SignalOrStartReason> 
   readonly reason: Why;
 }
 /** The call may have committed. `run`: the run that a start would make. With a dedup key (`SAME_CALL_AGAIN`) the same
- * call again is safe, and a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key
+ * call again is safe while the key names the run, and a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key
  * (`ONLY_AS_REPEAT`) `app.repeat` repairs it. */
 export interface MaybeSignaledOrStarted<
   R = AnyWorkflowRunRef,

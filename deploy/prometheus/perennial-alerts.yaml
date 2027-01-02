@@ -193,7 +193,7 @@ groups:
           severity: warning
         annotations:
           summary: "A held {{ $labels.call }} was refused at its apply (code {{ $labels.code }})."
-          description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a run that ended) gives no alert."
+          description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a signal to a run that has ended) gives no alert."
 
       - alert: PerennialHeldEndsRefused
         expr: sum(increase(perennial_end_path_held_ends_refused_total[10m])) > 0
