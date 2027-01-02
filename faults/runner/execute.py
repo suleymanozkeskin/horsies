@@ -341,6 +341,12 @@ def _classify_cargo_output(returncode: int, output: str) -> tuple[Verdict, str]:
     return Verdict.SETUP_FAILED, f'cargo exited {returncode}: {_tail(output)}'
 
 
+def _printed_before(exc: OSError | subprocess.TimeoutExpired) -> str:
+    """What a test had printed when its time limit ended it. On POSIX `subprocess` gives these parts as bytes."""
+    parts = (exc.stdout, exc.stderr) if isinstance(exc, subprocess.TimeoutExpired) else ()
+    return '\n'.join(part.decode('utf-8', 'replace') if isinstance(part, bytes) else part for part in parts if part)
+
+
 def _run_pytest_entry(
     repo_root: Path,
     entry: ManifestEntry,
@@ -368,8 +374,10 @@ def _run_pytest_entry(
             timeout=PYTEST_EXEC_TIMEOUT_S,
             check=False,
         )
-        verdict, detail = _classify_pytest_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+        output = proc.stdout + '\n' + proc.stderr
+        verdict, detail = _classify_pytest_output(proc.returncode, output)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        output = _printed_before(exc)
         verdict = Verdict.SETUP_FAILED
         detail = f'pytest failed to finish: {exc}'
     elapsed = time.monotonic() - started
@@ -384,6 +392,7 @@ def _run_pytest_entry(
         verdict=verdict,
         duration_s=round(elapsed, 3),
         detail=detail,
+        output=output,
     )
 
 
@@ -416,8 +425,10 @@ def _run_cargo_entry(
             timeout=CARGO_EXEC_TIMEOUT_S,
             check=False,
         )
-        verdict, detail = _classify_cargo_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+        output = proc.stdout + '\n' + proc.stderr
+        verdict, detail = _classify_cargo_output(proc.returncode, output)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        output = _printed_before(exc)
         verdict = Verdict.SETUP_FAILED
         detail = f'cargo test failed to finish: {exc}'
     elapsed = time.monotonic() - started
@@ -432,6 +443,7 @@ def _run_cargo_entry(
         verdict=verdict,
         duration_s=round(elapsed, 3),
         detail=detail,
+        output=output,
     )
 
 
@@ -474,6 +486,7 @@ def _run_ts_entry(
     if runtime == 'node' and TS_BUN_TEST_IMPORT in (repo_root / rel_file).read_text(encoding='utf-8'):
         verdict = Verdict.NOT_EXERCISED
         detail = f'{label}: the file imports bun:test, which Node cannot run'
+        output = ''
     else:
         try:
             proc = subprocess.run(
@@ -485,14 +498,16 @@ def _run_ts_entry(
                 timeout=timeout_s,
                 check=False,
             )
+            output = proc.stdout + '\n' + proc.stderr
             verdict, detail = _classify_ts_output(
                 proc.returncode,
-                proc.stdout + '\n' + proc.stderr,
+                output,
                 runtime=runtime,
                 expected_title=title,
                 label=label,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
+            output = _printed_before(exc)
             verdict = Verdict.SETUP_FAILED
             detail = f'{label} failed to finish: {exc}'
     return EntryResult(
@@ -505,6 +520,7 @@ def _run_ts_entry(
         verdict=verdict,
         duration_s=round(time.monotonic() - started, 3),
         detail=detail,
+        output=output,
     )
 
 
