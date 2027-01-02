@@ -123,7 +123,9 @@ def opened_by(command: tuple[str, ...], record: Path) -> set[str]:
         command = (sys.executable, '-c', RECORDER, str(record), *command[2:])
     elif 'faults/evidence_page' in command:
         command = (sys.executable, '-c', RECORDER, str(record), *command[command.index('faults/evidence_page'):])
-    done = subprocess.run(command, cwd=ROOT, env=os.environ | {'RECORD_OPENED_FILES': str(record), 'PYTHONPYCACHEPREFIX': f'{record}-compiled'}, capture_output=True, text=True, check=False)
+    else:
+        command = (*command, f'--record-opened-files={record}')
+    done = subprocess.run(command, cwd=ROOT, env=os.environ | {'PYTHONPYCACHEPREFIX': f'{record}-compiled'}, capture_output=True, text=True, check=False)
     assert done.returncode in (0, 5), done.stdout + done.stderr  # 5: pytest ran no test
     return set(record.read_text(encoding='utf-8').splitlines())
 
@@ -253,7 +255,9 @@ def test_each_folder_of_the_python_tests_is_type_checked() -> None:
     folders = {path.parent.name for path in (ROOT / 'clients/python/tests').glob('*/*.py')} - {'fixtures'}
     for file in ('clients/python/tools/typecheck.sh', '.github/workflows/tests.yml', '.github/workflows/group-verify.yml'):
         text = (ROOT / file).read_text(encoding='utf-8')
-        listed = set(re.findall(r'tests/(\w+)', re.search(r'pyright -p pyproject\.toml perennial tools.*?tests/unit', text, re.S)[0]))  # type: ignore[index]
+        command = re.search(r'pyright -p pyproject\.toml perennial tools.*?tests/unit', text, re.S)
+        assert command, file
+        listed = set(re.findall(r'tests/(\w+)', command[0]))
         assert folders <= listed, (file, folders - listed)
 
 
