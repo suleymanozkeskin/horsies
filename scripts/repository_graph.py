@@ -34,6 +34,7 @@ from typing import Any, Final
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[1]
 DECLARED: Final[Path] = Path(__file__).with_suffix('.toml')
+FUZZ_MANIFEST: Final[Path] = Path('core/fuzz/Cargo.toml')
 # Each stands for every file of a set of packages, their tests too: those below core/, and all of the workspace. A new package is in
 # them with no edit.
 CORE: Final[str] = '@core'
@@ -136,6 +137,7 @@ class Graph:
         self.declared = declared
         self.declared_uses: Mapping[str, Mapping[str, list[str]]] = declared['packages']
         self.every_package_uses: list[str] = declared['every_package_uses']
+        self.fuzz_targets: Mapping[str, Mapping[str, Any]] = declared.get('fuzz_targets', {})
         self.nodes = frozenset({*self.parts, *self.packages, *(f'{name}:tests' for name in self.packages)})
         self._check_the_names()
 
@@ -245,10 +247,39 @@ class Graph:
             because = {target: because.get(target, everything[0]) for target in self.targets}
         return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
 
-    def faults(self, tracked: Iterable[str], generators: Iterable[str] = ()) -> list[str]:
+    def fuzz_targets_for(self, changed: Iterable[str]) -> tuple[str, ...]:
+        """The fuzz targets whose owning sources match any changed path."""
+        paths = list(changed)
+        return tuple(
+            sorted(
+                name
+                for name, facts in self.fuzz_targets.items()
+                if any(covers(pattern, path) for pattern in facts.get('sources', []) for path in paths)
+            )
+        )
+
+    def fuzz_faults(self, tracked: Iterable[str], fuzz_bins: Iterable[str]) -> list[str]:
+        """What is wrong between [fuzz_targets] in repository_graph.toml and core/fuzz/Cargo.toml."""
+        files = list(tracked)
+        bins = set(fuzz_bins)
+        found: list[str] = []
+        for name in sorted(bins):
+            sources = self.fuzz_targets.get(name, {}).get('sources', [])
+            if not sources:
+                found.append(f'[fuzz_targets.{name}]: fuzz target has no sources in {DECLARED.name}')
+        for name in sorted(self.fuzz_targets.keys() - bins):
+            found.append(f'[fuzz_targets.{name}]: no [[bin]] named {name} in {FUZZ_MANIFEST.as_posix()}. Take it away')
+        for name, facts in sorted(self.fuzz_targets.items()):
+            for pattern in facts.get('sources', []):
+                if not any(covers(pattern, path) for path in files):
+                    found.append(f'[fuzz_targets.{name}] {pattern}: no file matches it any more. Take it away')
+        return found
+
+    def faults(self, tracked: Iterable[str], generators: Iterable[str] = (), fuzz_bins: Iterable[str] = ()) -> list[str]:
         """What is wrong between the rules and the files of the tree. Each line names the rule to add or to take away.
 
-        `generators`: the parts of scripts/write_generated_files.sh that do not always run."""
+        `generators`: the parts of scripts/write_generated_files.sh that do not always run.
+        `fuzz_bins`: the [[bin]] targets of core/fuzz/Cargo.toml."""
         files = list(tracked)
         reached = self.targets_of_nodes(Run.LANDING)
         found: list[str] = []
@@ -264,7 +295,18 @@ class Graph:
                     found.append(f'[parts.{name}] {pattern}: no file matches it any more. Take it away')
         declared = {name for name, target in self.targets.items() if target.get('generator')}
         found += [f'{name}: a generator with no target. Add [targets."{name}"] with generator = true' for name in generators if name not in declared]
+        if fuzz_bins or self.fuzz_targets:
+            found += self.fuzz_faults(files, fuzz_bins)
         return found
+
+
+def fuzz_bins_of(root: Path) -> tuple[str, ...]:
+    """The [[bin]] target names declared in core/fuzz/Cargo.toml."""
+    manifest = root / FUZZ_MANIFEST
+    if not manifest.is_file():
+        return ()
+    data = tomllib.loads(manifest.read_text(encoding='utf-8'))
+    return tuple(sorted(str(entry['name']) for entry in data.get('bin', [])))
 
 
 def read_graph(root: Path) -> Graph:
@@ -327,12 +369,19 @@ def main() -> int:
     parser.add_argument('--base', required=True)
     parser.add_argument('--head', default='HEAD')
     parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
+    parser.add_argument('--fuzz', action='store_true', help='print the fuzz targets whose sources changed')
     parser.add_argument('--json', action='store_true', help='print one JSON object for landing-turn: the chosen targets, and the facts of every target')
     given = parser.parse_args()
     found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
     if found.returncode != 0:
         print(f'git finds no merge base of {given.base} and {given.head}', file=sys.stderr)
         return 2
+    if given.fuzz:
+        changed = git(REPOSITORY, 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), given.head).split('\0')
+        graph = read_graph(REPOSITORY)
+        for name in graph.fuzz_targets_for(path for path in changed if path):
+            print(name)
+        return 0
     try:
         chosen = select_change(REPOSITORY, found.stdout.strip(), given.head, Run.RELEASE if given.release else Run.LANDING)
     except GraphRefused as refused:

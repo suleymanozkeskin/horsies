@@ -26,7 +26,9 @@ def generators_of_the_script() -> list[str]:
 def test_the_rules_fit_the_files_of_the_repository() -> None:
     tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
     assert len(tracked) > 6000
-    assert GRAPH.faults(tracked, generators_of_the_script()) == []
+    fuzz_bins = repository_graph.fuzz_bins_of(ROOT)
+    assert len(fuzz_bins) >= 20
+    assert GRAPH.faults(tracked, generators_of_the_script(), fuzz_bins) == []
 
 
 def test_a_file_with_no_owner_starts_every_target() -> None:
@@ -240,3 +242,34 @@ def test_a_new_generator_with_no_target_is_named() -> None:
 
 def test_a_text_that_nothing_reads_starts_nothing(trees: Trees) -> None:
     assert dict(chosen_between(trees, BASE, {**BASE, 'README.md': 'another'}).targets) == {}
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('core/db/src/db/url.rs', ('connection_url',)),
+        ('core/store/src/feed/packed.rs', ('feed_packed',)),
+        ('core/worker/src/worker/cancel_router.rs', ('cancel_notice',)),
+        ('core/worker/src/worker/executor/protocol/header.rs', ('child_frame', 'frame_stream', 'parent_frame', 'preload_frame')),
+        ('README.md', ()),
+    ],
+)
+def test_a_parser_change_selects_its_fuzz_targets(path: str, expected: tuple[str, ...]) -> None:
+    assert GRAPH.fuzz_targets_for([path]) == expected
+
+
+def test_a_fuzz_target_with_missing_or_stale_sources_is_reported() -> None:
+    declared = tomllib.loads(repository_graph.DECLARED.read_text(encoding='utf-8'))
+    declared['fuzz_targets'] = {
+        'alpha': {'sources': []},
+        'stale': {'sources': ['README.md']},
+        'ghost': {'sources': ['no/such/file.rs']},
+    }
+    graph = repository_graph.Graph(ROOT, GRAPH.packages.values(), declared)
+    faults = graph.fuzz_faults(['README.md'], ['alpha', 'ghost', 'unmapped'])
+    assert faults == [
+        '[fuzz_targets.alpha]: fuzz target has no sources in repository_graph.toml',
+        '[fuzz_targets.unmapped]: fuzz target has no sources in repository_graph.toml',
+        '[fuzz_targets.stale]: no [[bin]] named stale in core/fuzz/Cargo.toml. Take it away',
+        '[fuzz_targets.ghost] no/such/file.rs: no file matches it any more. Take it away',
+    ]

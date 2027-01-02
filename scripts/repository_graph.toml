@@ -109,7 +109,7 @@ starts_everything = "A workflow or a script of it can change what any check does
 
 [parts.ci-of-no-landing]
 files = [
-    ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml", ".github/workflows/deploy-docs.yml",
+    ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml", ".github/workflows/deploy-docs.yml", ".github/workflows/fuzz.yml",
     ".github/workflows/group-verify*", ".github/workflows/performance.yml", ".github/workflows/publish-crate.yml", ".github/workflows/release.yml",
     ".github/workflows/tests-full.yml", ".github/workflows/typescript-*", ".github/workflows/worker-on-musl.yml", ".github/scripts/add-swap.sh",
     ".github/scripts/copy-images.sh", ".github/scripts/crossclient-unit.sh", ".github/scripts/every_test_file_passed.py", ".github/scripts/group-verify-step.sh", ".github/scripts/group_verify.py",
@@ -367,3 +367,46 @@ reads = ["crossclient", "core-fixtures", "spec", "spec-typescript", "spec-model"
 runs = ["running-typescript", "typescript-live-tests", "schema"]
 [targets."Rust client live tests"]
 runs = ["perennial-engine", "rust-live-tests", "schema"]
+
+# --- Fuzz targets: each maps to the parser files whose change runs it ------------------------------------------------------------
+
+[fuzz_targets.connection_url]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/connection_url.rs", "core/fuzz/src/targets/connection_url.rs", "core/db/src/db/url.rs"]
+[fuzz_targets.password_file]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/password_file.rs", "core/fuzz/src/targets/password_file.rs", "core/db/src/db/environment.rs"]
+[fuzz_targets.child_frame]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/child_frame.rs", "core/fuzz/src/targets/child_frame.rs", "core/worker/src/worker/executor/protocol/"]
+[fuzz_targets.parent_frame]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/parent_frame.rs", "core/fuzz/src/targets/parent_frame.rs", "core/worker/src/worker/executor/protocol/"]
+[fuzz_targets.preload_frame]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/preload_frame.rs", "core/fuzz/src/targets/preload_frame.rs", "core/worker/src/worker/executor/protocol/"]
+[fuzz_targets.frame_stream]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/frame_stream.rs", "core/fuzz/src/targets/frame_stream.rs", "core/worker/src/worker/executor/protocol/"]
+[fuzz_targets.value_codec]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/value_codec.rs", "core/fuzz/src/targets/value_codec.rs", "core/model/src/core/value_codec.rs"]
+[fuzz_targets.cron]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/cron.rs", "core/fuzz/src/targets/cron.rs", "core/model/src/core/schedule_times.rs"]
+[fuzz_targets.graph_blueprint]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/graph_blueprint.rs", "core/fuzz/src/targets/graph_blueprint.rs", "core/store/src/workflow_engine/graph_blueprint_data.rs"]
+[fuzz_targets.manifests]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/manifests.rs", "core/fuzz/src/targets/manifests.rs", "core/model/src/manifest.rs", "core/model/src/worker_manifest.rs", "core/model/src/scheduler_manifest.rs"]
+[fuzz_targets.stored_form]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/stored_form.rs", "core/fuzz/src/targets/stored_form.rs", "core/model/src/core/codec/json_text.rs", "core/model/src/core/task/error.rs", "core/model/src/core/workflow/summary.rs", "core/model/src/events/", "core/store/src/text_forms/"]
+[fuzz_targets.type_plan]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/type_plan.rs", "core/fuzz/src/targets/type_plan.rs", "core/model/src/core/codec/type_plan/"]
+[fuzz_targets.input_envelope]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/input_envelope.rs", "core/fuzz/src/targets/input_envelope.rs", "core/store/src/history/rerun/input_envelope.rs"]
+[fuzz_targets.quarantine_detail]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/quarantine_detail.rs", "core/fuzz/src/targets/quarantine_detail.rs", "core/store/src/workflow_engine/quarantine/detail.rs"]
+[fuzz_targets.feed_packed]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/feed_packed.rs", "core/fuzz/src/targets/feed_packed.rs", "core/store/src/feed/packed.rs"]
+[fuzz_targets.step_error_envelope]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/step_error_envelope.rs", "core/fuzz/src/targets/step_error_envelope.rs", "core/store/src/workflow_engine/args_merge.rs"]
+[fuzz_targets.end_hook_reference]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/end_hook_reference.rs", "core/fuzz/src/targets/end_hook_reference.rs", "core/store/src/workflow_engine/hooks/reference.rs"]
+[fuzz_targets.refused_step_end]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/refused_step_end.rs", "core/fuzz/src/targets/refused_step_end.rs", "core/store/src/workflow_engine/hooks/refused_step.rs"]
+[fuzz_targets.graph_shape]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/graph_shape.rs", "core/fuzz/src/targets/graph_shape.rs", "core/store/src/workflow_engine/graph_runtime.rs"]
+[fuzz_targets.cancel_notice]
+sources = ["core/fuzz/Cargo.toml", "core/fuzz/src/lib.rs", "core/fuzz/fuzz_targets/cancel_notice.rs", "core/fuzz/src/targets/cancel_notice.rs", "core/worker/src/worker/cancel_router.rs"]
