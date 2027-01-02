@@ -177,7 +177,7 @@ The second program prints `hello world`. Stop the worker with Ctrl+C: it drains 
 - The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/perennial/rust/workers/worker-setup/).
 - A send before the start of a worker is refused and writes nothing. [Health Reads](/perennial/rust/monitoring/health-reads/) names the codes, and the read `app.ops().health()` that shows when a worker is ready for sends.
 - `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and [Retrieving Results](/perennial/rust/tasks/retrieving-results/).
-- A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Build the client in `main` before any work with side effects. `perennial::check(&definitions())` checks the app without a database.
+- A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Everything in `main` before that call runs in the worker and in every child: see [Worker Setup](/perennial/rust/workers/worker-setup/). `perennial::check(&definitions())` checks the app without a database.
 
 ## Next Steps
 

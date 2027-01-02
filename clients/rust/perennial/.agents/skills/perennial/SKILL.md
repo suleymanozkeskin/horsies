@@ -99,7 +99,7 @@ The app is ready for sends when `app.ops().health()` has the worker with its sna
 
 A Rust program is its own binary. Its `main` builds the app and starts it.
 A worker runs task bodies in child processes. A child process is the same binary, started again with child arguments.
-Build the app first in `main`, and start nothing else before it.
+Each child runs `main` again, up to `serve` or `perennial::cli::run`, and never comes back from there: everything before that call runs in the worker and in every child. See "Worker and execution modes" in `configs.md`.
 Two forms of `main` exist.
 
 Form 1: the command line. `perennial::cli::create_and_run(definitions, config)` creates the blocking client, reads the command line of the binary and gives the exit code. It also serves the worker children: it hands a child process to the child host before it reads the command line.
@@ -229,7 +229,7 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
 A reason set is one closed enum for each call. A `match` on it has no wildcard, so a new variant fails the build.
 
-The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `start_keyed` gives a `KeyedStartOutcome`, and `signal_or_start` a `SignalOrStartOutcome`. `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
 
 A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step or a child convert into `RunStop`, with `?` or `.into()`, when the step declares no error or the error type of the run. The error of a step that declares another error type has no conversion: match it, and decide what it means for the run.
 
@@ -241,6 +241,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 - A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
   `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`; it denies `unused_must_use` on the body `run`.
   `#[perennial::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
+  `X::call(input)`, `X::node_call`, `X::step_call`, `X::child_call`, `X::ref_of` and `X::definition()` are methods of these traits. A file that calls them imports the trait: `use perennial::Task;`.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`perennial::Timestamp`) and `chrono_tz::Tz`.
 - No public enum is `#[non_exhaustive]`: a `match` with no `_` arm names each new variant at compile time. A new variant comes in a minor release with a migration note. Nearly every result struct is `#[non_exhaustive]`: a pattern on its fields ends with `..`, and a program cannot build one.
@@ -270,7 +271,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 - Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
 - A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
-- Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
+- Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run, also when that run failed: see "Keyed send" in `tasks.md`.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The compile-time scan reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give check inputs that cover the empty case and a large case.

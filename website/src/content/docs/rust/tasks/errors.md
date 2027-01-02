@@ -11,7 +11,7 @@ A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error en
 
 ## The Code Type
 
-Derive `PerennialError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[perennial(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
+Derive `PerennialError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[perennial(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`. The code names the constant, not the variant: `#[perennial(code = "PAYMENT_REFUSED")] CardDeclined` gives `PAYMENT_REFUSED`.
 
 ```rust
 use perennial::PerennialError;

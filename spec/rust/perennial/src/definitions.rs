@@ -433,11 +433,12 @@ pub struct Once {
 }
 
 impl Once {
-    /// Keeps the key for `length` (0 or more) after its run ends.
+    /// Keeps the key for `length` (0 or more) after its run ends, also when the run failed. Inside this time the same
+    /// request starts no new run. `Duration::ZERO` frees the key at each end of the run.
     pub fn keep(key: impl Into<String>, length: Duration) -> Once {
         unimplemented!("API design crate")
     }
-    /// Keeps the key with no end after its run ends.
+    /// Keeps the key with no end after its run ends, also when the run failed: no later call with the key starts a run.
     pub fn forever(key: impl Into<String>) -> Once {
         unimplemented!("API design crate")
     }
@@ -633,7 +634,8 @@ impl<P, R, M> Copy for Signal<P, R, M> {}
 /// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
-/// after `dedup_key` (the same call again, or `app.repeat`).
+/// after `dedup_key` (the same call again, or `app.repeat` for a `signal`; a `signal_or_start` takes only the same call
+/// again).
 // A signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
 pub struct SignalCall<P, R, K = RepairByRepeat> {

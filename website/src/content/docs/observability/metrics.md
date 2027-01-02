@@ -37,6 +37,14 @@ Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `
 - Each worker process has its own endpoint. Two workers on one host need two ports.
 - A scraper on the same host uses `localhost:9464` as its target when the host is `localhost` or `0.0.0.0`. See [Deployment](/perennial/observability/deployment/).
 
+## Metrics of Your Own Code
+
+The metrics endpoint serves the metrics of Perennial only. A counter that a body changes stays in the memory of its child process: nothing exports it, and it is gone when the child ends. Three ways work:
+
+1. Count ends. `perennial_task_attempts_total` has the labels `task`, `outcome` and `error_code`: declare an error code for each case that you want to count.
+2. Count from the events: a handler of [`on_notice`](/perennial/observability/events/) (best effort), or a reader of the feed (no event is missed).
+3. Push from the child: set up a metrics client that sends its numbers out in the start hook of a child process (`child_process_start`, TypeScript `childProcessStart`). Each child is a source of its own, so give each one its own instance name. Bind no port there: a worker has more than one child. A child that ends can lose its last numbers. In TypeScript, a body on a thread seat runs in a thread with modules of its own: it does not see what the hook set up.
+
 ## The Endpoint
 
 The worker serves the endpoint on an OS thread of its own, so a scrape never runs on the thread that claims tasks.

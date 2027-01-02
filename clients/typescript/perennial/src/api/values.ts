@@ -101,7 +101,8 @@ export type StartBy = T.StartBy;
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`ALREADY_SENT`, `ALREADY_STARTED`), and another request gives
- * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
+ * `KEY_CONFLICT`. Key text: 1 to 255 bytes.
+ * The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run. */
 export type Once = T.Once;
 
 /** When a place of a run limit may be taken again, beyond the end of its holder. */

@@ -528,7 +528,8 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 /// MaybeSent}`.
 ///
 /// `repeat` is the only repair of a send, a batch send, a start, a batch start, a signal, a `signal_or_start` and a rerun with no key
-/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`) is repaired by `repeat` or by the same call again; its repeat can
+/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`) is repaired by `repeat` or by the same call again. A
+/// `signal_or_start` whose signal has a dedup key is repaired only by the same call again. The repeat of a keyed write can
 /// also answer `AlreadySent`, `AlreadyStarted` or `AlreadyRerun` and `KeyConflict`. `MaybeApplied`, `MaybeScheduleCreated`,
 /// and `MaybeFired` are not `Repeatable`.
 pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
