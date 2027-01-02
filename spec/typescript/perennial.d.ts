@@ -3508,7 +3508,7 @@ export interface Once {
 }
 export declare const Once: {
   (key: string, options: { readonly keep: Duration }): Once;
-  /** Keeps the key forever after the run ends. */
+  /** Keeps the key forever after the run ends, also when the run failed. */
   forever(key: string): Once;
 };
 

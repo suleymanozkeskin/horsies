@@ -654,7 +654,7 @@ class Once:
 
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
         inst = object.__new__(Once)
         inst._key = key
         inst._keep = None

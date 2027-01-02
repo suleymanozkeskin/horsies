@@ -150,7 +150,7 @@ class Once:
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
 
 class AnyPublishedValue:
     """Base of every published value declaration (for `published=` lists)."""

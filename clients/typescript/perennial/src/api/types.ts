@@ -4085,7 +4085,7 @@ export interface Once {
 }
 export type OnceApi = {
   (key: string, options: { readonly keep: Duration }): Once;
-  /** Keeps the key forever after the run ends. */
+  /** Keeps the key forever after the run ends, also when the run failed. */
   forever(key: string): Once;
 };
 
