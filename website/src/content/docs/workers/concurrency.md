@@ -66,6 +66,14 @@ A queue is a name, a priority and a cap. A definition names its queue with `queu
 - `Cap.UNLIMITED` is the default cap. `Cap.at_most(limit)` takes 1 to 2,147,483,647.
 - A claim takes the due runs in the order of queue priority, then run priority, then due time, then run id.
 - A worker serves the queues of the definitions that it holds.
+- An attempt or a wake-up takes its place in the queue cap and in the cluster cap when a worker claims it. The place is free again when the work ends or goes back to the queue.
+
+The work of a worker that died keeps its places in both caps for a time:
+
+| Work of the dead worker | Its places are free again | With the default times |
+|-------------------------|---------------------------|------------------------|
+| Claimed, not begun | When its claim has expired and a [reaper](/perennial/workers/heartbeats-recovery/#the-reaper) has given it back | After about two times `claim_lease`, 120 s |
+| Running | When a reaper has ended the attempt or released the wake-up | At most 310 s after the last beat of the worker |
 
 ## Run Limits
 
