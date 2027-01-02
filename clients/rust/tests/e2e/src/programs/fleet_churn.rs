@@ -30,7 +30,9 @@ pub const STEP_LIMIT_MAX_OPEN: u32 = 4;
 /// steps. A worker with a shared group has its async seats, and the worker with
 /// isolated children alone takes shared runs into its isolated seats. So each
 /// worker holds a step when the queue is full, also a worker that came later: a
-/// worker whose step ends can take the next one before the others.
+/// worker whose step ends can take the next one before the others. The steps of
+/// a killed worker keep their places until recovery ends them, and only for that
+/// time a live worker can hold none.
 pub const STEP_QUEUE_CAP: u32 = 2 * SHARED_SEATS + ISOLATED_ONLY_CHILDREN + 1;
 pub const STEP_ATTEMPTS: u32 = 5;
 pub const STEP_WORK: Duration = Duration::from_secs(6);

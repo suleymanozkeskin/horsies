@@ -44,7 +44,8 @@ ISOLATED_ONLY_CHILDREN: Final = 3
 STEP_QUEUE_CAP: Final = 2 * SHARED_SEATS + ISOLATED_ONLY_CHILDREN + 1
 """One more than the seats that any three of the four workers have for the steps. A worker with a shared group has its async
 seats, and the worker with isolated children alone takes shared runs into its isolated seats. So each worker holds a step
-when the queue is full, also a worker that came later: a worker whose step ends can take the next one before the others."""
+when the queue is full, also a worker that came later: a worker whose step ends can take the next one before the others. The
+steps of a killed worker keep their places until recovery ends them, and only for that time a live worker can hold none."""
 
 STEP_LIMIT: Final = perennial.RunLimit(
     STEP_LIMIT_NAME, initial_max_open=STEP_LIMIT_MAX_OPEN, when_full=perennial.WhenFull.WAIT
