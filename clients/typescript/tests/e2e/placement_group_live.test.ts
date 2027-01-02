@@ -15,12 +15,15 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
 const TASK_NAME = "live_group_echo";
+
 /** The domain of the key digest of a task send (`DOMAIN_TASK_IDEMPOTENCY_KEY` of the core). */
 const TASK_KEY_DOMAIN = Buffer.from("perennial:0.9:idem:task", "utf8");
+
 const TASKS_SOURCE = `
 const echo = defineTask({ name: "${TASK_NAME}", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) });
 const implementations = [implement(echo, async (_attempt, input) => ok(input + 1))];
 `;
+
 const ECHO = defineTask({ name: TASK_NAME, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) });
 const SENDER = Definitions({ tasks: [implement(ECHO, async () => ok(0))] });
 
@@ -84,11 +87,12 @@ describe("the placement group of a run id", () => {
           await pg.connect();
 
           for (const key of ["inv-42", "k\u00e9y-\u00fc"]) {
-            const sent = await created.value.sendKeyed(ECHO, 1, { key: Once.forever(key) });
+            const sent: { readonly kind: string } = await created.value.sendKeyed(ECHO, 1, { key: Once.forever(key) });
 
             assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
             const digest = uuidText(keyDigest(TASK_KEY_DOMAIN, [Buffer.from(TASK_NAME, "utf8"), Buffer.from(key, "utf8")]));
+
             const rows = await pg.query<{ readonly id: string }>(
               "SELECT subject_id::text AS id FROM perennial.perennial_idempotency_keys WHERE key_digest = $1::uuid",
               [digest],
