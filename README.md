@@ -298,3 +298,4 @@ everyone, and self-hosting stays first-class.
 
 Perennial is pre-1.0. Breaking API changes can occur before 1.0 and are
 recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/).
+<!-- trial -->
