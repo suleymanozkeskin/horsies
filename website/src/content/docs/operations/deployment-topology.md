@@ -59,35 +59,35 @@ Each connection that keeps its session costs memory in its server process: a ses
 
 ## Synchronous Standbys
 
-With synchronous replication, each commit waits until a standby has it. The beat of a worker is a commit too. So a standby that does not answer also stops the workers:
+With synchronous replication, the commit of a send, of the begin and the end of an attempt, and of the beat of a worker waits until a standby has it. A claim does not wait. So a standby that does not answer also stops the workers:
 
 | `synchronous_standby_names` | One standby stops answering |
 |-----------------------------|-----------------------------|
-| One standby | A send waits 30 s and then answers `MaybeSent` (`MaybeKeyedSent` with a key). No beat is confirmed, so each worker stops itself after `self_stop_after` (120 s by default) with the exit code 5, and kills the bodies that run. |
+| One standby | A send waits 30 s (or `acquire_timeout`, when that is longer) and then answers `MaybeSent` (`MaybeKeyedSent` with a key). Each such send keeps its connection. When all connections of the pool wait, a later call fails with `DATABASE_POOL_WAIT_TIMED_OUT`. No beat is confirmed, so each worker stops itself after `self_stop_after` (120 s by default) with the exit code 5, and kills the bodies that run. |
 | Two standbys: `'ANY 1 (s1, s2)'` | Sends answer `Sent` without that wait, and the workers continue. |
 
 Use two standbys with `ANY 1`. `ANY 2` and `FIRST 2` need the answers of both, so one standby that does not answer stops every commit again.
 
 ### Promote the Standby That Has Every Commit
 
-With `ANY 1`, one of the two standbys can be behind. PostgreSQL also promotes that one, with no error. Every run that was sent since it fell behind is then gone, although each send answered `Sent`. The same call with the same key makes the run again, and its body can run a second time.
+With `ANY 1`, one of the two standbys can be behind. PostgreSQL also promotes that one, with no error. Every run that was sent since it fell behind is then gone, although each send answered `Sent`. The same call with the same key makes the run again, and its body can run a second time. After such a promotion, restart every worker and every long-lived client, as [after a failover to an asynchronous standby](#after-a-failover-to-an-asynchronous-standby).
 
-- While the primary runs, look at `pg_stat_replication` on it. Do not promote a standby that is not in this view.
-- When the primary is dead, run this query on each standby **before you restart one of them**:
+- While the primary runs, `pg_stat_replication` on it shows which standbys can be candidates: those with the `state` `streaming`, and of these the one with the highest `flush_lsn`. A standby in this view can still be behind, also with the `sync_state` `quorum`. The view shows one moment, so run the query below before you promote, after the primary has stopped.
+- When the primary has stopped or is dead, run this query on each standby **before you restart one of them**:
 
   ```sql
   SELECT (SELECT timeline_id FROM pg_control_checkpoint()) AS timeline,
          greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) AS position;
   ```
 
-  Only the standbys with the highest `timeline` count. Promote the one of them with the highest `position`. When the timelines differ, first read in the log of each standby which timeline it follows: shortly after an earlier failover, a good standby can still show the old one.
+  Only the standbys with the highest `timeline` count. Promote the one of them with the highest `position`. When the timelines differ, first read in the log of each standby which timeline it follows: shortly after an earlier failover, a good standby can still show the old one. When you cannot read one of the standbys, a confirmed commit can be on that standby only.
 - When a tool does the failover, read in its documentation how it chooses the standby.
 
 ### After the Promotion
 
 `synchronous_standby_names` is a setting of one server. It is not replicated, so a promoted server can have an empty list. Its commits then wait for no standby, and the next failover can lose them.
 
-1. Let the other standby follow the new primary, and wait until `pg_stat_replication` on the new primary shows it.
+1. Let the other standby follow the new primary, and wait until `pg_stat_replication` on the new primary shows it with the `state` `streaming`.
 2. Set `synchronous_standby_names` on the new primary. In the other order, every commit waits for a standby that is not there.
 3. Run `perennial check --live`. It reports `SYNCHRONOUS_REPLICATION_OFF` while no commit waits for a standby.
 

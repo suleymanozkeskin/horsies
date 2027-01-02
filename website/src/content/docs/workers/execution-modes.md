@@ -311,8 +311,8 @@ The body of a durable function follows the same rule in each wake-up. See [How a
 
 `recycle_above_memory_bytes` (TypeScript `recycleAboveMemoryBytes`, Rust `.recycle_above_memory_bytes(bytes)`) retires a child process when its resident memory reaches the size. Each group has its own setting. With no setting, memory never recycles a child.
 
-- The child reads its resident memory when a run ends, and sends the size with the end of the run. There is no timer: a child that runs nothing reads no size.
-- A run in progress is not stopped. An isolated child retires after the run that reached the size. A shared child takes no new run, its other runs finish in their own time (each within its timeout), and then it retires.
+- The child reads its resident memory when a run ends, and sends the size with the end of the run. There is no timer: a child that runs nothing is not recycled. At the start of the worker, each child also reads its size once. A limit at or below that size refuses the start with `CHILD_BASELINE_OVER_LIMIT`.
+- A run in progress is not stopped. An isolated child retires after the run that reached the size. A shared child takes no new run, its other runs finish in their own time (each within its timeout), and then it retires. When one of its runs is stuck, the worker kills the child when only stuck runs remain, or after `max_drain_time` at the latest.
 - A size that the child cannot read never recycles it.
 - The worker starts a new child in the place of the retired one.
 

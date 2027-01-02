@@ -1207,9 +1207,9 @@ A row of the harness puts a fault into real processes, shows that the fault happ
 
 A read can see such a commit before the failover. Then `app.wait` gives `Completed` with a value. After the failover the task is not completed: it can run again and give another value, or end with `ATTEMPT_LOST_WITH_WORKER` when it has no retry.
 
-To make this rare, name more than one standby, for example `synchronous_standby_names = 'ANY 1 (standby_a, standby_b)'`. A commit then waits only when no standby answers. One of the standbys can then be behind, so [promote the standby that has every commit](/perennial/operations/deployment-topology/#promote-the-standby-that-has-every-commit).
+To make this rare, name more than one standby, for example `synchronous_standby_names = 'ANY 1 (standby_a, standby_b)'`. A commit then waits only when no standby answers.
 
-**With more than one standby, promote the right one.** `ANY 1` confirms a commit when one standby has it, and the other one can lag. Compare the last received WAL position (`pg_last_wal_receive_lsn()`) of every standby in the list, and promote the one with the highest. A promotion of the other one loses commits that Perennial acknowledged. When you cannot read a standby of the list, an acknowledged commit can be on that standby only.
+**With more than one standby, promote the right one.** `ANY 1` confirms a commit when one standby has it, and the other one can lag. Compare the timeline and the WAL position of every standby in the list, with the query in [Promote the Standby That Has Every Commit](/perennial/operations/deployment-topology/#promote-the-standby-that-has-every-commit). A promotion of the wrong one loses commits that Perennial acknowledged. When you cannot read a standby of the list, an acknowledged commit can be on that standby only.
 
 **Set this up for each app database too.** A call on a separate app database holds with your writes only while that database keeps its commits. See [Failover of an App Database](/perennial/operations/send-in-your-transaction/#failover-of-an-app-database).
 
