@@ -24,10 +24,12 @@ from typing import Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BEGIN_MARKER: Final = b'perennial_begin_wake_up'
-BEGUN_MARKER: Final = b'BEGUN'
+BEGUN_VALUE: Final = b'\x00\x00\x00\x05BEGUN'
+"""Length-prefixed PostgreSQL DataRow value for status 'BEGUN' (does not match 'ALREADY_BEGUN')."""
 FORWARDER_HOST: Final = '127.0.0.1'
 POSTGRES_PORT: Final = 5432
 SSL_REQUEST_CODE: Final = 80877103
+GSSENC_REQUEST_CODE: Final = 80877104
 CALL_BOUND_S: Final = 10.0
 """Bound for control calls on the proxy thread; each only opens or closes local sockets."""
 
@@ -138,10 +140,10 @@ class BeginProxy:
                 self._database.hostname,
                 self._database.port or POSTGRES_PORT,
             )
-        except OSError:
+        except BaseException:
             to_client.close()
             self._links.discard(link)
-            return
+            raise
         state = _LinkState()
         directions = (
             asyncio.create_task(self._from_client(state, client, to_client, to_server)),
@@ -209,7 +211,7 @@ class BeginProxy:
                 length, code = struct.unpack('!II', header)
                 to_server.write(header + await client.readexactly(length - 8))
                 await to_server.drain()
-                if code != SSL_REQUEST_CODE:
+                if code not in (SSL_REQUEST_CODE, GSSENC_REQUEST_CODE):
                     break
             while True:
                 kind, body = await _read_message(client)
@@ -238,7 +240,7 @@ class BeginProxy:
             while True:
                 answer += kind + struct.pack('!I', len(body) + 4) + body
                 chosen = bool(state.answers_due) and state.answers_due[0]
-                if chosen and kind == b'D' and BEGUN_MARKER in body:
+                if chosen and kind == b'D' and BEGUN_VALUE in body:
                     saw_begun_row = True
                 if kind == b'Z':
                     if state.answers_due:
