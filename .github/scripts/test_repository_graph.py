@@ -101,15 +101,21 @@ def test_a_change_reaches_what_depends_on_it(path: str, reached: str, not_reache
 @pytest.mark.parametrize(
     ('client', 'chosen'),
     [
-        ('python', {'the generated files', 'the files of the Python client', 'first stage: the Python examples of the docs', 'Python unit tests', 'the skill examples of the Python client'}),
+        ('python', {'the generated files', 'the retired public names', 'the files of the Python client', 'first stage: the Python examples of the docs', 'Python unit tests', 'the skill examples of the Python client'}),
         # `config_and_checks.rs` includes a skill file, and docs-check compiles every block.
-        ('rust', {'the generated files', 'Python unit tests', 'perennial-engine: unit tests', 'the Rust blocks of the docs pages and the skill files'}),
-        ('typescript', {'the generated files', 'Python unit tests', 'the files of the TypeScript client', 'TypeScript unit tests', 'the skill examples of the TypeScript client'}),
+        ('rust', {'the generated files', 'the retired public names', 'Python unit tests', 'perennial-engine: unit tests', 'the Rust blocks of the docs pages and the skill files'}),
+        ('typescript', {'the generated files', 'the retired public names', 'Python unit tests', 'the files of the TypeScript client', 'TypeScript unit tests', 'the skill examples of the TypeScript client'}),
     ],
 )
 def test_a_skill_file_starts_only_what_reads_it(client: str, chosen: set[str]) -> None:
     """It is a text. So it starts no live suite, and no lint and no generator of the client whose package holds it."""
     assert set(GRAPH.select([f'clients/{client}/perennial/.agents/skills/perennial/tasks.md']).targets) == chosen
+
+
+def test_a_readme_change_chooses_the_retired_names_check_and_not_the_generated_files() -> None:
+    chosen = set(GRAPH.select(['README.md']).targets)
+    assert 'the retired public names' in chosen
+    assert 'the generated files' not in chosen
 
 
 @pytest.mark.parametrize(

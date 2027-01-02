@@ -32,7 +32,7 @@ def started_by(*paths: str) -> set[str]:
 
 @pytest.mark.parametrize(('paths', 'jobs'), [
     (['CONTRIBUTING.md', 'docs/assets/readme/queue-throughput.png'], set[str]()),
-    (['README.md'], {'python-wheel'}),
+    (['README.md'], {'python-wheel', 'unit'}),
     (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], TEXTS_OF_A_PAGE),
     (['website/src/content/docs/rust/quick-start/getting-started.md'], TEXTS_OF_A_PAGE | {'outside-crates'}),
     (['website/src/content/docs/typescript/installation.md'], TEXTS_OF_A_PAGE | {'typescript', 'typescript-addon'}),

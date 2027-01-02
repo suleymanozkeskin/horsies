@@ -275,6 +275,12 @@ jobs:
       - name: Compare the guarantees page with its evidence
         run: uv run --no-sync python faults/evidence_page write --check
 
+      - name: Check that no retired public name returned
+        run: python3 -I spec/tools/retired_names.py
+
+      - name: Check the rules of the retired names check
+        run: python3 -I spec/tools/test_retired_names.py
+
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
         env:

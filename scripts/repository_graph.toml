@@ -183,7 +183,7 @@ reads = [
     "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
     "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "generated-defaults",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools", "spec", "crossclient",
-    "crossclient-rust", "changelog", "website", "webui-source", "texts-of-the-wheel", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+    "crossclient-rust", "changelog", "website", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]
 [targets."the files of the Python client"]
 check = "python"
@@ -236,6 +236,21 @@ command = ["@pytest", "clients/python/tests/unit/test_deploy_files_against_catal
 [targets."the guarantees page against its evidence"]
 reads = ["guarantees-page", "spec-model", "faults"]
 command = ["uv", "run", "-q", "--no-project", "--offline", "--python", "3.13", "python", "faults/evidence_page", "write", "--check"]
+[targets."the retired public names"]
+reads = [
+    "texts-of-the-wheel",
+    "python-client", "python-catalogs", "python-readme", "python-skills",
+    "typescript-client", "typescript-catalogs", "typescript-readmes", "typescript-skills",
+    "perennial-engine", "perennial-engine:tests", "rust-scripts", "rust-readmes", "rust-skills",
+    "build-texts", "generated-defaults",
+    "spec-model", "spec-programs", "spec-python", "spec-rust", "spec-rust-client", "spec-typescript", "spec-tools", "spec",
+    "website", "changelog", "pooler-page", "fault-limit-pages", "guarantees-page", "rust-pages", "typescript-pages",
+    "webui-source",
+]
+command = ["python3", "-I", "spec/tools/retired_names.py"]
+[targets."the rules of the retired names check"]
+reads = ["spec-model", "spec-tools"]
+command = ["python3", "-I", "spec/tools/test_retired_names.py"]
 [targets."the functions of the Python library that may raise"]
 reads = ["python-client", "python-catalogs", "generated-defaults", "raise-discipline-test"]
 command = ["@pytest", "clients/python/tests/unit/test_raise_discipline.py"]
@@ -451,7 +466,7 @@ targets = [
 [jobs.unit]
 targets = [
     "Python unit tests", "the Python tests of the changelog and the pages", "the files of the Python client", "the types of the Python client, its tools and its tests",
-    "the functions of the Python library that may raise", "the alerts and the dashboard against the metric catalog", "the guarantees page against its evidence", "the tests of the scripts",
+    "the functions of the Python library that may raise", "the alerts and the dashboard against the metric catalog", "the guarantees page against its evidence", "the retired public names", "the rules of the retired names check", "the tests of the scripts",
     "first stage: kein-slop", "first stage: the Python examples of the docs", "first stage: the bounds registry of the Python client",
 ]
 [jobs.typescript]
