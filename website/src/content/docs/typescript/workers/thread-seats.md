@@ -18,7 +18,7 @@ A task and a workflow declare `execution:` with one word. The word sets which ch
 | `"ISOLATED"` | One child process for one run. | `isolated` | Yes |
 
 - A shared child serves `seatsPerProcess` runs at the same time. The runs share the memory of the process.
-- An isolated child serves one run at a time. A new run reuses the child until `recycleAfterCount` or `recycleAboveMemoryBytes` retires it.
+- An isolated child serves one run at a time. A new run reuses the child until `recycleAfterCount` or `recycleAboveMemoryBytes` retires it. An idle child that ran something is also replaced when a waiting run needs a new child process: for example the last attempt of an isolated task with retries, or [the test of a suspected task](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 - Every TypeScript body is `async`. A `"SHARED_THREAD"` task runs its body on a worker thread of a shared child process; blocking that thread holds only its seat.
 - A graph or a durable function declares `execution` too. Its wake-ups take seats of that mode, like a task attempt. A TypeScript workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
 - `SHARED_ASYNC` takes `cancelGrace` (the default is 5 seconds). `ISOLATED` takes `cancelGrace` and `onStopRequest` (`"KILL_AFTER_GRACE"` or `"LEAVE_TO_BODY"`). `SHARED_THREAD` takes neither: a thread cannot be cancelled.
