@@ -46,6 +46,15 @@ pub const TARGETS: &[Target] = &[
     targets::graph_blueprint::TARGET,
     targets::manifests::TARGET,
     targets::stored_form::TARGET,
+    targets::type_plan::TARGET,
+    targets::input_envelope::TARGET,
+    targets::quarantine_detail::TARGET,
+    targets::feed_packed::TARGET,
+    targets::step_error_envelope::TARGET,
+    targets::end_hook_reference::TARGET,
+    targets::refused_step_end::TARGET,
+    targets::graph_shape::TARGET,
+    targets::cancel_notice::TARGET,
 ];
 
 pub fn target_by_name(name: &str) -> Option<&'static Target> {

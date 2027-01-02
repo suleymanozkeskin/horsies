@@ -48,7 +48,7 @@ def split_wire_frame(raw: bytes) -> tuple[bytes, bytes]:
 
 
 def python_frame_vectors() -> dict[str, bytes]:
-    source = (ROOT / "src/worker/executor/protocol/tests/python_vectors.rs").read_text()
+    source = (ROOT / "worker/src/worker/executor/protocol/tests/python_vectors.rs").read_text()
     frames: dict[str, bytes] = {}
     for match in re.finditer(r"const (PY_[A-Z0-9_]+): &str = (.*?);", source, re.S):
         name, value = match.groups()
@@ -626,6 +626,71 @@ def seed_manifests() -> None:
         write_text("manifests", f"invalid_{index}.json", text)
 
 
+def seed_new_targets() -> None:
+    for index, text in enumerate(
+        [
+            '{"root":0,"nodes":[{"kind":"str"}]}',
+            '{"root":0,"nodes":[{"kind":"list","item":1},{"kind":"int"}]}',
+            '{"root":0,"nodes":[]}',
+            '{}',
+        ]
+    ):
+        write_text("type_plan", f"seed_{index}.json", text)
+
+    for index, (header, payload) in enumerate(
+        [
+            (0x09, b'{"args":[],"kwargs":{},"options":null}'),
+            (0x0D, b'{"input":{"key":"a"},"options":null}'),
+            (0x01, b'{"args":[],"kwargs":{},"options":null}'),
+            (0x05, b'not-json'),
+        ]
+    ):
+        write("input_envelope", f"seed_{index}.bin", bytes([header]) + payload)
+
+    for index, text in enumerate(
+        [
+            '{"reason":"WAKE_UP_CRASH_LIMIT_REACHED","crash_count":3,"crash_limit":3}',
+            '{"reason":"WAKE_UP_END_NOT_RECORDED","wake_up_generation":7}',
+            '{}',
+        ]
+    ):
+        write_text("quarantine_detail", f"seed_{index}.json", text)
+
+    write("feed_packed", "seed_0.bin", b"\x00\x00")
+    write("feed_packed", "seed_1.bin", b"\x00\x01\x01\x00\x00")
+
+    write("step_error_envelope", "seed_0.bin", b"HSTE\x01\x00\x00\x00\x04BOOM\x00\x00")
+    write("step_error_envelope", "seed_1.bin", b"HSTE\x01\x00\x00\x00\x10END_JOIN_NOT_MET\x00\x01\x00\x00\x00\x03\x00{}")
+    write("step_error_envelope", "seed_2.bin", b"bad")
+
+    write("end_hook_reference", "seed_run_end.bin", b"\x01\x01" + b"\x00" * 16 + b"\x00\x01")
+    write("end_hook_reference", "seed_step_end.bin", b"\x01\x02" + b"\x00" * 16 + b"\x00\x01\x00\x00\x00\x03")
+    write("end_hook_reference", "seed_short.bin", b"\x01")
+
+    write(
+        "refused_step_end",
+        "seed_no_input.bin",
+        b"\x01" + b"\x00" * 32 + b"\x00\x01" + b"\x00\x00\x00\x02" + (1_700_000_000_000_000).to_bytes(8, "big") + b"\x00\x00\x00\x00\x00",
+    )
+    write("refused_step_end", "seed_short.bin", b"\x01\x02")
+
+    nodes = b"[]"
+    edges = b"[]"
+    policy = b"{}"
+    write("graph_shape", "seed_empty.bin", len(nodes).to_bytes(2, "big") + len(edges).to_bytes(2, "big") + nodes + edges + policy)
+    write("graph_shape", "seed_short.bin", b"\x00")
+
+    for index, text in enumerate(
+        [
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab 1",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab 42 3",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab 0",
+            "bad 1",
+        ]
+    ):
+        write_text("cancel_notice", f"seed_{index}.txt", text)
+
+
 def main() -> None:
     seed_schedule_patterns()
     seed_stored_forms()
@@ -635,6 +700,7 @@ def main() -> None:
     seed_value_codec()
     seed_graph_blueprint()
     seed_manifests()
+    seed_new_targets()
 
 
 if __name__ == "__main__":

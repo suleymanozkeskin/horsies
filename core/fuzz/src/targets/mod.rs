@@ -1,13 +1,22 @@
+pub mod cancel_notice;
 pub mod child_frame;
 pub mod connection_url;
 pub mod cron;
+pub mod end_hook_reference;
+pub mod feed_packed;
 pub mod frame_stream;
 pub mod graph_blueprint;
+pub mod graph_shape;
+pub mod input_envelope;
 pub mod manifests;
 pub mod parent_frame;
 pub mod password_file;
 pub mod preload_frame;
+pub mod quarantine_detail;
+pub mod refused_step_end;
+pub mod step_error_envelope;
 pub mod stored_form;
+pub mod type_plan;
 pub mod value_codec;
 
 use crate::Outcome;

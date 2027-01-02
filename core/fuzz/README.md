@@ -26,6 +26,15 @@ rule breaks.
 | `graph_blueprint` | `host::parse_graph_blueprint_data` | no panic; a blueprint or a typed refusal |
 | `manifests` | `manifest::parse_producer_manifest`, `worker_manifest::parse_worker_manifest`, `worker_manifest::parse_worker_profiles`, `scheduler_manifest::parse_scheduler_manifest` | no panic; a manifest or a typed refusal |
 | `stored_form` | `values::JsonText::parse`, `host::TaskError::from_stored_text`, `host::SubWorkflowSummary::from_stored_text`, `text_forms` parsers, `events::decode_event` | no panic; a typed refusal, or a value that reads back to the same value; the selector byte picks the reader |
+| `type_plan` | `codec::type_plan::CompiledTypePlan::from_json` | no panic; a typed refusal, or a compiled plan whose `root` is inside `nodes` |
+| `input_envelope` | `input_envelope::decode_input_envelope`, `decode_framed_rerun_input` | no panic; rejects mismatched digests; typed refusal or accepted envelope |
+| `quarantine_detail` | `quarantine::detail::QuarantineDetail::decode` | no panic; a decoded detail re-encodes within bounds and decodes back to itself |
+| `feed_packed` | `feed::packed::decode_group` | no panic; a typed refusal, or exactly `event_count` events |
+| `step_error_envelope` | `args_merge::decode_step_error_envelope`, `decode_end_join_not_met_detail` | no panic; a typed refusal, or a valid envelope and optional detail |
+| `end_hook_reference` | `hooks::reference::EndHookReference::decode` | no panic; a decoded reference encodes and decodes back to itself |
+| `refused_step_end` | `hooks::refused_step::RefusedStepEnd::decode` | no panic; a decoded end encodes and decodes back to itself |
+| `graph_shape` | `graph_runtime::decode_graph_shape` | no panic; a typed refusal, or a decoded shape from split `nodes`, `edges`, and `policy` JSON slices |
+| `cancel_notice` | `cancel_router::parse_cancel_notice` | no panic; a typed refusal, or a notice with positive `claim_generation` |
 
 libFuzzer bounds generated inputs at its default `-max_len` of 4096 bytes;
 the largest corpus seed is 4312 bytes. Allocations that a parser makes from a

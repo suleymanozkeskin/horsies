@@ -14,8 +14,14 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 perennial-core = { path = ".." }
+perennial-core-model = { path = "../model" }
+perennial-core-db = { path = "../db" }
+perennial-core-store = { path = "../store" }
+perennial-core-durable = { path = "../durable" }
+perennial-core-worker = { path = "../worker" }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order"] }
+sha2 = "0.11"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [[bin]]
@@ -91,6 +97,69 @@ bench = false
 [[bin]]
 name = "stored_form"
 path = "fuzz_targets/stored_form.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "type_plan"
+path = "fuzz_targets/type_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input_envelope"
+path = "fuzz_targets/input_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "quarantine_detail"
+path = "fuzz_targets/quarantine_detail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed_packed"
+path = "fuzz_targets/feed_packed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "step_error_envelope"
+path = "fuzz_targets/step_error_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "end_hook_reference"
+path = "fuzz_targets/end_hook_reference.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "refused_step_end"
+path = "fuzz_targets/refused_step_end.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_shape"
+path = "fuzz_targets/graph_shape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cancel_notice"
+path = "fuzz_targets/cancel_notice.rs"
 test = false
 doc = false
 bench = false
