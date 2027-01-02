@@ -6,20 +6,19 @@ on:
     paths:
       - 'website/**'
       - 'docs/assets/readme/**'
+      - 'CHANGELOG.md'
       - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
+      - 'core/store/src/broker/outbox/app_outbox_install.sql'
       - '.github/workflows/deploy-docs.yml'
   # A push whose diff has more than 300 files starts no run when none of the
   # first 300 files matches a path above (a release merge is such a push).
   # Then start the deploy by hand on main:
   #   gh workflow run deploy-docs.yml --ref main
   workflow_dispatch:
+  # No `paths` here: docs-build is a required check of main, and GitHub waits without end for a check whose workflow did not start.
+  # The job `choose` leaves docs-build out when a change has no input of the site. A job that is left out counts as passed.
   pull_request:
     branches: [main]
-    paths:
-      - 'website/**'
-      - 'docs/assets/readme/**'
-      - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
-      - '.github/workflows/deploy-docs.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -28,7 +27,36 @@ concurrency:
 permissions: {}
 
 jobs:
+  choose:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      # The names of the chosen jobs, with a comma on both sides of each.
+      jobs: ${{ steps.choose.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # scripts/repository_graph.toml says what the site is built from. A push to main has the `paths` above, and builds it always.
+      - name: Choose the jobs
+        id: choose
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) asked=(--base "$BASE_SHA" --jobs) ;;
+            *) asked=(--every-job) ;;
+          esac
+          python3 -I scripts/repository_graph.py "${asked[@]}" | tee -a "$GITHUB_OUTPUT"
+
   docs-build:
+    needs: choose
+    # It runs also when the choice failed: GitHub counts a job as passed that is left out because a job before it failed.
+    if: ${{ !cancelled() && (needs.choose.result != 'success' || contains(needs.choose.outputs.jobs, ',docs-build,')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

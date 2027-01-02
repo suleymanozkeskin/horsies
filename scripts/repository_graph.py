@@ -12,7 +12,7 @@ The graph is made new for each change, from the tree of the base and the tree of
   a removed and an added one.
 A file that no rule owns starts every target, and `faults` names the rule to add. `faults` also names each rule that matches no file
 any more. .github/scripts/test_repository_graph.py is red while there is one.
-`--jobs` prints one line for $GITHUB_OUTPUT, `jobs=,<job>,<job>,`, with the jobs of .github/workflows/tests.yml that a pull request needs, and says
+`--jobs` prints one line for $GITHUB_OUTPUT, `jobs=,<job>,<job>,`, with the jobs of WORKFLOWS_OF_THE_JOBS that a pull request needs, and says
 why on the standard error. `--every-job` prints the line with each of them.
 `--jobs-of-a-push-after` does the same for a push, from the commit that the branch had before it. Without a usable one it prints each job.
 Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
@@ -54,7 +54,7 @@ MAKES_THE_EVIDENCE: Final[tuple[str, ...]] = (
     '.github/scripts/evidence_plan.py', '.github/workflows/group-verify.yml', '.github/scripts/prepare-test-server.sh', '.github/scripts/add-swap.sh',
     'faults/', 'spec/model/', '.gitattributes',
 )
-WORKFLOW_OF_THE_JOBS: Final[str] = '.github/workflows/tests.yml'
+WORKFLOWS_OF_THE_JOBS: Final[tuple[str, ...]] = ('.github/workflows/tests.yml', '.github/workflows/deploy-docs.yml')
 JOB: Final[re.Pattern[str]] = re.compile(r'(?ms)^  (?P<name>[a-z][a-z0-9-]*):\n(?P<text>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)')
 MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
 # The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
@@ -297,17 +297,17 @@ class Graph:
         return found
 
 
-def texts_of_the_jobs(workflow: str) -> dict[str, str]:
-    """The text of each job of a workflow file, by its name."""
-    _, _, jobs = workflow.partition('\njobs:\n')
-    return {job['name']: job['text'] for job in JOB.finditer(jobs)}
+def texts_of_the_jobs(root: Path) -> dict[str, str]:
+    """The text of each job of WORKFLOWS_OF_THE_JOBS in the tree `root`, by its name."""
+    jobs = ((root / workflow).read_text(encoding='utf-8').partition('\njobs:\n')[2] for workflow in WORKFLOWS_OF_THE_JOBS)
+    return {job['name']: job['text'] for text in jobs for job in JOB.finditer(text)}
 
 
-def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], workflow: str) -> dict[str, str]:
+def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], texts: Mapping[str, str]) -> dict[str, str]:
     """The jobs that a pull request starts, each with the reason: a chosen target, a changed file that its text names, or a part that
-    starts every job. `chosen` are the targets of the release run for the changed files."""
+    starts every job. `chosen` are the targets of the release run for the changed files, and `texts` the one of each job."""
     declared: Mapping[str, Mapping[str, list[str]]] = graph.declared['jobs']
-    targets, paths, texts = frozenset(chosen), list(changed), texts_of_the_jobs(workflow)
+    targets, paths = frozenset(chosen), list(changed)
     core = frozenset(f'{package.name}: unit tests' for package in graph.packages.values() if package.folder.split('/')[0] == 'core')
     because: dict[str, str] = {}
     for path in paths:
@@ -427,7 +427,7 @@ def main() -> int:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
     if given.jobs:
         changed = git(REPOSITORY, 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), given.head).split('\0')[:-1]
-        jobs = jobs_of(read_graph(REPOSITORY), chosen.targets, changed, (REPOSITORY / WORKFLOW_OF_THE_JOBS).read_text(encoding='utf-8'))
+        jobs = jobs_of(read_graph(REPOSITORY), chosen.targets, changed, texts_of_the_jobs(REPOSITORY))
         for job, reason in jobs.items():
             print(f'- {job}: {reason}', file=sys.stderr)
         print(line_of_the_jobs(jobs))

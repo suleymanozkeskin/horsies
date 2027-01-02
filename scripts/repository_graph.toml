@@ -28,7 +28,7 @@
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   first_stage        a check of the first stage of a landing turn with this title.
 #   generator          a part of scripts/write_generated_files.sh with this name.
-# [jobs.<name>]      a job of .github/workflows/tests.yml. A pull request starts the jobs that its changed files need, by the reach of the
+# [jobs.<name>]      a job of .github/workflows/tests.yml, or docs-build of .github/workflows/deploy-docs.yml. A pull request starts the jobs that its changed files need, by the reach of the
 #                    release run. Each target has a job, and each job of a full run stands here.
 #   targets            it runs when one of them is chosen. `@core` stands for the unit tests of each package below core/.
 #   builds_for         it makes what these jobs use, so it runs with each of them.
@@ -49,6 +49,8 @@ lints = { files = ["clippy.toml", "rustfmt.toml"] }
 # The core, without the files of its packages.
 core-root = { files = ["core/src/lib.rs", "core/Cargo.toml"] }
 schema = { files = ["core/store/baseline/"] }
+# The text that the store compares with its outbox DDL, and that the site shows.
+outbox-ddl = { files = ["core/store/src/broker/outbox/app_outbox_install.sql"], within = "perennial-core-store" }
 schema-tests = { files = ["core/src/sql_tests/"] }
 metric-snapshot = { files = ["core/telemetry/src/telemetry/catalog_snapshot.txt"] }
 core-fixtures = { files = ["core/tests/fixtures/"] }
@@ -129,6 +131,7 @@ ci-outside-crates = { files = [".github/scripts/check-outside-crates.sh", ".gith
 ci-platforms = { files = [".github/release-platforms.json"] }
 ci-images = { files = [".github/image-copies.json"] }
 ci-fault-suite = { files = [".github/workflows/fault-suite.yml"] }
+ci-docs = { files = [".github/workflows/deploy-docs.yml"] }
 
 # The rest of .github. A new file there starts everything, until a rule by hand gives it a narrower place above or below.
 [parts.ci]
@@ -137,7 +140,7 @@ starts_everything = "A workflow or a script of it can change what any check does
 
 [parts.ci-of-no-landing]
 files = [
-    ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml", ".github/workflows/deploy-docs.yml",
+    ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml",
     ".github/workflows/group-verify*", ".github/workflows/performance.yml", ".github/workflows/publish-crate.yml", ".github/workflows/release.yml",
     ".github/workflows/tests-full.yml", ".github/workflows/typescript-*", ".github/workflows/worker-on-musl.yml", ".github/scripts/add-swap.sh",
     ".github/scripts/copy-images.sh", ".github/scripts/crossclient-unit.sh", ".github/scripts/every_test_file_passed.py", ".github/scripts/group-verify-step.sh", ".github/scripts/group_verify.py",
@@ -151,8 +154,13 @@ files = [".gitignore", ".gitattributes"]
 
 [parts.texts]
 files = ["CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "docs/"]
-reaches_no_target = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
-read_by_no_proof = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
+reaches_no_target = "Texts and pictures for a reader on GitHub. No program of the repository depends on them."
+read_by_no_proof = "Texts and pictures for a reader on GitHub. No program of the repository depends on them."
+
+# The pictures that the README and the site show.
+[parts.site-pictures]
+files = ["docs/assets/readme/"]
+read_by_no_proof = "Pictures for a reader."
 
 # clients/python/README.md and clients/python/LICENSE are links to these two, so the wheel holds them.
 [parts.texts-of-the-wheel]
@@ -221,7 +229,7 @@ reads = [
 ]
 # Every landing runs them, whatever changed.
 [targets."the tests of the scripts"]
-reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-tests", "ci-core-crates", "ci-generated", "ci-outside-crates", "ci-platforms", "ci-images", "ci-fault-suite", "scripts"]
+reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-tests", "ci-core-crates", "ci-generated", "ci-outside-crates", "ci-platforms", "ci-images", "ci-fault-suite", "ci-docs", "scripts"]
 
 # --- The guards: tests that read files or count names ---------------------------------------------------------------------------
 
@@ -399,6 +407,8 @@ reads = ["spec-model", "spec-rust", "spec-rust-client", "spec-tools"]
 # --- The tests of the clients ---------------------------------------------------------------------------------------------------
 
 # test_docs_errors_reference.py searches the pages, the specification and the package of every client, with its skill files.
+[targets."the build of the site"]
+reads = ["website", "rust-pages", "typescript-pages", "changelog", "site-pictures", "metric-snapshot", "outbox-ddl", "ci-docs"]
 [targets."the texts in the Python wheel"]
 reads = ["texts-of-the-wheel", "python-readme"]
 [targets."Python unit tests"]
@@ -424,6 +434,7 @@ runs = ["perennial-engine", "rust-live-tests", "rust-docs-check", "schema"]
 # --- The jobs of a pull request -----------------------------------------------------------------------------------------------------
 
 [jobs]
+docs-build = { targets = ["the build of the site"] }
 contract-check = { targets = ["the contract of the schema: the notice channels, the functions and the stored forms", "the contract snapshot", "perennial-contract-check: unit tests"] }
 webui = { targets = ["the page and its committed build", "the build of the web UI"] }
 rust-fmt = { targets = ["the Rust code"] }
