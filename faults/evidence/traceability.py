@@ -216,6 +216,7 @@ def _evidenced_by_manifest(claims: Claims, manifest: Manifest) -> frozenset[str]
     for claim in claims.claims:
         for proof in claim.proofs.values():
             cited.update(proof.tests)
+            cited.update(proof.rows)
     for fault in claims.faults:
         cited.update(fault.rows)
     evidenced: set[str] = set()

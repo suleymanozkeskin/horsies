@@ -11,7 +11,7 @@ from typing import Final
 
 import pytest
 
-from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, load_claims
+from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, RowId, TestId, load_claims
 from faults.evidence.cli import CLAIMS, DOCS, MANIFEST, PROMISES, UNPROVEN, main
 from faults.evidence.cli import PAGE as REAL_PAGE
 from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
@@ -76,8 +76,8 @@ def _manifest(*, amber_allowed: bool = False) -> Manifest:
 
 
 def _claims(proof: str = TEST, row: str = 'L1-refuse', not_covered: str = '') -> Claims:
-    claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.PYTHON: ClientProof((proof,), not_covered)})
-    return Claims(claims=(claim,), faults=(FaultClaim('Outage', 'The database stops', 'Stored once', (row,)),))
+    claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.PYTHON: ClientProof((TestId(proof),), not_covered=not_covered)})
+    return Claims(claims=(claim,), faults=(FaultClaim('Outage', 'The database stops', 'Stored once', (RowId(row),)),))
 
 
 def _results(test: Verdict = Verdict.GREEN, **row: Verdict) -> Results:
@@ -233,8 +233,8 @@ def test_the_page_keeps_the_text_by_hand_and_a_second_write_changes_nothing() ->
 
 
 def test_a_proof_of_the_engine_counts_for_each_client() -> None:
-    engine = ClientProof(('core --exact a',), '')
-    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: engine, ClientKind.PYTHON: ClientProof((TEST,), 'A power cut.')})
+    engine = ClientProof((TestId('core --exact a'),), not_covered='')
+    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: engine, ClientKind.PYTHON: ClientProof((TestId(TEST),), not_covered='A power cut.')})
     claims = Claims(claims=(kept,), faults=_claims().faults)
     results = Results(COMMIT, (RUN,), {**_results().verdicts, 'core --exact a': {'fast': Verdict.GREEN}})
     assert problems(claims, _manifest(), results) == ()
@@ -244,7 +244,7 @@ def test_a_proof_of_the_engine_counts_for_each_client() -> None:
 
 
 def test_a_claim_of_the_engine_names_only_tests_of_the_core() -> None:
-    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: ClientProof((TEST,), '')})
+    kept = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.CORE: ClientProof((TestId(TEST),), not_covered='')})
     assert problems(Claims(claims=(kept,), faults=()), _manifest(), _results()) == (WrongClient('kept', TEST, 'core'),)
 
 
@@ -258,6 +258,8 @@ def test_the_page_and_the_claims_have_the_same_blocks() -> None:
     [
         'fault = []',
         'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\npython.tests = []\npython.not_covered = ""\n',
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\npython.rows = []\npython.not_covered = ""\n',
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\npython.not_covered = ""\n',
         'fault = []\n[[claim]]\nid = "a"\nstatus = "Proven"\n',
         'claim = []\n[[fault]]\nsection = "a"\nfault = "b"\nresult = "c"\nrows = []\n',
     ],
@@ -265,13 +267,55 @@ def test_the_page_and_the_claims_have_the_same_blocks() -> None:
 def test_a_claims_file_with_a_missing_or_unknown_part_is_refused(tmp_path: Path, text: str) -> None:
     path = tmp_path / 'claims.toml'
     path.write_text(text)
-    refused = load_claims(path)
+    refused = load_claims(path, _manifest())
     assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
 
 
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        (
+            'fault = []\n[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\npython.tests = ["L1-refuse"]\npython.not_covered = ""\n',
+            'kept: python.tests holds fault row L1-refuse',
+        ),
+        (
+            f'fault = []\n[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\npython.rows = ["{TEST}"]\npython.not_covered = ""\n',
+            f'kept: python.rows holds test {TEST}',
+        ),
+        (
+            f'claim = []\n[[fault]]\nsection = "Outage"\nfault = "f"\nresult = "r"\nrows = ["{TEST}"]\n',
+            f'Outage: rows holds test {TEST}',
+        ),
+    ],
+)
+def test_a_proof_in_a_list_of_the_other_kind_is_refused(tmp_path: Path, text: str, expected: str) -> None:
+    path = tmp_path / 'claims.toml'
+    path.write_text(text)
+    refused = load_claims(path, _manifest())
+    assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
+    assert expected in refused.error.cause
+
+
+def test_a_claim_with_only_a_fault_row_passes_and_writes_to_the_page() -> None:
+    claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.PYTHON: ClientProof(rows=(RowId('L1-refuse'),), not_covered='')})
+    claims = Claims(claims=(claim,), faults=(FaultClaim('Outage', 'The database stops', 'Stored once', (RowId('L1-refuse'),)),))
+    assert problems(claims, _manifest(), _results()) == ()
+    written = write_page(PAGE, claims, _manifest(), _results())
+    assert isinstance(written, Ok)
+    assert 'Python: proven, 1 test.' in written.value
+    assert '- `L1-refuse`: passed' in written.value
+
+
 def test_the_claims_of_the_page_name_entries_of_the_manifest_and_active_promises() -> None:
-    claims, manifest = load_claims(CLAIMS), load_manifest(MANIFEST)
-    assert isinstance(claims, Ok) and isinstance(manifest, Ok)
+    manifest = load_manifest(MANIFEST)
+    assert isinstance(manifest, Ok)
+    claims = load_claims(CLAIMS, manifest.value)
+    assert isinstance(claims, Ok)
+    tests = {proof for claim in claims.value.claims for of_client in claim.proofs.values() for proof in of_client.tests}
+    rows = {proof for claim in claims.value.claims for of_client in claim.proofs.values() for proof in of_client.rows} | {
+        row for fault in claims.value.faults for row in fault.rows
+    }
+    assert (len(tests), len(rows), len(tests | rows)) == (246, 32, 278)
     green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries}
     assert problems(claims.value, manifest.value, Results(COMMIT, (RUN,), green)) == ()
     promises = tomllib.loads((CLAIMS.parent / 'promises.toml').read_text(encoding='utf-8'))['promises']
@@ -280,8 +324,10 @@ def test_the_claims_of_the_page_name_entries_of_the_manifest_and_active_promises
 
 
 def test_the_guarantees_page_has_the_blocks_of_its_claims() -> None:
-    claims, manifest = load_claims(CLAIMS), load_manifest(MANIFEST)
-    assert isinstance(claims, Ok) and isinstance(manifest, Ok)
+    manifest = load_manifest(MANIFEST)
+    assert isinstance(manifest, Ok)
+    claims = load_claims(CLAIMS, manifest.value)
+    assert isinstance(claims, Ok)
     green = {entry.id: {'default-bounds': Verdict.GREEN} for entry in manifest.value.entries}
     results = Results(COMMIT, (RUN,), green)
     written = write_page(REAL_PAGE.read_text(encoding='utf-8'), claims.value, manifest.value, results)
@@ -304,9 +350,9 @@ def test_a_claim_with_no_promise_is_refused_by_load_claims_and_trace_problems(tm
         'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\n'
         'python.tests = ["t"]\npython.not_covered = ""\n',
     )
-    refused = load_claims(path)
+    refused = load_claims(path, _manifest())
     assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
-    empty = Claim('a', 'b', (), 'c', 'd', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    empty = Claim('a', 'b', (), 'c', 'd', {ClientKind.PYTHON: ClientProof((TestId(TEST),), not_covered='')})
     assert trace_problems((), Claims((empty,), ()), (), (), _manifest()) == (ClaimWithoutPromises('a'),)
 
 
@@ -316,7 +362,7 @@ def test_duplicate_promise_ids_in_one_claim_are_refused(tmp_path: Path) -> None:
         'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = ["L2", "L2"]\nguarantee = "c"\nprecondition = "d"\n'
         'python.tests = ["t"]\npython.not_covered = ""\n',
     )
-    refused = load_claims(path)
+    refused = load_claims(path, _manifest())
     assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
 
 
@@ -372,9 +418,9 @@ def test_stale_allowlist_entries_are_refused() -> None:
 
 def test_unknown_or_retired_claim_promise_is_refused_without_requiring_a_manifest_entry_of_its_own() -> None:
     promises = (Promise('L2', 'released'), Promise('R9', 'retired'))
-    ok_claim = Claim('kept', 'Tasks', ('L2',), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    ok_claim = Claim('kept', 'Tasks', ('L2',), 'g', 'p', {ClientKind.PYTHON: ClientProof((TestId(TEST),), not_covered='')})
     assert trace_problems(promises, Claims((ok_claim,), ()), (), (), _manifest()) == ()
-    bad_claim = Claim('bad', 'Tasks', ('Z9', 'R9'), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    bad_claim = Claim('bad', 'Tasks', ('Z9', 'R9'), 'g', 'p', {ClientKind.PYTHON: ClientProof((TestId(TEST),), not_covered='')})
     assert trace_problems(promises, Claims((ok_claim, bad_claim), ()), (), (), _manifest()) == (
         UnknownClaimPromise('bad', 'Z9'),
         UnknownClaimPromise('bad', 'R9'),
@@ -498,12 +544,13 @@ def test_each_trace_problem_formats_a_non_empty_message(problem: TraceProblem) -
 
 
 def test_the_repository_promises_and_doc_links_trace_cleanly() -> None:
-    promises, claims, unproven, links, manifest = (
+    manifest = load_manifest(MANIFEST)
+    assert isinstance(manifest, Ok)
+    promises, claims, unproven, links = (
         load_promises(PROMISES),
-        load_claims(CLAIMS),
+        load_claims(CLAIMS, manifest.value),
         load_unproven(UNPROVEN),
         doc_guarantee_links(DOCS),
-        load_manifest(MANIFEST),
     )
-    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok) and isinstance(links, Ok) and isinstance(manifest, Ok)
+    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok) and isinstance(links, Ok)
     assert trace_problems(promises.value, claims.value, unproven.value, links.value, manifest.value) == ()
