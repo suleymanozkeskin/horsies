@@ -43,6 +43,13 @@ READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
     ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
     'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
 }
+# The files that decide what the evidence of a release is: the rule of .github/scripts/evidence_still_holds.py with this graph, the run
+# that makes the evidence, its servers and tools, and the program that judges it. No part with `read_by_no_proof` may own one of them.
+MAKES_THE_EVIDENCE: Final[tuple[str, ...]] = (
+    '.github/scripts/evidence_still_holds.py', 'scripts/repository_graph.py', 'scripts/repository_graph.toml', '.github/workflows/evidence.yml',
+    '.github/scripts/evidence_plan.py', '.github/workflows/group-verify.yml', '.github/scripts/prepare-test-server.sh', '.github/scripts/add-swap.sh',
+    'faults/', 'spec/model/', '.gitattributes',
+)
 MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
 # The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
 ATTRIBUTES_BEFORE: Final[re.Pattern[str]] = re.compile(r'(?:#\[[^\]]*\]\s*)+\Z')
@@ -148,6 +155,23 @@ class Graph:
         unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
         if unknown or empty or unexplained:
             raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
+
+    @cached_property
+    def read_by_no_proof(self) -> Mapping[str, str]:
+        """The parts that no proof of the evidence reads, each with its reason.
+
+        Raises GraphRefused for a mark that cannot be true: the part holds a file that makes the evidence, or a package compiles it."""
+        marked = {name: part['read_by_no_proof'] for name, part in self.parts.items() if 'read_by_no_proof' in part}
+        refused = [f'{name}: it gives no reason' for name, reason in marked.items() if not isinstance(reason, str) or not reason.strip()]
+        for file in MAKES_THE_EVIDENCE:
+            inside = {name for pattern, name in self.places if name in marked and file.endswith('/') and pattern.startswith(file)}
+            refused += [f'{name}: it holds {file}, which makes the evidence' for name in sorted(inside | ({self.owner_of(file)} & marked.keys()))]
+        for package in self.packages:
+            for node in (package, f'{package}:tests'):
+                refused += [f'{name}: {node} compiles or reads it' for name in sorted(self.with_all_uses([node]) & marked.keys())]
+        if refused:
+            raise GraphRefused(f'{DECLARED.name}: read_by_no_proof is wrong for ' + '; '.join(refused))
+        return marked
 
     @cached_property
     def places(self) -> list[tuple[str, str]]:
