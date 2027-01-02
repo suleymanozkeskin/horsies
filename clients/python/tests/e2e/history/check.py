@@ -6,10 +6,12 @@ It runs every predicate over the whole history and prints each finding with its 
 number of subjects of each predicate; a predicate with none is "not exercised", never a pass. With `--slices`, it writes
 the slice of each finding (`findings.slice_of`) as a history file of its own: `<n>-<predicate>.jsonl`.
 
-A history with records of a long run (a source `long_run.*`) is complete only with its closing record
-(`HistoryClosed`); an incomplete one is refused, because its missing answers would read as lost calls.
+Each long-run scenario of the history (`form.long_run_scenarios`) is complete only with its own closing record
+(`HistoryClosed`); an incomplete one is refused, because its missing answers would read as lost calls. A history with no
+record is refused too: a driver that died before its first line leaves one.
 
-Exit 0 when no violation is found; 1 when a violation is printed; 2 for a usage or read error or an incomplete history.
+Exit 0 when no violation is found; 1 when a violation is printed; 2 for a usage or read error, an empty history or an
+incomplete long run.
 """
 
 from __future__ import annotations
@@ -19,14 +21,14 @@ import sys
 from pathlib import Path
 
 from tests.e2e.history.findings import CheckReport, slice_of
-from tests.e2e.history.form import LONG_RUN_SOURCES, HistoryClosed, Record, parse_history_text, write_history_file
+from tests.e2e.history.form import HistoryClosed, Record, long_run_scenarios, parse_history_text, write_history_file
 from tests.e2e.history.predicates import PREDICATE_NAMES, check_history
 
 
-def incomplete_long_run(records: tuple[Record, ...]) -> bool:
-    """Whether the history holds records of a long run but not its closing record."""
-    long_run = any(record.source in LONG_RUN_SOURCES for record in records)
-    return long_run and not any(isinstance(record.detail, HistoryClosed) for record in records)
+def incomplete_long_runs(records: tuple[Record, ...]) -> list[str]:
+    """The long-run scenarios of the history that have no closing record of their own."""
+    closed = {record.scenario for record in records if isinstance(record.detail, HistoryClosed)}
+    return sorted(long_run_scenarios(records) - closed)
 
 
 def write_slices(report: CheckReport, records: tuple[Record, ...], folder: Path) -> list[Path]:
@@ -49,15 +51,19 @@ def main(argv: list[str] | None = None) -> int:
     failure: str | None = None
     try:
         text = args.history.read_text(encoding='utf-8')
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         failure = str(error)
     if failure is not None:
         print(f'check: {failure}', file=sys.stderr)
         return 2
     parsed, bad_lines = parse_history_text(text)
     records = tuple(parsed)
-    if incomplete_long_run(records):
-        print(f'check: {args.history}: a long-run history with no closing record: refused as incomplete', file=sys.stderr)
+    if not records:
+        print(f'check: {args.history}: no record: refused as empty', file=sys.stderr)
+        return 2
+    incomplete = incomplete_long_runs(records)
+    if incomplete:
+        print(f'check: {args.history}: long runs with no closing record: {incomplete}: refused as incomplete', file=sys.stderr)
         return 2
     report = check_history(records)
     for violation in bad_lines:

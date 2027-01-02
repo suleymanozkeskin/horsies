@@ -3,11 +3,11 @@
 A finding names its predicate; `PREDICATE_SOURCES` names the promise ids (`spec/model/promises.toml`) and the claim ids
 (`spec/model/guarantees.toml`) of each predicate, so a broken predicate points at a promise.
 
-The slice of a finding is the part of the history about its subject: the records of its evidence, the records that share
-an id with them, and the records that share an id with those (two steps, so a run brings its calls, its attempts, its
-body starts and its effects). A long-run history adds the faults whose time overlaps the records of the slice, the
-workers that held its attempts, the retry policies and its closing record. The checker runs on a slice alone as on a
-whole history.
+The slice of a finding is the part of the history about its subject: the records of its evidence and every record that
+shares an id with them, directly or through other records (a run brings its calls, its repeats, its attempts, its body
+starts, its effects, its steps and its signals; the workers are no ids, so one run does not bring the whole history). A
+long-run history adds the faults of the time of the slice, the workers that held its attempts and wake-ups, the retry
+policies and its closing record. The checker runs on a slice alone as on a whole history.
 """
 
 from __future__ import annotations
@@ -20,13 +20,14 @@ from typing import Final
 from tests.e2e.history.form import (
     AttemptFact,
     FaultFired,
-    FaultNotFired,
     HistoryClosed,
     Record,
-    RepeatInvoked,
+    RunSeenEnded,
     TaskPolicy,
+    WakeUpEnd,
     WorkerExited,
     WorkerKilled,
+    WorkerLeftChildren,
     WorkerStarted,
 )
 
@@ -57,6 +58,7 @@ PREDICATE_SOURCES: Final[dict[str, PredicateSource]] = {
         ('S23', 'S6', 'S12', 'D19p', 'R03p'), ('send-with-a-lost-reply', 'keyed-start-once'),
     ),
     'signals_once': PredicateSource(('D26p', 'E06p'), ('signal-at-a-suspend', 'signal-wait-survives-a-crash')),
+    'children_end_with_worker': PredicateSource(('L11',), ('parent-death',)),
 }
 """The sources of each predicate. A unit test checks that every id exists and that no promise is retired."""
 
@@ -154,9 +156,15 @@ def _at_ns(record: Record) -> int | None:
 
 
 def _setting_records(related: list[Record], items: list[Record]) -> list[Record]:
-    """The faults that overlap the time of `related`, the workers of its attempts, the policies and the closing record."""
+    """The setting around `related`: the faults from its first record on, up to the first sighting of an end of it (to
+    the end of the history when none was seen), the workers that held its attempts or its wake-ups, the policies and the
+    closing record."""
     times = [at for record in related if (at := _at_ns(record)) is not None]
-    workers = {record.detail.worker for record in related if isinstance(record.detail, AttemptFact)}
+    ends = [record.detail.at_ns for record in related if isinstance(record.detail, RunSeenEnded)]
+    start, stop = (min(times), min(ends) if ends else None) if times else (None, None)
+    workers = {
+        record.detail.worker for record in related if isinstance(record.detail, AttemptFact | WakeUpEnd)
+    }
     names = {
         record.detail.name for record in items
         if isinstance(record.detail, WorkerStarted) and record.detail.worker_id in workers
@@ -165,11 +173,9 @@ def _setting_records(related: list[Record], items: list[Record]) -> list[Record]
     for record in items:
         match record.detail:
             case FaultFired(started_ns=started, ended_ns=ended):
-                if times and started <= max(times) and ended >= min(times):
+                if start is not None and ended >= start and (stop is None or started <= stop):
                     chosen.append(record)
-            case FaultNotFired() | RepeatInvoked():
-                pass
-            case WorkerStarted(name=name) | WorkerKilled(name=name) | WorkerExited(name=name):
+            case WorkerStarted(name=name) | WorkerKilled(name=name) | WorkerExited(name=name) | WorkerLeftChildren(name=name):
                 if name in names:
                     chosen.append(record)
             case TaskPolicy() | HistoryClosed():
@@ -179,15 +185,35 @@ def _setting_records(related: list[Record], items: list[Record]) -> list[Record]
     return chosen
 
 
+def _components(ids_of: list[frozenset[str]]) -> dict[str, str]:
+    """The root of the component of each id: two ids are in one component when one record holds both (union-find)."""
+    parent: dict[str, str] = {}
+
+    def root(name: str) -> str:
+        parent.setdefault(name, name)
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    for names in ids_of:
+        ordered = sorted(names)
+        for name in ordered:
+            root(name)
+        for other in ordered[1:]:
+            parent[root(other)] = root(ordered[0])
+    return {name: root(name) for name in parent}
+
+
 def slice_of(finding: Finding, records: tuple[Record, ...]) -> tuple[Record, ...]:
-    """The records of the history that are about the subject of `finding` (module docstring), in history order."""
+    """The records of the history that are about the subject of `finding` (module docstring), in history order: every
+    record that shares an id, directly or through other records, with a record of its evidence."""
     items = [record for record in records if record.scenario == finding.scenario]
     wanted = set(finding.evidence)
     ids_of = [record_ids(record) for record in items]
+    components = _components(ids_of)
     seeds = {index for index, record in enumerate(items) if evidence(record) in wanted}
-    first_ids = {name for index in seeds for name in ids_of[index]}
-    near = {index for index, names in enumerate(ids_of) if names & first_ids}
-    second_ids = first_ids | {name for index in near for name in ids_of[index]}
-    related = seeds | {index for index, names in enumerate(ids_of) if names & second_ids}
+    roots = {components[name] for index in seeds for name in ids_of[index]}
+    related = seeds | {index for index, names in enumerate(ids_of) if any(components[name] in roots for name in names)}
     settings = {id(record) for record in _setting_records([items[index] for index in related], items)}
     return tuple(record for index, record in enumerate(items) if index in related or id(record) in settings)

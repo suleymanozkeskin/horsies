@@ -141,7 +141,7 @@ def test_the_clean_history_passes_every_predicate(tmp_path: Path, capsys: pytest
     assert check.main([str(clean)]) == 0
     out = capsys.readouterr().out
     assert 'check: clean' in out
-    assert len(PREDICATE_NAMES) == 9
+    assert len(PREDICATE_NAMES) == 10
 
 
 def test_effects_once_finds_a_repeat_with_another_operation_key(

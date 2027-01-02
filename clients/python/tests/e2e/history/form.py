@@ -57,6 +57,15 @@ LONG_RUN_SOURCES: Final[frozenset[Source]] = frozenset({
 """The sources that only a long run writes: a history with one of them is a long-run history."""
 
 
+def long_run_scenarios(records: tuple[Record, ...] | list[Record]) -> set[str]:
+    """The scenarios that are long runs: those with a record of a `long_run.*` source or of a detail that only a long run
+    writes (its calls, sightings, flow values, task names and setting)."""
+    return {
+        record.scenario for record in records
+        if record.source in LONG_RUN_SOURCES or isinstance(record.detail, LONG_RUN_DETAILS)
+    }
+
+
 class CallerApp(Enum):
     """The app of a caller of a long run: how it answers a lost reply."""
 
@@ -491,11 +500,13 @@ class CallUnknown:
 
 @dataclass(frozen=True, slots=True)
 class RunSeenOpen:
-    """An observer's `wait` with no wait found the run open."""
+    """An observer's `wait` with no wait found the run open. `started_ns` is when the read began, `at_ns` when it
+    answered: the read saw the run at some moment between the two."""
 
     op_id: int
     observer: int
     run_id: str
+    started_ns: int
     at_ns: int
 
 
@@ -510,6 +521,7 @@ class RunSeenEnded:
     end: str
     outcome_class: str
     reason_code: str | None
+    started_ns: int
     at_ns: int
 
 
@@ -521,6 +533,7 @@ class RunSeenMissing:
     observer: int
     run_id: str
     reason_code: str
+    started_ns: int
     at_ns: int
 
 
@@ -532,6 +545,7 @@ class SightingFailed:
     observer: int
     run_id: str
     reason_code: str
+    started_ns: int
     at_ns: int
 
 
@@ -544,6 +558,14 @@ class FlowResult:
     label: str
     steps_completed: tuple[str, ...]
     signals_consumed: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRunNamed:
+    """The task of a task run, as the engine's `state` read names it: every task run of the database has one."""
+
+    run_id: str
+    task_name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -601,6 +623,15 @@ class WorkerExited:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkerLeftChildren:
+    """A worker process whose child processes still ran after it ended (the check of `scenarios.harness.Workers.close`,
+    which then ended them)."""
+
+    name: str
+    pids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TaskPolicy:
     """The retry policy of a task of the program: its most attempts and the end codes that it retries. A task that never
     retries has one attempt and no code."""
@@ -626,7 +657,7 @@ CALL_DETAILS: Final = (
 )
 ANSWER_DETAILS: Final = (
     ClientAnswer, DuplicateDropped, VersionMoveRefused, WaitOutcome, StateOutcome, CallAccepted, CallRefused, CallUnknown,
-    RunSeenOpen, RunSeenEnded, RunSeenMissing, SightingFailed, FlowResult,
+    RunSeenOpen, RunSeenEnded, RunSeenMissing, SightingFailed, FlowResult, TaskRunNamed,
 )
 ATTEMPT_DETAILS: Final = (BodyStart, AttemptFact)
 END_DETAILS: Final = (
@@ -634,8 +665,14 @@ END_DETAILS: Final = (
     EndHookNotStarted,
 )
 EFFECT_DETAILS: Final = (EffectApplied, EffectRepeat, EffectRefusal, EffectFence)
+LONG_RUN_DETAILS: Final = (
+    SendInvoked, StartInvoked, SignalInvoked, RepeatInvoked, CallAccepted, CallRefused, CallUnknown, RunSeenOpen,
+    RunSeenEnded, RunSeenMissing, SightingFailed, FlowResult, TaskRunNamed, FaultFired, FaultNotFired, WorkerStarted,
+    WorkerKilled, WorkerExited, WorkerLeftChildren, TaskPolicy, HistoryClosed,
+)
+"""The details that only a long run writes."""
 SETTING_DETAILS: Final = (
-    FaultFired, FaultNotFired, WorkerStarted, WorkerKilled, WorkerExited, TaskPolicy, HistoryClosed,
+    FaultFired, FaultNotFired, WorkerStarted, WorkerKilled, WorkerExited, WorkerLeftChildren, TaskPolicy, HistoryClosed,
 )
 
 type CallDetail = (
@@ -657,7 +694,7 @@ type CallDetail = (
 )
 type AnswerDetail = (
     ClientAnswer | DuplicateDropped | VersionMoveRefused | WaitOutcome | StateOutcome | CallAccepted | CallRefused
-    | CallUnknown | RunSeenOpen | RunSeenEnded | RunSeenMissing | SightingFailed | FlowResult
+    | CallUnknown | RunSeenOpen | RunSeenEnded | RunSeenMissing | SightingFailed | FlowResult | TaskRunNamed
 )
 type AttemptDetail = BodyStart | AttemptFact
 type EndDetail = (
@@ -670,7 +707,9 @@ type EndDetail = (
     | EndHookNotStarted
 )
 type EffectDetail = EffectApplied | EffectRepeat | EffectRefusal | EffectFence
-type SettingDetail = FaultFired | FaultNotFired | WorkerStarted | WorkerKilled | WorkerExited | TaskPolicy | HistoryClosed
+type SettingDetail = (
+    FaultFired | FaultNotFired | WorkerStarted | WorkerKilled | WorkerExited | WorkerLeftChildren | TaskPolicy | HistoryClosed
+)
 type Detail = CallDetail | AnswerDetail | AttemptDetail | EndDetail | EffectDetail | SettingDetail
 
 
@@ -742,8 +781,9 @@ DETAIL_TYPES: Final[dict[str, type[Detail]]] = {
         WaitOutcome, StateOutcome, BodyStart, AttemptFact, HistoryRunEnd, WakeUpEnd, SignalNotConsumedAtEnd,
         ChildStepKeptRunning, RunQuarantined, StateChanged, EndHookNotStarted, EffectApplied, EffectRepeat,
         EffectRefusal, EffectFence, SendInvoked, StartInvoked, SignalInvoked, RepeatInvoked, CallAccepted,
-        CallRefused, CallUnknown, RunSeenOpen, RunSeenEnded, RunSeenMissing, SightingFailed, FlowResult, FaultFired,
-        FaultNotFired, WorkerStarted, WorkerKilled, WorkerExited, TaskPolicy, HistoryClosed,
+        CallRefused, CallUnknown, RunSeenOpen, RunSeenEnded, RunSeenMissing, SightingFailed, FlowResult, TaskRunNamed,
+        FaultFired, FaultNotFired, WorkerStarted, WorkerKilled, WorkerExited, WorkerLeftChildren, TaskPolicy,
+        HistoryClosed,
     )
 }
 
@@ -754,7 +794,7 @@ def _json_value(value: RawValue) -> RawValue:
         case Enum():
             return value.value
         case tuple():
-            # SAFETY: a tuple field of a detail holds texts (`_field_kinds`); each item is a JSON scalar.
+            # SAFETY: a tuple field of a detail holds texts or whole numbers (`_field_kinds`); each item is a JSON scalar.
             return [_json_value(item) for item in typing.cast('tuple[RawValue, ...]', value)]
         case _:
             return value
@@ -764,15 +804,24 @@ def _detail_fields(detail: Detail) -> RawRecord:
     return {'type': type(detail).__name__, **{key: _json_value(value) for key, value in asdict(detail).items()}}
 
 
+@dataclass(frozen=True, slots=True)
+class TupleOf:
+    """A field that holds a tuple of items of one scalar type."""
+
+    item: type[str] | type[int]
+
+
 @functools.cache
-def _field_kinds(cls: type[Detail]) -> dict[str, type[Enum] | type[tuple[str, ...]] | None]:
-    """For each field of `cls`: the enum it holds, `tuple` for a tuple of texts, or None for a JSON scalar."""
-    kinds: dict[str, type[Enum] | type[tuple[str, ...]] | None] = {}
+def _field_kinds(cls: type[Detail]) -> dict[str, type[Enum] | TupleOf | None]:
+    """For each field of `cls`: the enum it holds, the item type of a tuple, or None for a JSON scalar."""
+    kinds: dict[str, type[Enum] | TupleOf | None] = {}
     for name, hint in typing.get_type_hints(cls).items():
         if isinstance(hint, type) and issubclass(hint, Enum):
             kinds[name] = hint
         elif typing.get_origin(hint) is tuple:
-            kinds[name] = tuple
+            item = typing.get_args(hint)[0]
+            assert item in (str, int), (cls, name, hint)
+            kinds[name] = TupleOf(item)
         else:
             assert hint in (str, int, float, bool) or isinstance(hint, types.UnionType), (cls, name, hint)
             kinds[name] = None
@@ -782,14 +831,15 @@ def _field_kinds(cls: type[Detail]) -> dict[str, type[Enum] | type[tuple[str, ..
 def _field_value(cls: type[Detail], name: str, raw: RawValue) -> RawValue:
     """The field value of a detail from its JSON value; raises ValueError on a value its field does not take."""
     kind = _field_kinds(cls)[name]
-    if kind is None:
-        return raw
-    if kind is tuple:
-        if not is_raw_list(raw) or not all(isinstance(item, str) for item in raw):
-            raise ValueError(f'{cls.__name__}.{name}: expected a list of texts, got {raw!r}')
-        return tuple(raw)
-    assert isinstance(kind, type) and issubclass(kind, Enum)
-    return kind(raw)
+    match kind:
+        case None:
+            return raw
+        case TupleOf(item=item):
+            if not is_raw_list(raw) or not all(isinstance(value, item) and not isinstance(value, bool) for value in raw):
+                raise ValueError(f'{cls.__name__}.{name}: expected a list of {item.__name__}, got {raw!r}')
+            return tuple(raw)
+        case _:
+            return kind(raw)
 
 
 def record_json(record: Record) -> RawRecord:
@@ -827,7 +877,8 @@ def is_raw_list(value: RawValue) -> TypeGuard[list[RawValue]]:
 
 
 def _build_detail(raw: RawValue) -> Detail:
-    assert is_raw_record(raw), raw
+    if not is_raw_record(raw):
+        raise ValueError(f'the detail is not an object: {raw!r}')
     name = raw.get('type')
     if not isinstance(name, str) or name not in DETAIL_TYPES:
         raise ValueError(f'unknown detail type: {name!r}')

@@ -181,12 +181,12 @@ def _state_record(scenario: str, run_kind: str, run_id: str, raw: RawRecord) -> 
 
 def _attempts_records(scenario: str, run_id: str, raw_attempts: RawValue) -> list[Record]:
     records: list[Record] = []
-    for item in _list(raw_attempts):
+    for position, item in enumerate(_list(raw_attempts), start=1):
         raw = _object(item)
         number = _int(raw, 'number')
         records.append(
             Attempt(
-                scenario, Source.ENGINE_ATTEMPTS, number,
+                scenario, Source.ENGINE_ATTEMPTS, position,
                 AttemptFact(
                     run_id, number, _text(raw, 'worker'), _text(raw, 'state'), _optional_text(raw, 'end_kind'),
                     _optional_text(raw, 'end_code'), _optional_text(raw, 'ended_by'),
