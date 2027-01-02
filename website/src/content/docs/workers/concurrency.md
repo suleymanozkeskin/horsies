@@ -72,7 +72,7 @@ The work of a worker that died keeps its places in both caps for a time:
 
 | Work of the dead worker | Its places are free again | With the default times |
 |-------------------------|---------------------------|------------------------|
-| Claimed, not begun | When its claim has expired and a [reaper](/perennial/workers/heartbeats-recovery/#the-reaper) has given it back | After about two times `claim_lease`, 120 s |
+| Claimed, not begun | When its claim has expired and a [reaper](/perennial/workers/heartbeats-recovery/#the-reaper) has given it back | About two times `claim_lease` at most, 120 s |
 | Running | When a reaper has ended the attempt or released the wake-up | At most 310 s after the last beat of the worker |
 
 ## Run Limits
