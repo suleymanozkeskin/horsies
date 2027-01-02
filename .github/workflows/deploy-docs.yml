@@ -18,7 +18,7 @@ on:
   # No `paths` here: docs-build is a required check of main, and GitHub waits without end for a check whose workflow did not start.
   # The job `choose` leaves docs-build out when a change has no input of the site. A job that is left out counts as passed.
   pull_request:
-    branches: [main]
+    branches: [main, trial/text-base]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

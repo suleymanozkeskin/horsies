@@ -11,7 +11,7 @@ on:
   # Pull requests into another branch, such as 0.10.1, start no run; a run there
   # is started by hand (workflow_dispatch) when a result is needed.
   pull_request:
-    branches: [main]
+    branches: [main, trial/text-base]
   workflow_dispatch:
     inputs:
       # A pre-proof of a branch runs a part of the jobs, so it holds fewer
