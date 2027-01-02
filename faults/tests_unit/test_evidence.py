@@ -12,11 +12,27 @@ from typing import Final
 import pytest
 
 from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, load_claims
-from faults.evidence.cli import CLAIMS, MANIFEST, main
+from faults.evidence.cli import CLAIMS, DOCS, MANIFEST, PROMISES, UNPROVEN, main
 from faults.evidence.cli import PAGE as REAL_PAGE
 from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
 from faults.evidence.judge import NoResult, NotInManifest, NotPassed, Problem, WrongClient, problem_text, problems
 from faults.evidence.page import BlocksDiffer, write_page
+from faults.evidence.traceability import (
+    AllowlistUnreadable,
+    BrokenGuaranteeLink,
+    ClaimWithoutPromises,
+    Promise,
+    ReleasedPromiseUnclaimed,
+    StaleAllowlistEntry,
+    TraceProblem,
+    UnknownClaimPromise,
+    UnprovenEntry,
+    doc_guarantee_links,
+    load_promises,
+    load_unproven,
+    trace_problem_text,
+    trace_problems,
+)
 from faults.evidence.results import (
     CommitsDiffer,
     CommitUnknown,
@@ -279,3 +295,99 @@ def test_a_refused_write_leaves_the_page_as_it_was(tmp_path: Path, capsys: pytes
     assert main(['write', '--page', str(page), '--results', str(results)]) == 1
     assert page.read_text() == PAGE
     assert 'has no result' in capsys.readouterr().err
+
+
+def test_a_claim_with_no_promise_is_refused_by_load_claims_and_trace_problems(tmp_path: Path) -> None:
+    path = tmp_path / 'claims.toml'
+    path.write_text(
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\n'
+        'python.tests = ["t"]\npython.not_covered = ""\n',
+    )
+    refused = load_claims(path)
+    assert isinstance(refused, Err) and isinstance(refused.error, ClaimsUnreadable)
+    empty = Claim('a', 'b', (), 'c', 'd', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems((), Claims((empty,), ()), (), ()) == (ClaimWithoutPromises('a'),)
+
+
+def test_a_released_promise_needs_a_claim_or_allowlist_entry_while_a_planned_one_does_not() -> None:
+    claims = _claims()
+    planned = (Promise('L2', 'released'), Promise('D01p', 'planned'))
+    assert trace_problems(planned, claims, (), ()) == ()
+    newly_released = (Promise('L2', 'released'), Promise('D01p', 'released'))
+    assert trace_problems(newly_released, claims, (), ()) == (ReleasedPromiseUnclaimed('D01p'),)
+    listed = (UnprovenEntry('D01p', 'Not yet on the page.', 'no issue yet'),)
+    assert trace_problems(newly_released, claims, listed, ()) == ()
+
+
+def test_stale_allowlist_entries_are_refused() -> None:
+    claims = _claims()
+    promises = (Promise('L2', 'released'), Promise('D01p', 'planned'), Promise('R9', 'retired'))
+    stale = (
+        UnprovenEntry('L2', 'Already claimed.', 'no issue yet'),
+        UnprovenEntry('D01p', 'Still planned.', 'no issue yet'),
+        UnprovenEntry('R9', 'Already retired.', 'no issue yet'),
+        UnprovenEntry('Z9', 'Does not exist.', 'no issue yet'),
+    )
+    assert trace_problems(promises, claims, stale, ()) == (
+        StaleAllowlistEntry('L2', 'already claimed in guarantees.toml'),
+        StaleAllowlistEntry('D01p', 'status is planned, not released'),
+        StaleAllowlistEntry('R9', 'status is retired, not released'),
+        StaleAllowlistEntry('Z9', 'not in promises.toml'),
+    )
+
+
+def test_unknown_or_retired_claim_promise_is_refused_without_requiring_a_manifest_entry_of_its_own() -> None:
+    promises = (Promise('L2', 'released'), Promise('R9', 'retired'))
+    ok_claim = Claim('kept', 'Tasks', ('L2',), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems(promises, Claims((ok_claim,), ()), (), ()) == ()
+    bad_claim = Claim('bad', 'Tasks', ('Z9', 'R9'), 'g', 'p', {ClientKind.PYTHON: ClientProof((TEST,), '')})
+    assert trace_problems(promises, Claims((ok_claim, bad_claim), ()), (), ()) == (
+        UnknownClaimPromise('bad', 'Z9'),
+        UnknownClaimPromise('bad', 'R9'),
+    )
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        '[[unproven]]\nid = "S1"\nreason = "missing issue"\n',
+        '[[unproven]]\nid = "S1"\nissue = "no issue yet"\n',
+        '[[unproven]]\nid = "S1"\nreason = "   "\nissue = "no issue yet"\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = ""\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = "no issue yet"\nextra = "no"\n',
+        '[[unproven]]\nid = "S1"\nreason = "why"\nissue = "no issue yet"\n[[unproven]]\nid = "S1"\nreason = "again"\nissue = "no issue yet"\n',
+    ],
+)
+def test_an_allowlist_entry_without_reason_and_issue_or_with_bad_shape_is_refused(tmp_path: Path, text: str) -> None:
+    path = tmp_path / 'unproven.toml'
+    path.write_text(text)
+    refused = load_unproven(path)
+    assert isinstance(refused, Err) and isinstance(refused.error, AllowlistUnreadable)
+
+
+def test_a_broken_guarantee_doc_link_is_refused_and_changelog_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / 'changelog.md').write_text('[old](#guarantee-gone)')
+    (tmp_path / 'guide.md').write_text('[good](#guarantee-kept) [bad](#guarantee-gone)')
+    links = doc_guarantee_links(tmp_path)
+    assert links == (('guide.md', 'kept'), ('guide.md', 'gone'))
+    assert trace_problems((Promise('L2', 'released'),), _claims(), (), links) == (BrokenGuaranteeLink('guide.md', 'gone'),)
+
+
+@pytest.mark.parametrize(
+    'problem',
+    [
+        ReleasedPromiseUnclaimed('S1'),
+        StaleAllowlistEntry('S1', 'why'),
+        UnknownClaimPromise('c', 'Z9'),
+        ClaimWithoutPromises('c'),
+        BrokenGuaranteeLink('a.md', 'gone'),
+    ],
+)
+def test_each_trace_problem_formats_a_non_empty_message(problem: TraceProblem) -> None:
+    assert trace_problem_text(problem)
+
+
+def test_the_repository_promises_and_doc_links_trace_cleanly() -> None:
+    promises, claims, unproven = load_promises(PROMISES), load_claims(CLAIMS), load_unproven(UNPROVEN)
+    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok)
+    assert trace_problems(promises.value, claims.value, unproven.value, doc_guarantee_links(DOCS)) == ()

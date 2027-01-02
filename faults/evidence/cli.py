@@ -15,6 +15,13 @@ from faults.evidence.claims import load_claims
 from faults.evidence.judge import problem_text, problems
 from faults.evidence.page import write_page
 from faults.evidence.commit_source import SourceDiffers
+from faults.evidence.traceability import (
+    doc_guarantee_links,
+    load_promises,
+    load_unproven,
+    trace_problem_text,
+    trace_problems,
+)
 from faults.evidence.results import (
     CollectError,
     CommitsDiffer,
@@ -37,9 +44,12 @@ SHOWN_FILES: Final = 10
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 CLAIMS: Final = REPO_ROOT / 'spec' / 'model' / 'guarantees.toml'
+PROMISES: Final = REPO_ROOT / 'spec' / 'model' / 'promises.toml'
+UNPROVEN: Final = REPO_ROOT / 'spec' / 'model' / 'unproven-promises.toml'
 MANIFEST: Final = REPO_ROOT / 'faults' / 'manifest.toml'
 RESULTS: Final = REPO_ROOT / 'faults' / 'evidence' / 'results.json'
 PAGE: Final = REPO_ROOT / 'website' / 'src' / 'content' / 'docs' / 'concepts' / 'guarantees.md'
+DOCS: Final = REPO_ROOT / 'website' / 'src' / 'content' / 'docs'
 
 
 def _refuse(text: str) -> int:
@@ -80,6 +90,14 @@ def _write(args: argparse.Namespace) -> int:
         return _refuse(str(results.error))
     if found := problems(claims.value, manifest.value, results.value):
         return _refuse(f'{len(found)} claimed proofs did not pass\n' + '\n'.join(problem_text(problem) for problem in found))
+    promises = load_promises(args.promises)
+    if isinstance(promises, Err):
+        return _refuse(str(promises.error))
+    unproven = load_unproven(args.unproven)
+    if isinstance(unproven, Err):
+        return _refuse(str(unproven.error))
+    if traced := trace_problems(promises.value, claims.value, unproven.value, doc_guarantee_links(args.docs)):
+        return _refuse(f'{len(traced)} promise traceability problems\n' + '\n'.join(trace_problem_text(problem) for problem in traced))
     before = args.page.read_text(encoding='utf-8')
     written = write_page(before, claims.value, manifest.value, results.value)
     if isinstance(written, Err):
@@ -98,9 +116,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     collecting.add_argument('--results', type=Path, default=RESULTS)
     writing = steps.add_parser('write', help='Write the marked blocks of the page from the claims and the results.')
     writing.add_argument('--claims', type=Path, default=CLAIMS)
+    writing.add_argument('--promises', type=Path, default=PROMISES)
+    writing.add_argument('--unproven', type=Path, default=UNPROVEN)
     writing.add_argument('--manifest', type=Path, default=MANIFEST)
     writing.add_argument('--results', type=Path, default=RESULTS)
     writing.add_argument('--page', type=Path, default=PAGE)
+    writing.add_argument('--docs', type=Path, default=DOCS)
     target = writing.add_mutually_exclusive_group()
     target.add_argument('--check', action='store_true', help='Compare the page with the results. Write nothing.')
     target.add_argument('--out', type=Path, default=None, help='Write to this file and leave the page as it is.')

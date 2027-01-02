@@ -2662,6 +2662,12 @@ status = "released"
 promise = "A send whose reply is lost once is repaired inside the call, up to `give_up_after`. After that it answers `MaybeSent`, and `app.repeat` of this answer gives the run of the first call, never a second run."
 
 [[promises]]
+id = "S24"
+area = "Send and keys"
+status = "released"
+promise = "A send to a database whose data disk is full answers `NotSent` with the deploy error `DATABASE_SERVER_DISK_FULL`, and writes no task run."
+
+[[promises]]
 id = "SC1"
 area = "Scheduler"
 status = "released"
