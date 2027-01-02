@@ -508,10 +508,10 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
         ('clients/rust/perennial/.agents/skills/perennial/tasks.md', ['Rust blocks of the docs pages', 'searches through the texts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client', 'searches through the texts', 'Python pages of the codes', 'skill files of the Python', 'README of the Python']),
         ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
-        ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
+        ('spec/rust/perennial/src/runs.rs', ['exhaustive', 'searches through the texts']),
         (
             'clients/typescript/tests/integration/run_ref_from_id.test.ts',
-            ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
+            ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client', 'TypeScript blocks of the docs pages'],
         ),
         ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source of the core', 'installed schema', 'contract of the schema']),
         ('core/contract/contract.snapshot', ['installed schema', 'contract of the schema']),
@@ -530,9 +530,10 @@ def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
     listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
     for guard in landing_plan.GUARDS_OF_FILES:
         for word in guard.command:
-            if word.startswith(('clients/', 'scripts/')) and word.endswith(('.py', '.toml', '.ts', '.sh')):
-                assert word in listed, (guard.name, word)
-        filters = [word for word in guard.command if '::' in word]
+            file = word.partition('::')[0]
+            if file.startswith(('clients/', 'scripts/', '.github/', 'faults/')) and file.endswith(('.py', '.toml', '.ts', '.sh')):
+                assert file in listed, (guard.name, word)
+        filters = [word for word in guard.command if '::' in word and '.py::' not in word]
         assert all(landing_plan.read_crate(REPOSITORY / 'core/src/lib.rs').match(name) is landing_plan.Match.RUNS for name in filters), guard.name
 
 
@@ -540,5 +541,5 @@ def test_the_program_prints_each_guard_as_json_and_nothing_else(monkeypatch: pyt
     monkeypatch.setattr(landing_plan, 'select_change', lambda repository, since: landing_plan.GRAPH.select(['spec/rust/perennial/src/runs.rs']))
     monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'HEAD', '--guards'])
     assert landing_plan.main() == 0
-    (line,) = capsys.readouterr().out.splitlines()
-    assert json.loads(line)['command'][-1] == 'exhaustive_enums'
+    lines = capsys.readouterr().out.splitlines()
+    assert [json.loads(line)['command'][-1] for line in lines] == ['exhaustive_enums', 'clients/python/tests/texts/test_searches.py']

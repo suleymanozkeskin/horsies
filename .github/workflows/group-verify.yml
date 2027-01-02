@@ -802,12 +802,20 @@ jobs:
           group-verify-step.sh pyright-clean
           uv run --no-sync pyright -p pyproject.toml perennial tools
           tests/*.py tests/docs_examples tests/e2e
-          tests/extension tests/integration tests/typing tests/unit
+          tests/extension tests/integration tests/texts tests/typing tests/unit
 
       - name: Run the unit tests
         id: python-unit
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh python-unit uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
+
+      # The tests that read texts. They need no compiled module.
+      - name: Run the tests of the texts
+        id: python-texts
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          CHOSEN: '["the searches through the texts", "the searches through every file", "the two changelogs", "the Python pages of the codes", "the TypeScript page of the codes", "the skill files of the Python package", "the README of the Python package", "the page of PgBouncer", "the limits that the fault rows cite"]'
+        run: group-verify-step.sh python-texts python3 -I .github/scripts/run_chosen_checks.py texts
 
       - name: Run the integration tests
         id: python-integration
@@ -881,6 +889,11 @@ jobs:
       - name: Run the checks of the TypeScript client
         id: typescript-unit
         run: group-verify-step.sh typescript-unit clients/typescript/ci/unit.sh
+
+      - name: Compile the TypeScript blocks of the docs pages and the skill files
+        id: typescript-docs-blocks
+        if: ${{ !cancelled() }}
+        run: group-verify-step.sh typescript-docs-blocks clients/typescript/ci/docs-blocks.sh
 
       - name: Upload the logs
         if: always()

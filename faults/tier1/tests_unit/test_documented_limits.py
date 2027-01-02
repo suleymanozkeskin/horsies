@@ -3,6 +3,7 @@ a change of such a page needs no build of the client."""
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -11,6 +12,18 @@ from faults.tier1.harness.report import DOC_LIMIT_REF_RE, markdown_heading_ancho
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TESTS_DIR = REPO_ROOT / 'faults/tier1/tests'
 HARNESS_DIR = REPO_ROOT / 'faults/tier1/harness'
+
+
+def cited_in(program: str) -> set[str]:
+    """Each string of a Python program that names a heading of a docs page, however it is written: two quotes, or several parts in a row."""
+    strings = (node.value for node in ast.walk(ast.parse(program)) if isinstance(node, ast.Constant) and isinstance(node.value, str))
+    return {value for value in strings if re.fullmatch(r'website/src/content/docs/[^\s#]+#\S+', value)}
+
+
+def test_a_citation_is_found_in_each_way_to_write_it() -> None:
+    page = 'website/src/content/docs/a.md'
+    program = f"ONE = '{page}#one'\nTWO = \"{page}#two\"\nTHREE = (\n    'website/src/content/docs/'\n    'a.md#three'\n)\n"
+    assert cited_in(program) == {f'{page}#{name}' for name in ('one', 'two', 'three')}
 
 
 def test_markdown_heading_anchors_slugifies_and_skips_code_fences() -> None:
@@ -41,13 +54,12 @@ def test_amber_doc_limit_refs_resolve_to_real_doc_headings() -> None:
     for py_path in [*sorted(TESTS_DIR.glob('test_*.py')), HARNESS_DIR / 'verdicts.py']:
         text = py_path.read_text(encoding='utf-8')
         # Forbid brittle line-number doc_limit_ref strings anywhere in tests or verdicts.
-        line_refs = re.findall(r"'(website/src/content/docs/[^']+:\d+(?:-\d+)?)'", text)
+        line_refs = re.findall(r"['\"](website/src/content/docs/[^'\"]+:\d+(?:-\d+)?)['\"]", text)
         assert not line_refs, (
             f'{py_path.relative_to(REPO_ROOT)} must cite doc headings (path#anchor), '
             f'not line numbers: {line_refs}'
         )
-        for match in re.finditer(r"'(website/src/content/docs/[^'#]+#[^']+)'", text):
-            refs.add(match.group(1))
+        refs |= cited_in(text)
 
     assert len(refs) >= 5
     for ref in sorted(refs):

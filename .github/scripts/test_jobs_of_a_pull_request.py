@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,8 +42,8 @@ def started_by(*paths: str) -> set[str]:
 
 
 @pytest.mark.parametrize(('paths', 'jobs'), [
-    (['CONTRIBUTING.md', 'docs/other.md'], set[str]()),
-    (['docs/assets/readme/queue-throughput.png'], {'docs-build'}),
+    (['CONTRIBUTING.md', 'docs/other.md'], {'texts'}),
+    (['docs/assets/readme/queue-throughput.png'], A_PAGE),
     (['README.md'], {'texts'}),
     (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], A_PAGE),
     (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], A_PAGE),
@@ -55,6 +56,7 @@ def test_a_change_starts_only_the_jobs_that_it_needs(paths: list[str], jobs: set
 
 
 SITE, SEARCHES = 'the build of the site', 'the searches through the texts'
+EVERY_FILE = 'the searches through every file'
 EXAMPLES = 'first stage: the Python examples of the docs'
 
 
@@ -72,7 +74,7 @@ EXAMPLES = 'first stage: the Python examples of the docs'
 ])
 def test_a_change_of_a_text_starts_exactly_what_opens_it(paths: list[str], targets: set[str]) -> None:
     assert all((ROOT / path).is_file() for path in paths)
-    assert targets_of(*paths) == targets
+    assert targets_of(*paths) == targets | {EVERY_FILE}
 
 
 def test_no_text_starts_a_build_of_the_product() -> None:
@@ -86,11 +88,189 @@ def test_no_text_starts_a_build_of_the_product() -> None:
     assert {path: found for path in texts if (found := started_by(path) - {'docs-build', 'texts', 'outside-crates', 'typescript-pages'})} == {}
 
 
+@pytest.mark.parametrize('path', ['webui/src/app.css', 'deploy/prometheus/perennial-alerts.yaml', 'core/model/src/lib.rs', 'README.md', 'docs/x.md'])
+def test_every_change_starts_the_searches_through_every_file(path: str) -> None:
+    """A conflict mark, or the name of a path that is gone, can stand in any file."""
+    assert EVERY_FILE in targets_of(path) and 'texts' in started_by(path)
+
+
 def test_a_text_check_has_a_command_that_builds_nothing() -> None:
     for name in DECLARED['texts']['targets']:
         if name != EXAMPLES:
             words = ' '.join(repository_graph.command_of(GRAPH.targets[name], GRAPH.declared))
             assert '--no-project' in words or words.startswith('python3 -I '), name
+
+
+RECORDER = """
+import os, runpy, sys
+opened = set()
+def record(event, arguments):
+    if event in ('open', 'os.listdir', 'os.scandir') and arguments and isinstance(arguments[0], (str, bytes)):
+        opened.add(os.path.realpath(os.fsdecode(arguments[0])))
+sys.addaudithook(record)
+wanted, sys.argv = sys.argv[1], sys.argv[2:]
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+finally:
+    root = os.getcwd() + os.sep
+    open(wanted, 'w').write(''.join(sorted(path.removeprefix(root) + chr(10) for path in opened if path.startswith(root) and os.path.isfile(path))))
+"""
+
+
+def opened_by(command: tuple[str, ...], record: Path) -> set[str]:
+    """The files of the repository that the command opens. It finds no compiled Python, so it opens each source."""
+    if command[:2] == ('python3', '-I'):
+        command = (sys.executable, '-c', RECORDER, str(record), *command[2:])
+    elif 'faults/evidence_page' in command:
+        command = (sys.executable, '-c', RECORDER, str(record), *command[command.index('faults/evidence_page'):])
+    done = subprocess.run(command, cwd=ROOT, env=os.environ | {'RECORD_OPENED_FILES': str(record), 'PYTHONPYCACHEPREFIX': f'{record}-compiled'}, capture_output=True, text=True, check=False)
+    assert done.returncode in (0, 5), done.stdout + done.stderr  # 5: pytest ran no test
+    return set(record.read_text(encoding='utf-8').splitlines())
+
+
+def test_each_file_that_a_text_check_opens_starts_it(tmp_path: Path) -> None:
+    """The rules are complete by this record of the real reads, and not by a search for names."""
+    tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines())
+    prefix = tuple(GRAPH.declared['text_pytest'])
+    # The plugin imports a part of the client for every test. A change of it starts the check that uses that part.
+    by_the_plugin = opened_by((*prefix, 'clients/python/tests/texts/test_changelogs.py', '-k', 'no_such_test'), tmp_path / 'plugin')
+    assert 'clients/python/perennial/_reasons.py' in by_the_plugin
+    lost: dict[str, list[str]] = {}
+    for number, name in enumerate(DECLARED['texts']['targets']):
+        if name == EXAMPLES:
+            continue
+        command = repository_graph.command_of(GRAPH.targets[name], GRAPH.declared)
+        opened = opened_by(command, tmp_path / str(number)) & tracked
+        assert opened, name
+        unknown = sorted(path for path in opened - (by_the_plugin if command[: len(prefix)] == prefix else set[str]()) if name not in targets_of(path))
+        if unknown:
+            lost[name] = unknown[:10]
+    assert lost == {}
+
+
+@pytest.mark.parametrize(('path', 'targets'), [
+    ('spec/model/reasons.toml', {'the Python pages of the codes', 'the TypeScript page of the codes', 'the generated files'}),
+    ('website/scripts/process_loss_codes.py', {'the Python pages of the codes', 'the TypeScript page of the codes', SITE}),
+    ('website/scripts/errors_reference_alone.py', {'the Python pages of the codes', 'the generated files', 'the tests of the scripts'}),
+    ('spec/programs/python/heldout/q19_car_rental_deposit_holds/tasks.py', {SEARCHES}),
+    ('spec/rust/perennial/src/runs.rs', {SEARCHES}),
+    ('DOCUMENTATION_STANDARD.md', {'the skill files of the Python package'}),
+])
+def test_a_file_that_a_program_of_the_texts_reads_starts_it(path: str, targets: set[str]) -> None:
+    assert (ROOT / path).is_file() and targets <= targets_of(path)
+
+
+def chosen_with(*paths: str) -> set[str]:
+    """The output `targets`, as the program makes it for these changed files."""
+    targets = targets_of(*paths)
+    jobs = repository_graph.jobs_of(GRAPH, targets, paths, TEXTS)
+    return repository_graph.targets_for_the_steps(GRAPH, targets, jobs, paths)
+
+
+def test_a_file_that_a_step_names_runs_its_whole_job_also_beside_another_target() -> None:
+    """The step of crossclient-unit.sh asks for 'Python unit tests'. A file of the alerts starts the same job for another target."""
+    alerts, script = 'deploy/prometheus/perennial-alerts.yaml', '.github/scripts/crossclient-unit.sh'
+    assert 'Python unit tests' in chosen_with(script)
+    for paths in ((alerts, script), (script, alerts)):
+        assert repository_graph.targets_of_the_job(GRAPH, 'unit') <= chosen_with(*paths), paths
+
+
+def test_each_script_that_a_workflow_calls_runs_every_step_of_its_job() -> None:
+    tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines())
+    called = {(job, word) for job in DECLARED for word in {word.removeprefix('./') for word in re.findall(r'[\w./-]+/[\w./-]+\.(?:sh|py|ts|mjs)', TEXTS[job])} & tracked}
+    assert len(called) > 15
+    assert {(job, script) for job, script in called if not repository_graph.targets_of_the_job(GRAPH, job) <= chosen_with(script)} == set()
+
+
+def test_each_test_that_reads_texts_stands_in_a_command() -> None:
+    """A test of texts that no command names would run in no pull request that changes a text only."""
+    commands = {word.partition('::')[0] for name in DECLARED['texts']['targets'] if 'command' in GRAPH.targets[name] for word in GRAPH.targets[name]['command']}
+    tests = {path.relative_to(ROOT).as_posix() for path in (ROOT / 'clients/python/tests/texts').glob('test_*.py')}
+    assert len(tests) >= 6 and tests <= commands
+    assert {f'.github/scripts/test_{name}.py' for name in ('no_conflict_marks', 'install_texts_name_the_packages', 'core_layout')} <= commands
+    assert 'faults/tier1/tests_unit/test_documented_limits.py' in commands
+
+
+def test_every_file_is_read_by_a_target_or_says_why_it_is_not() -> None:
+    tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    searches = {name for name, target in GRAPH.targets.items() if target.get('reads_every_file')}
+    reached = GRAPH.targets_of_nodes(repository_graph.Run.RELEASE)
+    alone = {path for path in tracked if not reached.get(GRAPH.owner_of(path) or '', frozenset()) - searches}
+    assert {path for path in alone if not GRAPH.parts.get(GRAPH.owner_of(path) or '', {}).get('read_by_no_proof', '').strip()} == set()
+
+
+@pytest.mark.parametrize('block', ['```python\n```', '~~~python\n~~~', '``` python\n```', '```py\n```', '  ```python title="a.py"\n  ```', '<!-- check: skip -- why -->', '```text\nan open fence'])
+def test_each_form_of_a_block_starts_the_check_of_the_blocks(tmp_path: Path, block: str) -> None:
+    assert block_targets(tmp_path, f'a text\n\n{block}\n') == {'blocks'}
+
+
+@pytest.mark.parametrize(('name', 'languages', 'marker'), [
+    ('the Rust blocks of the docs pages and the skill files', ('rust',), 'rust-check:'), ('the TypeScript blocks of the docs pages and the skill files', ('ts', 'typescript'), 'ts-check:'),
+])
+def test_the_blocks_of_the_other_clients_have_the_same_forms(name: str, languages: tuple[str, ...], marker: str) -> None:
+    pattern = re.compile(GRAPH.targets[name]['only_with'], re.MULTILINE | re.IGNORECASE)
+    for text in (f'<!-- {marker} skip -- why -->', *(f'{fence}{space}{language}' for language in languages for fence in ('```', '~~~', '  ````') for space in ('', ' '))):
+        assert pattern.search(text), text
+    assert not pattern.search('```python')
+
+
+def test_a_page_without_such_a_block_does_not(tmp_path: Path) -> None:
+    assert block_targets(tmp_path, 'a text about python\n\n```bash\npython x.py\n```\n') == set()
+
+
+def block_targets(root: Path, page: str) -> set[str]:
+    targets = {'blocks': {'reads': ['website'], 'only_with': GRAPH.targets[EXAMPLES]['only_with']}}
+    graph = repository_graph.Graph(root, [], {'parts': {'website': {'files': ['website/']}}, 'packages': {}, 'targets': targets, 'every_package_uses': []})
+    (root / 'website').mkdir()
+    (root / 'website/page.md').write_text(page, encoding='utf-8')
+    return set(graph.select(['website/page.md']).targets)
+
+
+@pytest.mark.parametrize(('chosen', 'code'), [
+    ('[]', 2), ('["Python unit tests"]', 2), ('["no such target"]', 2), ('["the two changelogs", "no such target"]', 2), ('[7]', 2), ('{}', 2), ('["the two changelogs"]', 0), ('["the two changelogs", "perennial-core: unit tests"]', 0),
+])
+def test_the_runner_of_the_text_checks_refuses_a_choice_that_runs_nothing(chosen: str, code: int) -> None:
+    done = subprocess.run([sys.executable, '-I', '.github/scripts/run_chosen_checks.py', 'texts'], cwd=ROOT, env=os.environ | {'CHOSEN': chosen}, capture_output=True, text=True, check=False)
+    assert done.returncode == code, done.stdout + done.stderr
+
+
+def test_the_runner_is_red_when_one_check_is() -> None:
+    chosen = {'the two changelogs': 1, 'the page of PgBouncer': 0}
+    program = f"""
+import json, os, subprocess, sys, types
+sys.path.insert(0, '.github/scripts')
+import run_chosen_checks as runner
+codes = iter({list(chosen.values())})
+runner.subprocess = types.SimpleNamespace(run=lambda *_, **__: types.SimpleNamespace(returncode=next(codes)))
+os.environ['CHOSEN'] = json.dumps({list(chosen)})
+sys.exit(runner.main(['texts']))
+"""
+    done = subprocess.run([sys.executable, '-c', program], cwd=ROOT, capture_output=True, text=True, check=False)
+    assert done.returncode == 1 and 'RED' in done.stdout and 'green' in done.stdout, done.stdout + done.stderr
+
+
+def test_each_folder_of_the_python_tests_is_type_checked() -> None:
+    folders = {path.parent.name for path in (ROOT / 'clients/python/tests').glob('*/*.py')} - {'fixtures'}
+    for file in ('clients/python/tools/typecheck.sh', '.github/workflows/tests.yml', '.github/workflows/group-verify.yml'):
+        text = (ROOT / file).read_text(encoding='utf-8')
+        listed = set(re.findall(r'tests/(\w+)', re.search(r'pyright -p pyproject\.toml perennial tools.*?tests/unit', text, re.S)[0]))  # type: ignore[index]
+        assert folders <= listed, (file, folders - listed)
+
+
+def test_a_check_of_the_texts_runs_wherever_the_python_and_typescript_tests_run() -> None:
+    for name in ('texts', 'ci-scripts', 'typescript-pages'):
+        assert JOBS[name]['if'].startswith("contains('full rehearsal clients', "), name
+    steps = [step for job in yaml.safe_load((ROOT / '.github/workflows/group-verify.yml').read_text(encoding='utf-8'))['jobs'].values() for step in job.get('steps', [])]
+    texts = next(step for step in steps if step.get('id') == 'python-texts')
+    with_a_command = [name for name in DECLARED['texts']['targets'] if 'command' in GRAPH.targets[name] and name != 'the guarantees page against its evidence']
+    assert sorted(json.loads(texts['env']['CHOSEN'])) == sorted(with_a_command)
+    assert any('clients/typescript/ci/docs-blocks.sh' in step.get('run', '') for step in steps)
+
+
+def test_the_tests_of_the_scripts_run_as_folders() -> None:
+    """A list of files lacked test_repository_graph.py and another one."""
+    runs = [step['run'] for step in JOBS['ci-scripts']['steps'] if 'pytest' in step.get('run', '')]
+    assert len(runs) == 1 and runs[0].endswith(' .github/scripts ci')
 
 
 def test_a_page_starts_the_check_of_its_blocks_only_when_it_has_some(tmp_path: Path) -> None:
@@ -166,10 +346,17 @@ def test_each_condition_asks_for_its_own_name() -> None:
         assert re.findall(r"needs\.(?:scope|choose)\.outputs\.jobs, '([^']*)'", JOBS[name]['if']) == [f',{name},'], name
 
 
-def test_a_required_check_runs_when_a_job_before_it_failed() -> None:
-    """GitHub counts a job as passed that is left out because a job before it failed."""
-    for name in required_checks():
-        assert re.search(r"!cancelled\(\) && \(needs\.(scope|choose)\.result != 'success' \|\|", JOBS[name]['if']), name
+def test_a_required_check_is_red_when_a_job_before_it_failed() -> None:
+    """GitHub counts a job as passed that is left out because a job before it failed, or because the run was cancelled. So a required check
+    runs then. Without the choice each of its steps would be left out, so its first step is red."""
+    for name in ('unit', 'rust'):
+        assert "&& always() && (needs.scope.result != 'success' ||" in JOBS[name]['if'] and 'cancelled()' not in JOBS[name]['if'], name
+        first, needed = JOBS[name]['steps'][0], JOBS[name]['needs']
+        makers = [needed] if isinstance(needed, str) else needed
+        assert first['if'] == 'cancelled() || ' + ' || '.join(f"needs.{maker}.result != 'success'" for maker in makers), name
+        assert first['run'].rstrip().endswith('exit 1'), name
+    # It reads no list of targets, so it builds the whole site when the choice failed.
+    assert "needs.choose.result != 'success' ||" in JOBS['docs-build']['if'] and not any('outputs.targets' in condition for condition in steps_of('docs-build'))
 
 
 def required_checks() -> list[str]:
@@ -274,9 +461,10 @@ def test_a_push_of_two_merges_starts_the_jobs_of_both(pushes: Pushes) -> None:
     assert jobs_of_a_push(pushes, pushes.first, pushes.page) == A_PAGE | RUST_CLIENT
 
 
-@pytest.mark.parametrize('before', ['0' * 40, '', 'f' * 40, 'HEAD~1', 'beside'])
+@pytest.mark.parametrize('before', ['0' * 40, '', 'f' * 40, 'HEAD~1', 'beside', 'the head itself'])
 def test_a_push_without_a_usable_commit_before_it_starts_every_job(pushes: Pushes, before: str) -> None:
-    assert jobs_of_a_push(pushes, pushes.beside if before == 'beside' else before, pushes.page) == set(DECLARED)
+    named = {'beside': pushes.beside, 'the head itself': pushes.page}.get(before, before)
+    assert jobs_of_a_push(pushes, named, pushes.page) == set(DECLARED)
 
 
 def test_the_test_workflow_asks_for_each_event_in_its_own_way() -> None:

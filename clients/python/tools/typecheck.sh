@@ -4,4 +4,4 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 uv run --no-sync pyright -p pyproject.toml perennial tools \
-  tests/*.py tests/docs_examples tests/e2e tests/extension tests/integration tests/typing tests/unit
+  tests/*.py tests/docs_examples tests/e2e tests/extension tests/integration tests/texts tests/typing tests/unit

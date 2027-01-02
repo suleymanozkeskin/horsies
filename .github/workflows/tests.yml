@@ -164,12 +164,19 @@ jobs:
     needs: [scope, python-wheel]
     # A required check of main. GitHub counts a job as passed that is left out because a job before it failed. So this one runs then,
     # and is red without what that job gives.
-    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',unit,'))
+    if: contains('full rehearsal clients', inputs.scope || 'full') && always() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',unit,'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: write
     steps:
+      # Without this, each step below would be left out, and the job green.
+      - name: Be red when a job before this one gave nothing, or when the run was cancelled
+        if: cancelled() || needs.scope.result != 'success' || needs.python-wheel.result != 'success'
+        run: |
+          echo '::error::the choice of the jobs or the build before this job did not succeed'
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -253,7 +260,7 @@ jobs:
   # that it reads changed. A text has no other job but the build of the site and the compile of the code blocks in it.
   texts:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',texts,')
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',texts,')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -295,7 +302,7 @@ jobs:
 
   ci-scripts:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',ci-scripts,')
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',ci-scripts,')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -311,37 +318,8 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install the dependencies
-        run: uv sync --dev --no-install-project
-
       - name: Run the tests of the CI scripts
-        run: >-
-          uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
-          .github/scripts/test_revert_checks_apply.py
-          .github/scripts/test_group_verify.py
-          .github/scripts/test_run_scenarios.py
-          .github/scripts/test_lock_files_agree.py
-          .github/scripts/test_no_conflict_marks.py
-          .github/scripts/test_run_scopes.py
-          .github/scripts/test_release_crates.py
-          .github/scripts/test_released_features.py
-          .github/scripts/test_repeated_code.py
-          .github/scripts/test_release_job_graph.py
-          .github/scripts/test_third_party_licences.py
-          .github/scripts/test_retry_release.py
-          .github/scripts/test_evidence_still_holds.py
-          .github/scripts/test_jobs_of_a_pull_request.py
-          .github/scripts/test_landing_plan.py
-          .github/scripts/test_core_crates.py
-          .github/scripts/test_core_layout.py
-          .github/scripts/test_steps_fail_through_a_pipe.py
-          .github/scripts/test_rust_test_names.py
-          .github/scripts/test_sync_model_scripts.py
-          .github/scripts/test_musl_rows.py
-          .github/scripts/test_move_core_module.py
-          .github/scripts/test_generated_files_map.py
-          .github/scripts/test_every_test_file_passed.py
-          .github/scripts/test_typescript_unit_script.py
+        run: uv run --no-project --python 3.13 --with pytest --with pyyaml --with pytest-xdist python -m pytest -n auto -p no:cacheprovider --tb=short .github/scripts ci
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -356,7 +334,7 @@ jobs:
   # Every TypeScript block of the docs pages, the skill files and the package READMEs compiles against the source of the client.
   typescript-pages:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-pages,')
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-pages,')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1029,7 +1007,7 @@ jobs:
   rust:
     needs: scope
     # It runs also when the choice of the jobs failed: see the job `unit`.
-    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',rust,'))
+    if: contains('full rehearsal clients', inputs.scope || 'full') && always() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',rust,'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1057,6 +1035,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
+      # Without this, each step below would be left out, and the job green.
+      - name: Be red when a job before this one gave nothing, or when the run was cancelled
+        if: cancelled() || needs.scope.result != 'success'
+        run: |
+          echo '::error::the choice of the jobs or the build before this job did not succeed'
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1909,7 +1894,7 @@ jobs:
         run: >-
           uv run --no-sync pyright -p pyproject.toml perennial tools
           tests/*.py tests/docs_examples tests/e2e
-          tests/extension tests/integration tests/typing tests/unit
+          tests/extension tests/integration tests/texts tests/typing tests/unit
 
       - name: Typecheck doc examples
         working-directory: clients/python

@@ -19,13 +19,16 @@
 # [targets.<name>]   a test, a guard or a generator.
 #   runs               the nodes that it compiles or starts, with everything that they use.
 #   reads              the nodes whose files it reads as text. What they use does not count.
+#   reads_every_file   true for a search through the whole repository: every change of a pull request starts it. A landing runs the tests
+#                      of the scripts anyway.
 #   in_a_landing       with `why`: a rule by hand, where the two above are too wide: only these nodes start it in a landing. A target
 #                      with no such rule keeps the whole reach, so a missing rule costs time and no test. The release run uses no rule.
 #   not_in_a_landing   with `why`: a rule by hand that only takes these nodes away.
 #   inner_changes_of   with `why`, for a generator: a Rust file in which nothing changed that another crate can see starts it only in
 #                      these nodes. The release run starts it for every change.
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
-#   only_with          a page (`.md`, `.mdx`) starts it only when this text stands in the page. Any other file starts it always.
+#   only_with          a page (`.md`, `.mdx`) starts it only when this pattern stands in the page, or a fence is open. It takes each form of a
+#                      fence and of a marker that the program of the blocks knows. Any other file starts it always.
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   first_stage        a check of the first stage of a landing turn with this title.
 #   generator          a part of scripts/write_generated_files.sh with this name.
@@ -106,6 +109,8 @@ website = { files = ["website/"], read_by_no_proof = "Pages for a reader. No cla
 rust-pages = { files = ["website/src/content/docs/rust/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 typescript-pages = { files = ["website/src/content/docs/typescript/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 # The pages whose text a test compares with something else: the codes of the client, or the connect query of PgBouncer.
+page-of-the-codes = { files = ["website/scripts/process_loss_codes.py"], within = "website" }
+page-without-the-module = { files = ["website/scripts/errors_reference_alone.py"], within = "website" }
 python-error-pages = { files = ["website/src/content/docs/tasks/errors.md", "website/src/content/docs/tasks/retry-policy.md", "website/scripts/errors_reference.py"], within = "website", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 typescript-error-page = { files = ["website/src/content/docs/typescript/tasks/errors.md", "website/scripts/errors_reference_typescript.py"], within = "typescript-pages", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 pooler-page = { files = ["website/src/content/docs/troubleshooting/pgbouncer.md"], within = "website", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
@@ -163,7 +168,7 @@ files = [
 files = [".gitignore", ".gitattributes"]
 
 [parts.texts]
-files = ["CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "docs/"]
+files = ["CONTRIBUTING.md", "docs/"]
 reaches_no_target = "Texts and pictures for a reader on GitHub. No program of the repository depends on them."
 read_by_no_proof = "Texts and pictures for a reader on GitHub. No program of the repository depends on them."
 
@@ -171,6 +176,11 @@ read_by_no_proof = "Texts and pictures for a reader on GitHub. No program of the
 [parts.site-pictures]
 files = ["docs/assets/readme/"]
 read_by_no_proof = "Pictures for a reader."
+
+# A test of the skill files says that this text is no part of the package.
+[parts.documentation-standard]
+files = ["DOCUMENTATION_STANDARD.md"]
+read_by_no_proof = "A text for contributors."
 
 # clients/python/README.md and clients/python/LICENSE are links to these two, so the wheel holds them.
 [parts.texts-of-the-wheel]
@@ -201,7 +211,7 @@ reads = [
     "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
     "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "generated-defaults",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools", "spec", "crossclient",
-    "crossclient-rust", "rust-docs-check", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+    "crossclient-rust", "rust-docs-check", "page-without-the-module", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]
 [targets."the files of the Python client"]
 check = "python"
@@ -239,7 +249,7 @@ reads = [
 ]
 # Every landing runs them, whatever changed.
 [targets."the tests of the scripts"]
-reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-tests", "ci-core-crates", "ci-generated", "ci-outside-crates", "ci-platforms", "ci-images", "ci-fault-suite", "ci-docs", "scripts"]
+reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-tests", "ci-core-crates", "ci-generated", "ci-outside-crates", "ci-platforms", "ci-images", "ci-fault-suite", "ci-docs", "scripts", "page-without-the-module"]
 
 # --- The guards: tests that read files or count names ---------------------------------------------------------------------------
 
@@ -264,7 +274,7 @@ command = ["clients/python/tools/typecheck.sh"]
 runs = ["perennial-engine", "rust-docs-check", "rust-pages", "rust-skills"]
 in_a_landing = ["rust-docs-check", "rust-pages", "rust-skills"]
 why = "A change of the client starts the crates outside the workspace, and this crate is one of them."
-only_with = "```rust"
+only_with = "^\\s*(`{3,}|~{3,})\\s*(rs|rust)|check:"
 command = ["cargo", "check", "--offline", "--manifest-path", "clients/rust/tests/docs-check/Cargo.toml", "--all-targets"]
 [targets."the public enums of the Rust client are exhaustive"]
 reads = ["perennial-engine", "spec-rust-client", "rust-surface"]
@@ -404,7 +414,7 @@ first_stage = "the generated files of the Python client"
 reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "spec-python", "spec-tools"]
 [targets."first stage: the Python examples of the docs"]
 first_stage = "the Python examples of the docs"
-only_with = "```python"
+only_with = "^\\s*(`{3,}|~{3,})\\s*(py|python)|check:"
 reads = ["website", "python-skills", "python-client", "python-catalogs", "generated-defaults", "python-live-tests"]
 [targets."first stage: kein-slop"]
 first_stage = "kein-slop"
@@ -429,18 +439,25 @@ reads = ["changelog", "text-tests"]
 command = ["@text_pytest", "clients/python/tests/texts/test_changelogs.py"]
 [targets."the searches through the texts"]
 reads = [
-    "changelog", "website", "rust-pages", "typescript-pages", "python-skills", "rust-skills", "typescript-skills", "python-readme", "typescript-readmes", "rust-readmes", "texts-of-the-wheel", "text-tests", "spec",
-    "python-client", "python-catalogs", "generated-defaults", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-engine:tests",
+    "changelog", "website", "rust-pages", "typescript-pages", "python-skills", "rust-skills", "typescript-skills", "python-readme", "typescript-readmes", "rust-readmes", "texts-of-the-wheel", "text-tests",
+    "spec", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools",
+    "python-client", "python-catalogs", "generated-defaults", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-engine:tests", "build-texts",
 ]
-command = ["@text_pytest", "clients/python/tests/texts/test_searches.py", ".github/scripts/test_install_texts_name_the_packages.py"]
+command = ["@text_pytest", "clients/python/tests/texts/test_searches.py"]
+[targets."the searches through every file"]
+reads_every_file = true
+command = [
+    "@text_pytest", ".github/scripts/test_no_conflict_marks.py", ".github/scripts/test_install_texts_name_the_packages.py",
+    ".github/scripts/test_core_layout.py::test_a_text_names_only_paths_of_the_core_that_are_there",
+]
 [targets."the Python pages of the codes"]
-reads = ["python-error-pages", "text-tests", "spec-model", "python-client", "python-catalogs", "generated-defaults"]
+reads = ["python-error-pages", "page-of-the-codes", "page-without-the-module", "text-tests", "spec-model", "python-client", "python-catalogs", "generated-defaults"]
 command = ["@text_pytest", "clients/python/tests/texts/test_error_pages.py"]
 [targets."the TypeScript page of the codes"]
-reads = ["typescript-error-page", "typescript-client", "typescript-catalogs", "generated-defaults"]
+reads = ["typescript-error-page", "page-of-the-codes", "spec-model", "typescript-client", "typescript-catalogs", "generated-defaults"]
 command = ["python3", "-I", "website/scripts/errors_reference_typescript.py", "--check"]
 [targets."the skill files of the Python package"]
-reads = ["python-skills", "text-tests", "python-client"]
+reads = ["python-skills", "text-tests", "python-client", "documentation-standard"]
 command = ["@text_pytest", "clients/python/tests/texts/test_skill_files.py"]
 [targets."the README of the Python package"]
 reads = ["texts-of-the-wheel", "python-readme", "text-tests", "python-client"]
@@ -454,7 +471,7 @@ command = ["@text_pytest", "faults/tier1/tests_unit/test_documented_limits.py"]
 [targets."the TypeScript blocks of the docs pages and the skill files"]
 runs = ["typescript-client"]
 reads = ["typescript-pages", "typescript-skills", "typescript-readmes", "typescript-live-tests"]
-only_with = "```ts"
+only_with = "^\\s*(`{3,}|~{3,})\\s*(ts|typescript)|check:"
 command = ["clients/typescript/ci/docs-blocks.sh"]
 
 [targets."Python unit tests"]
@@ -507,7 +524,7 @@ targets = [
 ]
 [jobs.texts]
 targets = [
-    "the two changelogs", "the searches through the texts", "the Python pages of the codes", "the TypeScript page of the codes", "the skill files of the Python package", "the README of the Python package",
+    "the two changelogs", "the searches through the texts", "the searches through every file", "the Python pages of the codes", "the TypeScript page of the codes", "the skill files of the Python package", "the README of the Python package",
     "the page of PgBouncer", "the limits that the fault rows cite", "the guarantees page against its evidence", "first stage: the Python examples of the docs",
 ]
 [jobs.unit]

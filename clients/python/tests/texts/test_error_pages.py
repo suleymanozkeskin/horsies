@@ -12,7 +12,8 @@ from typing import Final
 
 import pytest
 
-import perennial
+from perennial import _reasons as reasons
+from perennial._catalog.catalog import PROCESS_LOSS_CODES
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[4]
 SCRIPT: Final[Path] = REPOSITORY / 'website' / 'scripts' / 'errors_reference.py'
@@ -55,7 +56,7 @@ def test_a_page_without_a_code_of_the_client_is_reported() -> None:
 
 @pytest.mark.parametrize(
     'catalog',
-    [perennial.TransientCode, perennial.DeployCode, perennial.InvalidCallCode, perennial.CheckProblemCode],
+    [reasons.TransientCode, reasons.DeployCode, reasons.InvalidCallCode, reasons.CheckProblemCode],
     ids=lambda catalog: catalog.__name__,
 )
 def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog: type[Enum]) -> None:
@@ -70,12 +71,12 @@ def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog
 def test_the_page_names_each_process_loss_code_and_each_lost_attempt_outside_the_set() -> None:
     module = load_script()
     [line] = [line for line in module.PAGE.read_text().splitlines() if line.startswith('`PROCESS_LOSS_CODES` ')]
-    codes = [code.value for code in perennial.PROCESS_LOSS_CODES]
+    codes = [code.value for code in PROCESS_LOSS_CODES]
     assert f'the {len(codes)} codes' in line
     named = re.findall(r'`([A-Z_]+)`', line)[1:]
     left_out = [
         code.value
-        for code in perennial.BuiltInCode
+        for code in reasons.BuiltInCode
         if code.value.startswith('ATTEMPT_LOST_') and code.value not in codes
     ]
     assert named == [*codes, *left_out]
@@ -85,4 +86,4 @@ def test_the_retry_page_says_for_each_process_loss_code_when_it_comes() -> None:
     page = (REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'retry-policy.md').read_text()
     section = page.split('### What Ends an Attempt This Way\n', 1)[1].split('\n### ', 1)[0]
     listed = re.findall(r'^\| `([A-Z_]+)` \|', section, re.MULTILINE)
-    assert sorted(listed) == sorted(code.value for code in perennial.PROCESS_LOSS_CODES)
+    assert sorted(listed) == sorted(code.value for code in PROCESS_LOSS_CODES)

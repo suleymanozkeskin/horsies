@@ -13,16 +13,18 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows' / 'tests.yml'
 CONDITION = re.compile(r"^contains\('([a-z ]+)', inputs\.scope \|\| 'full'\)(?: && .+)?$")
 LANDING = frozenset({'rust-fmt', 'rust-lint', 'contract-check', 'generated-files', 'webui'})
+# What the jobs `unit` and `typescript` held before: the checks of the texts and the tests of the scripts.
+TEXTS = frozenset({'texts', 'ci-scripts', 'typescript-pages'})
 COMPILE = frozenset({'rust-fmt', 'rust-lint', 'outside-crates', 'core-tests-build'})
 JOBS_OF_SCOPE = {
     'landing': LANDING,
     'compile': COMPILE,
     'core': COMPILE | {'core-tests'},
-    'clients': COMPILE | {'python-wheel', 'unit', 'python-integration', 'typescript-addon', 'typescript', 'rust'},
+    'clients': COMPILE | {'python-wheel', 'unit', 'python-integration', 'typescript-addon', 'typescript', 'rust'} | TEXTS,
     'rehearsal': frozenset({
         'contract-check', 'core-tests-build', 'core-tests', 'python-wheel', 'python-integration', 'rust', 'typescript', 'typescript-addon',
         'typescript-e2e', 'unit',
-    }),
+    }) | TEXTS,
 }
 
 document: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))

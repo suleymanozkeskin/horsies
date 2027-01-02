@@ -5,7 +5,7 @@
 
 CHOSEN is the output `targets` of scripts/repository_graph.py --jobs. The commands stand in scripts/repository_graph.toml and run from the
 root of the repository, each to its end, also after a red one. A target without a command has a step of its own in the job.
-Exit 0: each is green. 1: one is red. 2: a wrong call, or a name that is no target.
+Exit 0: each is green. 1: one is red. 2: a wrong call, a name that is no target, or no target of this job.
 """
 
 from __future__ import annotations
@@ -31,8 +31,13 @@ def main(arguments: list[str]) -> int:
     if len(arguments) != 1 or arguments[0] not in declared['jobs'] or not isinstance(chosen, list):
         print('usage: CHOSEN=<JSON list of targets> run_chosen_checks.py <job>', file=sys.stderr)
         return 2
+    of_the_job = declared['jobs'][arguments[0]]['targets']
+    unknown = [name for name in chosen if not isinstance(name, str) or name not in declared['targets'] and not name.endswith(': unit tests')]
+    if unknown or not set(chosen) & set(of_the_job):
+        print(f'::error::no target of the job {arguments[0]} is chosen, or these are no targets: {unknown}', file=sys.stderr)
+        return 2
     red = 0
-    for name in declared['jobs'][arguments[0]]['targets']:
+    for name in of_the_job:
         if name not in chosen or 'command' not in declared['targets'][name]:
             continue
         began = time.monotonic()

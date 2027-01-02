@@ -28,7 +28,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -55,6 +55,7 @@ MAKES_THE_EVIDENCE: Final[tuple[str, ...]] = (
     'faults/', 'spec/model/', '.gitattributes',
 )
 WORKFLOWS_OF_THE_JOBS: Final[tuple[str, ...]] = ('.github/workflows/tests.yml', '.github/workflows/deploy-docs.yml')
+FENCE: Final[re.Pattern[str]] = re.compile(r'^\s*(?:`{3,}|~{3,})', re.MULTILINE)
 JOB: Final[re.Pattern[str]] = re.compile(r'(?ms)^  (?P<name>[a-z][a-z0-9-]*):\n(?P<text>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)')
 MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
 # The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
@@ -158,7 +159,7 @@ class Graph:
         named += [name for part in self.parts.values() for name in (*part.get('uses', []), *([part['within']] if 'within' in part else []))] + self.every_package_uses
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
         unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
-        empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
+        empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads') and not target.get('reads_every_file')]
         unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
         if unknown or empty or unexplained:
             raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
@@ -261,16 +262,21 @@ class Graph:
         return {node: frozenset(targets) for node, targets in found.items()}
 
     def _is_a_page_without(self, path: str, text: str) -> bool:
-        """Whether `path` is a page of this tree in which `text` does not stand. A page that is not there counts as one that has it."""
+        """Whether `path` is a page of this tree in which the pattern `text` does not stand. A page that is not there counts as one that has it,
+        and so does one with an open fence, which each program that reads the blocks refuses."""
         file = self.root / path
-        return path.endswith(('.md', '.mdx')) and file.is_file() and text not in file.read_text(encoding='utf-8')
+        if not path.endswith(('.md', '.mdx')) or not file.is_file():
+            return False
+        page = file.read_text(encoding='utf-8')
+        return len(FENCE.findall(page)) % 2 == 0 and re.search(text, page, re.MULTILINE | re.IGNORECASE) is None
 
     def select(self, changed: Iterable[str], run: Run = Run.LANDING) -> Selection:
         """Each target that a changed path starts, with the first path that does."""
         reached = self.targets_of_nodes(run)
         because: dict[str, str] = {}
         everything: list[str] = []
-        for path in changed:
+        paths = list(changed)
+        for path in paths:
             owner = self.owner_of(path)
             targets = reached.get(owner, frozenset()) if owner is not None else frozenset()
             if not targets and not (owner in self.parts and 'reaches_no_target' in self.parts[owner]):
@@ -279,6 +285,8 @@ class Graph:
                 only_with = self.targets[target].get('only_with')
                 if only_with is None or not self._is_a_page_without(path, only_with):
                     because.setdefault(target, path)
+        if run is Run.RELEASE:
+            because |= {name: path for name, target in self.targets.items() if target.get('reads_every_file') for path in paths[:1]}
         if everything:
             because = {target: because.get(target, everything[0]) for target in self.targets}
         return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
@@ -317,6 +325,17 @@ def targets_of_the_job(graph: Graph, job: str) -> frozenset[str]:
     return frozenset().union(*(core if name == CORE else {name} for name in graph.declared['jobs'][job].get('targets', [])))
 
 
+def jobs_that_name(changed: Iterable[str], texts: Mapping[str, str]) -> dict[str, str]:
+    """Each job whose text names a changed file, such as a script that a step calls, with the first such file."""
+    found: dict[str, str] = {}
+    for path in changed:
+        named = re.compile(rf'(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w/-])')
+        for job, text in texts.items():
+            if named.search(text):
+                found.setdefault(job, path)
+    return found
+
+
 def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], texts: Mapping[str, str]) -> dict[str, str]:
     """The jobs that a pull request starts, each with the reason: a chosen target, a changed file that its text names, or a part that
     starts every job. `chosen` are the targets of the release run for the changed files, and `texts` the one of each job."""
@@ -326,15 +345,22 @@ def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], texts: 
     for path in paths:
         if 'starts_every_job' in graph.parts.get(graph.owner_of(path) or '', {}):
             because.update(dict.fromkeys(declared.keys() - because.keys(), path))
+    # A named file comes first: then the job runs all that it holds, and a chosen target of it cannot hide the step that the file is for.
+    for job, path in jobs_that_name(paths, texts).items():
+        if job in declared:
+            because.setdefault(job, path)
     for job in declared:
         if found := sorted(targets_of_the_job(graph, job) & targets):
             because.setdefault(job, found[0])
-        elif named := next((path for path in paths if re.search(rf'(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w/-])', texts.get(job, ''))), None):
-            because.setdefault(job, named)
     for job, facts in declared.items():
         if user := next((one for one in facts.get('builds_for', []) if one in because), None):
             because.setdefault(job, user)
     return {job: because[job] for job in declared if job in because}
+
+
+def targets_for_the_steps(graph: Graph, chosen: Iterable[str], jobs: Mapping[str, str], changed: Collection[str]) -> set[str]:
+    """The targets whose steps run: the chosen ones, and all of a job that starts for a changed file and not for a target."""
+    return set(chosen).union(*(targets_of_the_job(graph, job) for job, reason in jobs.items() if reason in changed))
 
 
 def line_of_the_targets(targets: Iterable[str]) -> str:
@@ -365,9 +391,9 @@ def git(repository: Path, *arguments: str) -> str:
 
 
 def is_below(repository: Path, commit: str, head: str) -> bool:
-    """Whether `commit` is a commit in the history of `head`. The event of a new branch gives forty zeros, and a forced push a commit
+    """Whether `commit` is a commit in the history of `head`, and another one. The event of a new branch gives forty zeros, and a forced push a commit
     that is in no history here."""
-    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+    if not re.fullmatch(r'[0-9a-f]{40}', commit) or git(repository, 'rev-parse', head).strip() == commit:
         return False
     return subprocess.run(['git', 'merge-base', '--is-ancestor', commit, head], cwd=repository, capture_output=True, check=False).returncode == 0
 
@@ -450,9 +476,8 @@ def main() -> int:
         jobs = jobs_of(read, chosen.targets, changed, texts_of_the_jobs(REPOSITORY))
         for job, reason in jobs.items():
             print(f'- {job}: {reason}', file=sys.stderr)
-        # A job that starts for one of its files, or for the workflow, runs all that it holds.
-        whole = {name for job, reason in jobs.items() if reason in changed for name in targets_of_the_job(read, job)}
-        print(line_of_the_targets(name for name in read.targets if name in chosen.targets or name in whole))
+        steps = targets_for_the_steps(read, chosen.targets, jobs, changed)
+        print(line_of_the_targets(name for name in read.targets if name in steps))
         print(line_of_the_jobs(jobs))
         return 0
     if given.json:

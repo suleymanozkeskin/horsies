@@ -1,50 +1,39 @@
-"""A pytest plugin: `import perennial` works with the source folder alone, without the compiled module `perennial._core`.
+"""A pytest plugin for the tests that read texts: they use enums of the client and need no compiled module, so no build.
 
-The tests of the texts read only enums and constants of the client. So they need no build, and a change of a docs page is
-checked in seconds. Each name of the compiled module is an empty class here: a test that calls the engine does not belong to them.
+The stand-in for the module is the one of website/scripts/errors_reference_alone.py. It serves the import of a few modules of the client
+and is closed then: a test that reads, calls or prints anything of the compiled module stops with `StandInRead`.
 
-    PYTHONPATH=clients/python/tests/texts uv run --no-project --with pytest --with pydantic python -m pytest -p without_the_module ...
+With RECORD_OPENED_FILES=<path> the plugin also writes the files of the repository that the tests opened, one in each line. So
+.github/scripts/test_jobs_of_a_pull_request.py finds a file that a test reads and that does not start it.
 """
 
 from __future__ import annotations
 
-import runpy
+import os
 import sys
-import types
 from pathlib import Path
-from typing import Any
 
-PACKAGE = Path(__file__).resolve().parents[2] / 'perennial'
+REPOSITORY = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPOSITORY / 'website/scripts'))
 
+import errors_reference_alone  # noqa: E402
 
-class EmptyClass(type):
-    """A class with every attribute: each is an empty class again."""
-
-    def __getattr__(cls, name: str) -> Any:
-        if name.startswith('__'):
-            raise AttributeError(name)
-        return empty_class(name)
+opened: set[str] = set()
 
 
-def empty_class(name: str) -> EmptyClass:
-    def take_anything(self: object, *_arguments: object, **_options: object) -> None:
-        return None
-
-    return EmptyClass(name, (), {'__init__': take_anything})
-
-
-class EmptyModule(types.ModuleType):
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith('__'):
-            raise AttributeError(name)
-        value = empty_class(name)
-        setattr(self, name, value)
-        return value
+def record(event: str, arguments: tuple[object, ...]) -> None:
+    """Notes each path that is opened or listed."""
+    if event in ('open', 'os.listdir', 'os.scandir') and arguments and isinstance(arguments[0], (str, bytes, os.PathLike)):
+        opened.add(os.path.abspath(os.fsdecode(arguments[0])))
 
 
-module = EmptyModule('perennial._core')
-module.__file__ = str(PACKAGE / '_core.pyi')
-# The client refuses a module of another build. This one stands for the module of the source folder.
-module.build_text = lambda: runpy.run_path(str(PACKAGE / '_build_text.py'))['BUILD_TEXT']
-sys.modules['perennial._core'] = module
-sys.path.insert(0, str(PACKAGE.parent))
+def pytest_configure() -> None:
+    if 'RECORD_OPENED_FILES' in os.environ:
+        sys.addaudithook(record)
+    errors_reference_alone.load_the_client()
+
+
+def pytest_unconfigure() -> None:
+    if wanted := os.environ.get('RECORD_OPENED_FILES'):
+        inside = sorted(os.path.realpath(path) for path in opened if path.startswith(f'{REPOSITORY}{os.sep}') and os.path.isfile(path))
+        Path(wanted).write_text(''.join(f'{os.path.relpath(path, REPOSITORY)}\n' for path in inside), encoding='utf-8')
