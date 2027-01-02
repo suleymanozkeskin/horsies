@@ -79,6 +79,9 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         # The unit tests of Python compare the versions and the error pages of every client.
         ('clients/typescript/perennial/src/index.ts', 'Python unit tests', 'Python live tests'),
         ('core/store/baseline/0001_schema.sql', 'TypeScript live tests', 'the tests of the scripts'),
+        ('faults/manifest.toml', 'the generated files', 'TypeScript live tests'),
+        ('faults/evidence/results.json', 'the generated files', 'TypeScript live tests'),
+        ('faults/evidence/traceability.py', 'the generated files', 'TypeScript live tests'),
         # Tests of the core that read a file outside their crate: the queries of the alerts, and the setting that a page and a fixture show.
         ('deploy/prometheus/perennial-alerts.yaml', 'perennial-core-telemetry: unit tests', 'perennial-core: unit tests'),
         ('deploy/prometheus/perennial-alerts.yaml', 'the metric labels and the text fields of the events', 'the snapshot of the metric catalog'),

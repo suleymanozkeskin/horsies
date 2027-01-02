@@ -118,18 +118,18 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     manifest = res.value
 
     # Each is a promise of spec/model/promises.toml.
-    assert len(manifest.guarantees) == 123
+    assert len(manifest.guarantees) == 124
 
-    # Every cell in the matrix (298 distinct cells after retiring the 17
+    # Every cell in the matrix (299 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
     # wake-up, lost-reply repeat, refused begin, rerun token, suspend race, timer, pooler scenario,
-    # end write boundary, failover form, lost end, worker loss, lost connection and guarantees page proof cells), deriving each cell's
+    # end write boundary, failover form, lost end, worker loss, lost connection, S24 data-disk-full and guarantees page proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 298
+    assert len(cell_kind_by_cell) == 299
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 88
+    assert kind_counts[CellKind.ROW] == 89
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
     assert kind_counts[CellKind.LINK] == 207
     assert kind_counts[CellKind.SUITE_GAP] == 0

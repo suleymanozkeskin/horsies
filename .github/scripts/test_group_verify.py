@@ -2757,7 +2757,9 @@ def _evidence_groups(names: str = 'all') -> dict[str, tuple[evidence_plan.Proof,
 
 
 def test_each_claimed_proof_is_in_one_group() -> None:
-    claims = evidence_plan.load_claims(evidence_plan.REPOSITORY / 'spec/model/guarantees.toml')
+    manifest = evidence_plan.load_manifest(evidence_plan.REPOSITORY / 'faults/manifest.toml')
+    assert not isinstance(manifest, evidence_plan.Err)
+    claims = evidence_plan.load_claims(evidence_plan.REPOSITORY / 'spec/model/guarantees.toml', manifest.value)
     assert not isinstance(claims, evidence_plan.Err)
     groups = _evidence_groups()
     planned = [proof for members in groups.values() for proof in members]
