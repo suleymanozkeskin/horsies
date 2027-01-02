@@ -2238,24 +2238,6 @@ pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> 
                 "task_ids": send_l3_start(client, run_id, prefix, count, sleep_ms).await?
             }))
         }
-        [cmd, run_id, ready_name, gate_name, prefix, count_raw, sleep_raw]
-            if cmd == "send-l3-start-gated" =>
-        {
-            let count = parse_count(count_raw)?;
-            let sleep_ms: u64 = sleep_raw
-                .parse()
-                .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
-            ping_database(client).await?;
-            write_marker(run_id, ready_name, &json!({ "ready": true }))?;
-            if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
-                return Err(format!(
-                    "send-l3-start-gated timed out waiting for gate {gate_name:?}"
-                ));
-            }
-            Ok(json!({
-                "task_ids": send_l3_start(client, run_id, prefix, count, sleep_ms).await?
-            }))
-        }
         [cmd, run_id, case_id, retryable_raw, hold_raw] if cmd == "send-l2" => {
             let retryable = retryable_raw == "true";
             let hold_timeout_s = parse_finite(hold_raw, "hold_timeout_s")?;

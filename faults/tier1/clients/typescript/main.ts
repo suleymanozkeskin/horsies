@@ -345,24 +345,6 @@ async function runCtl(app: PerennialApp, args: readonly string[]): Promise<unkno
     };
   }
 
-  if (cmd === "send-l3-start-gated" && args.length === 7) {
-    const runId = args[1]!;
-    const readyName = args[2]!;
-    const gateName = args[3]!;
-    const prefix = args[4]!;
-    const count = parseCount(args[5]!);
-    const sleepMs = Math.trunc(parseFiniteNumber(args[6]!, "sleep_ms"));
-    if (sleepMs < 0) {
-      throw new Error(`bad sleep_ms ${args[6]}`);
-    }
-    await pingDatabase(app);
-    writeMarker(runId, readyName, { ready: true });
-    if (!(await waitForGate(runId, gateName, GATED_SEND_WAIT_S))) {
-      throw new Error(`send-l3-start-gated timed out waiting for gate ${gateName}`);
-    }
-    return { task_ids: await sendL3StartParallel(app, runId, prefix, count, sleepMs) };
-  }
-
   if (cmd === "send-l2" && args.length === 5) {
     const runId = args[1]!;
     const caseId = args[2]!;
