@@ -138,6 +138,8 @@ class EntryResult:
     detail: str
     missing_requirements: tuple[str, ...] = ()
     doc_limit_ref: str | None = None
+    output: str = ''
+    """All that the test printed. The report keeps it in a file of its own when the test did not pass."""
 
 
 @dataclass(frozen=True, slots=True)

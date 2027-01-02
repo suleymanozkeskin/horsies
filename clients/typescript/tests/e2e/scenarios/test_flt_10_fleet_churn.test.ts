@@ -50,8 +50,31 @@ async function activeCounts(url: string): Promise<Map<string, number>> {
   return counts;
 }
 
-async function waitActiveOn(url: string, worker: harness.WorkerProcess, what: string): Promise<void> {
-  await harness.waitUntil(
+/** What a failed wait for a step on `worker` needs for its cause. */
+async function fleetFacts(app: H.Perennial, url: string, worker: harness.WorkerProcess): Promise<string> {
+  const applied = new Set((await ledger.effects(url)).filter((item) => item.effect === "step").map((item) => item.key));
+  const starts = await ledger.bodyStarts(url, "step");
+
+  const active = starts
+    .filter((start) => !applied.has(start.key))
+    .map((start) => `${start.key} attempt ${String(start.attempt)} in pid ${String(start.pid)}`);
+
+  const show = (value: unknown): string => Bun.inspect(value, { depth: 6 });
+
+  return [
+    `${worker.name} (pid ${String(worker.pid)}, children ${worker.descendants().join(" ")}) is ${worker.alive() ? "alive" : "gone"}`,
+    `${String(fc.TOTAL_STEPS - new Set(starts.map((start) => start.key)).size)} steps never started; started and without an effect: ${active.join(", ")}`,
+    `placement of the step task: ${show(await app.tasks.state(fc.STEP_TASK_NAME))}`,
+    // Each worker has its last beat, its seats by kind, and its child processes with their pid and kind.
+    show(await app.ops.health()),
+    `log of ${worker.name}: ${worker.logTail()}`,
+  ].join("\n");
+}
+
+/** Waits until `worker` runs a step. The queue has more places than the other workers have seats for the steps, so a live
+ * worker gets one while steps wait. */
+async function waitActiveOn(app: H.Perennial, url: string, worker: harness.WorkerProcess, what: string): Promise<void> {
+  const active = harness.waitUntil(
     async () => {
       const applied = new Set((await ledger.effects(url)).filter((item) => item.effect === "step").map((item) => item.key));
       const pids = treePids(worker);
@@ -62,6 +85,12 @@ async function waitActiveOn(url: string, worker: harness.WorkerProcess, what: st
     },
     { bound: harness.STEP_BOUND, what },
   );
+
+  try {
+    await active;
+  } catch (error) {
+    assert.fail(`${error instanceof Error ? error.message : String(error)}\n${await fleetFacts(app, url, worker)}`);
+  }
 }
 
 async function waitRecovered(url: string, victimPids: ReadonlySet<number>, what: string): Promise<void> {
@@ -173,7 +202,7 @@ describe("FLT-10 fleet churn", () => {
         const killedIds = new Set<H.WorkerId>();
 
         // Round 1: kill one mixed worker that holds a running step body.
-        await waitActiveOn(url, fleet.mixed1, "mixed1 holding a step body");
+        await waitActiveOn(app, url, fleet.mixed1, "mixed1 holding a step body");
         const victimPids1 = treePids(fleet.mixed1);
 
         killedIds.add(helpersH.must(ids.get("mixed1"), "mixed1 id"));
@@ -215,7 +244,7 @@ describe("FLT-10 fleet churn", () => {
 
         const victim = fleet[victimName];
 
-        await waitActiveOn(url, victim, `${victimName} holding a step body`);
+        await waitActiveOn(app, url, victim, `${victimName} holding a step body`);
         await checkBounds(app, roots);
         const victimPids2 = treePids(victim);
 
@@ -248,7 +277,7 @@ describe("FLT-10 fleet churn", () => {
         await waitRecovered(url, victimPids2, `a step body of ${victimName} retried on another worker`);
 
         // Round 3: kill the replacement of the first killed worker.
-        await waitActiveOn(url, replacement1, "the first replacement holding a step body");
+        await waitActiveOn(app, url, replacement1, "the first replacement holding a step body");
         assert.ok(replacement1.alive(), "the replacement worker died before its kill");
         await checkBounds(app, roots);
         const replacementPids = treePids(replacement1);
