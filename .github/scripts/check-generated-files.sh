@@ -48,6 +48,7 @@ compare "the bounds of the Python client" python_tests clients/python/tests/unit
 compare "the texts of the Python client" python3 -I clients/python/tools/doc_texts.py --check
 compare "the build texts of the clients" python3 -I scripts/gen_build_text.py --check
 compare "the inventory of the numeric constants" same_as_written crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
+compare "the Rust skill names table" python3 -I clients/rust/scripts/gen_skill_table.py --check
 compare "the errors page of the Python client" errors_page
 for page in metric-reference outbox-ddl changelog llms-txt; do
   compare "the page $page" node "website/scripts/$page.mjs" --check

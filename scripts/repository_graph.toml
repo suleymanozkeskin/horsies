@@ -103,8 +103,8 @@ pooler-fixture = { files = ["clients/python/tests/fixtures/pgbouncer/pgbouncer-c
 fault-limit-pages = { files = ["website/src/content/docs/workers/heartbeats-recovery.md", "website/src/content/docs/workers/worker-architecture.md"], within = "website" }
 # Its marked blocks come from spec/model/guarantees.toml and faults/evidence/results.json.
 guarantees-page = { files = ["website/src/content/docs/concepts/guarantees.md"], within = "website" }
-# The agent skill of each client. It stands in the package, and it is a text: no lint, type check or generator of the client reads it.
-# Its readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, the program of
+# The agent skill of each client. It stands in the package. The Rust SKILL.md names table is generated from spec/model.
+# Its other readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, the program of
 # llms.txt, and a search of the Python unit tests through the texts of every client.
 python-skills = { files = ["clients/python/perennial/.agents/"], read_by_no_proof = "Instructions for a coding agent. The client copies them for a user, and no claimed proof does." }
 rust-skills = { files = ["clients/rust/perennial/.agents/"] }

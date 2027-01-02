@@ -20,6 +20,7 @@ parts = [
     "the ceiling of a stored value in the texts",
     "the row rules",
     "the Rust client: gen_blocking",
+    "the Rust skill names table",
     "the Python client: gen_outcome_types",
     "the Python client: gen_app_calls",
     "the Python client: gen_context_calls",
