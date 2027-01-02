@@ -84,7 +84,8 @@ class StatementReplyResetProxy:
         self._thread = threading.Thread(target=self._loop.run_forever, name='statement-reply-reset', daemon=True)
         self._server: asyncio.AbstractServer | None = None
         self._links: set[asyncio.Task[None]] = set()
-        self._to_clients: set[asyncio.StreamWriter] = set()
+        self._open_links: dict[asyncio.StreamWriter, asyncio.Task[None]] = {}
+        """Each connection that forwards bytes: the writer towards its client, and the task of the connection."""
         self._flowing = asyncio.Event()
         self._flowing.set()
         self._hold_end: asyncio.TimerHandle | None = None
@@ -111,11 +112,16 @@ class StatementReplyResetProxy:
         self._loop.close()
 
     def arm(self, resets: int = 1) -> None:
-        """Resets the next ``resets`` answers to a statement with the marker that begins after this call."""
-        self._resets_left = resets
+        """Resets the next ``resets`` answers to a statement with a marker that begins after this call. It runs on the
+        thread of the proxy, so no answer is judged while the count changes."""
+        asyncio.run_coroutine_threadsafe(self._set_resets(resets), self._loop).result(START_BOUND_S)
 
     def disarm(self) -> None:
-        self._resets_left = 0
+        """No more resets at answers. When it returns, `reset_count` holds every reset of the armed time."""
+        asyncio.run_coroutine_threadsafe(self._set_resets(0), self._loop).result(START_BOUND_S)
+
+    async def _set_resets(self, resets: int) -> None:
+        self._resets_left = resets
 
     def cut_all(self) -> int:
         """Resets every open connection now, and gives their number. New connections pass as before."""
@@ -132,14 +138,19 @@ class StatementReplyResetProxy:
         self._loop.call_soon_threadsafe(self._flowing.set)
 
     async def _cut_all(self) -> int:
-        writers = tuple(self._to_clients)
-        for writer in writers:
-            _reset(writer)
-        self.cut_links += len(writers)
-        return len(writers)
+        """Resets each open connection towards its client and ends its task, which closes the connection towards the
+        server too (also one that a hold stalls). A connection that closed already is not counted."""
+        cut = 0
+        for writer, link in tuple(self._open_links.items()):
+            self._open_links.pop(writer, None)
+            if _reset(writer) is None:
+                cut += 1
+            link.cancel()
+        self.cut_links += cut
+        return cut
 
     async def _hold(self, duration: timedelta) -> int:
-        open_links = len(self._to_clients)
+        open_links = len(self._open_links)
         if self._hold_end is not None:
             self._hold_end.cancel()
         self._flowing.clear()
@@ -170,7 +181,7 @@ class StatementReplyResetProxy:
             self._links.discard(link)
             return
         state = _LinkState()
-        self._to_clients.add(to_client)
+        self._open_links[to_client] = link
         directions = (
             asyncio.create_task(self._from_client(state, client, to_server)),
             asyncio.create_task(self._from_server(state, server, to_client)),
@@ -183,7 +194,7 @@ class StatementReplyResetProxy:
             await asyncio.gather(*directions, return_exceptions=True)
             to_client.close()
             to_server.close()
-            self._to_clients.discard(to_client)
+            self._open_links.pop(to_client, None)
             self._links.discard(link)
 
     async def _from_client(self, state: _LinkState, client: asyncio.StreamReader, to_server: asyncio.StreamWriter) -> None:
@@ -240,6 +251,11 @@ class StatementReplyResetProxy:
             if kind == b'D' and chosen is not None:
                 rows += 1
                 state.marker_not_committed = chosen
+            if (kind == b'C' and body.startswith(b'ROLLBACK')) or (kind == b'Z' and body == b'E'):
+                # A rollback, or a transaction that failed: the rows of its chosen statements never commit.
+                rows = 0
+                state.rows_not_committed = 0
+                state.marker_not_committed = None
             if kind == b'Z':  # ReadyForQuery: the end of one answer. With the state `I` no transaction is open.
                 if state.answers_due:
                     state.answers_due.popleft()
@@ -249,10 +265,11 @@ class StatementReplyResetProxy:
                     if state.rows_not_committed > 0 and self._resets_left > 0:
                         assert state.marker_not_committed is not None, 'rows of a chosen statement name its marker'
                         self._resets_left -= 1
-                        self.reset_count += 1
+                        self._open_links.pop(to_client, None)
+                        _ = _reset(to_client)
                         self.lost_rows += state.rows_not_committed
                         self.fired_markers.append(state.marker_not_committed)
-                        _reset(to_client)
+                        self.reset_count += 1  # last: a reader that sees the count sees the marker and the rows too
                         return
                     state.rows_not_committed = 0
                     state.marker_not_committed = None
@@ -275,11 +292,20 @@ async def _message(reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
     return await reader.readexactly(1), await _body(reader)
 
 
-def _reset(writer: asyncio.StreamWriter) -> None:
-    """Closes with a TCP reset: a linger time of 0."""
+def _reset(writer: asyncio.StreamWriter) -> str | None:
+    """Closes with a TCP reset (a linger time of 0). Gives None when the reset went out, or the cause when the socket had
+    closed already (then there is nothing to reset, and the writer is closed as it is)."""
     connected = writer.get_extra_info('socket')
-    connected.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    cause: str | None = None
+    if connected is None or connected.fileno() < 0:
+        cause = 'the socket closed before the reset'
+    else:
+        try:
+            connected.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        except OSError as error:
+            cause = f'the socket closed before the reset: {error}'
     writer.close()
+    return cause
 
 
 def _own_address_towards(host: str, port: int) -> str:

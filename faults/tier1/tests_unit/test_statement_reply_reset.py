@@ -40,6 +40,8 @@ class _Server:
         self._listener = socket.create_server(('127.0.0.1', 0))
         self.port = int(self._listener.getsockname()[1])
         self.states: list[bytes] = []
+        self.closed = 0
+        """The connections whose client side (the proxy) closed."""
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self) -> None:
@@ -58,6 +60,7 @@ class _Server:
                 reader.read(struct.unpack('!I', header[1:])[0] - 4)
                 if header[:1] == b'S':
                     link.sendall(self.states.pop(0) if self.states else IDLE)
+        self.closed += 1
 
     def close(self) -> None:
         self._listener.close()
@@ -227,3 +230,37 @@ def test_release_ends_a_hold_before_its_time(proxy: StatementReplyResetProxy) ->
     client.sendall(_bind(b'read') + SYNC)
     proxy.release()
     assert _read(client, len(IDLE)) == IDLE
+
+
+ROLLBACK_DONE = _message(b'C', b'ROLLBACK\x00')
+
+
+def test_a_rollback_after_rows_of_the_chosen_statement_resets_nothing(server: _Server, proxy: StatementReplyResetProxy) -> None:
+    client = _connect(proxy)
+    proxy.arm()
+    server.states += [ROW + IN_TRANSACTION, ROLLBACK_DONE + IDLE]
+    _run(client, b'begin', ROW + IN_TRANSACTION)
+    _run(client, b'read', ROLLBACK_DONE + IDLE)
+    assert (proxy.reset_count, proxy.lost_rows, proxy.fired_markers) == (0, 0, [])
+
+
+def test_a_cut_during_a_hold_closes_the_connection_to_the_server_too(server: _Server, proxy: StatementReplyResetProxy) -> None:
+    client = _connect(proxy)
+    assert proxy.hold(timedelta(seconds=60)) == 1
+    assert proxy.cut_all() == 1
+    with pytest.raises(ConnectionResetError):
+        client.recv(1)
+    deadline = time.monotonic() + 5.0
+    while server.closed < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert server.closed == 1
+    proxy.release()
+
+
+def test_a_second_cut_finds_no_connection_and_does_not_fail(proxy: StatementReplyResetProxy) -> None:
+    client = _connect(proxy)
+    assert proxy.cut_all() == 1
+    with pytest.raises(ConnectionResetError):
+        client.recv(1)
+    assert proxy.cut_all() == 0
+    assert proxy.cut_links == 1
