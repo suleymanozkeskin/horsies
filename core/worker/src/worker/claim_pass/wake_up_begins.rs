@@ -114,20 +114,21 @@ impl WakeUpBegins<'_> {
 
     /// Pulls the next entry from `entries` that needs a database call.
     /// Fresh-process confirmations go straight into `outcome.confirmations`.
-    /// When `outcome.left_claimed` is set, nothing more is pulled; when `stop`
-    /// is cancelled, every remaining entry goes into `outcome.unbegun`.
+    /// Once `outcome.left_claimed()` is true, nothing more is pulled; when
+    /// `stop` is cancelled, every remaining entry goes into `outcome.unbegun`.
     fn next_open_call(
         &self,
         entries: &mut IntoIter<ClaimedWakeUp>,
         outcome: &mut WakeUpClaimPassOutcome,
         stop: &CancellationToken,
     ) -> Option<(ClaimedWakeUp, OpenAction)> {
-        if outcome.left_claimed {
+        if outcome.left_claimed() {
             return None;
         }
         let versions = self.registered_versions;
         loop {
             if stop.is_cancelled() {
+                outcome.note_stopped();
                 outcome.unbegun.extend(entries.by_ref());
                 return None;
             }
@@ -237,7 +238,7 @@ impl WakeUpBegins<'_> {
     }
 
     /// Records a failed statement of `entry`: a permanent refusal goes into
-    /// `outcome.refused`, and any clearable failure marks `outcome.left_claimed`
+    /// `outcome.refused`, and any clearable failure marks `outcome.end` failed
     /// so the worker stops sending new begins and reconciles the rest.
     fn note_begin_error(
         &self,
@@ -254,7 +255,7 @@ impl WakeUpBegins<'_> {
                 "a claimed wake-up did not begin ({error}); the worker runs the wake-ups \
                  that began, and reconciles the others"
             );
-            outcome.left_claimed = true;
+            outcome.note_failed(&error);
         }
     }
 

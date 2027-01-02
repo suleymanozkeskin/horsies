@@ -353,10 +353,15 @@ impl Stepper<'_> {
         for wake_up in begun {
             self.run_wake_up(wake_up).await?;
         }
-        Ok(match did_work {
-            true => StepWork::Ran,
-            false => StepWork::NothingDue,
-        })
+        match (turn.end, did_work) {
+            (ClaimPassEnd::Failed(failure), _) => Err(StepError::Engine {
+                stage: "wake-up claim",
+                cause: failure.cause,
+                retryable: failure.retryable,
+            }),
+            (ClaimPassEnd::Complete | ClaimPassEnd::CutAtStop, true) => Ok(StepWork::Ran),
+            (ClaimPassEnd::Complete | ClaimPassEnd::CutAtStop, false) => Ok(StepWork::NothingDue),
+        }
     }
 
     async fn run_wake_up(&self, wake_up: PreparedBegunWakeUp) -> Result<(), StepError> {

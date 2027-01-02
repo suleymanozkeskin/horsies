@@ -129,7 +129,7 @@ async fn one_round(
     )
     .await;
     let (pass, needs_reconcile) = match pass {
-        Ok(outcome) => (Ok(begun), outcome.left_claimed),
+        Ok(outcome) => (Ok(begun), outcome.left_claimed()),
         Err(error) => (Err(error.to_string()), true),
     };
     let (refused_generation, healthy_entry_state) = entries_after(h, refused, healthy).await;
@@ -258,7 +258,7 @@ async fn a_refused_begin_beside_two_healthy_runs_hands_over_both_others() {
     .await
     .expect("the wake-up claim pass");
 
-    assert!(!outcome.left_claimed);
+    assert!(!outcome.left_claimed());
     assert_eq!(outcome.begun_count, 2);
     assert_eq!(
         begun.into_iter().collect::<HashSet<Uuid>>(),

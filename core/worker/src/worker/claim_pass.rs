@@ -2526,9 +2526,11 @@ pub struct WakeUpClaimPassOutcome {
     /// The claimed entries whose begin the database refused for a cause that stays: nothing
     /// of the begin is written, and the worker settles each.
     pub refused: Vec<RefusedWakeUp>,
-    /// A begin or unserved release failed for a cause that can clear: it and
-    /// any entries not yet sent stay claimed, and the worker reconciles them.
-    pub left_claimed: bool,
+    /// How the pass ended after its claim: [`ClaimPassEnd::Complete`],
+    /// [`ClaimPassEnd::CutAtStop`], or [`ClaimPassEnd::Failed`] when a clearable
+    /// failure of a begin or unserved release left claims in the database for
+    /// reconcile.
+    pub end: ClaimPassEnd,
     /// The workflow versions, each once, whose wake-ups the pass gave back
     /// because this worker does not serve them.
     pub released_unserved_version_ids: Vec<i32>,
@@ -2568,8 +2570,8 @@ pub struct WakeUpClaimPassOutcome {
 /// An entry whose run another session holds goes to `behind_a_lock`, and one whose
 /// begin the database refused for a cause that stays goes to `refused`. The pass goes on
 /// with the next one. After a clearable failure of a begin or release, no new
-/// begin is sent, every open begin is awaited, and `left_claimed` is set so the
-/// worker reconciles the remaining claims.
+/// begin is sent, every open begin is awaited, and `end` is set to
+/// [`ClaimPassEnd::Failed`] so the worker reconciles the remaining claims.
 ///
 /// Errors: only the claim or the probe failed ([`BrokerError`]), before any
 /// begin was sent. Any claims from a committed claim stay claimed until the
@@ -2587,6 +2589,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
     if stop.is_cancelled() {
         return Ok(WakeUpClaimPassOutcome {
             worker_live: true,
+            end: ClaimPassEnd::CutAtStop,
             ..Default::default()
         });
     }
@@ -2607,6 +2610,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
         return Ok(outcome);
     }
     if stop.is_cancelled() {
+        outcome.note_stopped();
         outcome.unbegun = claim.claimed;
         return Ok(outcome);
     }
@@ -2634,6 +2638,30 @@ pub async fn run_wake_up_claim_and_begin_pass(
 }
 
 impl WakeUpClaimPassOutcome {
+    /// Whether a clearable failure left claims in the database for reconcile. Pure.
+    pub fn left_claimed(&self) -> bool {
+        matches!(self.end, ClaimPassEnd::Failed(_))
+    }
+
+    /// Marks the pass cut at stop when it has not already failed.
+    pub(super) fn note_stopped(&mut self) {
+        match self.end {
+            ClaimPassEnd::Complete => self.end = ClaimPassEnd::CutAtStop,
+            ClaimPassEnd::CutAtStop | ClaimPassEnd::Failed(_) => {}
+        }
+    }
+
+    /// Records the first clearable failure of the pass, keeping an earlier
+    /// failure if another open begin already failed.
+    pub(super) fn note_failed(&mut self, error: &BrokerError) {
+        if !matches!(self.end, ClaimPassEnd::Failed(_)) {
+            self.end = ClaimPassEnd::Failed(ClaimPassFailure {
+                cause: error.to_string(),
+                retryable: error.is_retryable(),
+            });
+        }
+    }
+
     /// Puts `claimed`, whose statement `refused` failed with `error`, into the refused
     /// entries when the database refused it for a cause that stays: that says nothing of the
     /// next entry.

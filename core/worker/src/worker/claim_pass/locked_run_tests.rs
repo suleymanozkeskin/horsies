@@ -255,7 +255,8 @@ async fn the_free_run_is_handed_over_while_the_locked_begin_still_waits() {
         .expect("pass task joins")
         .expect("pass returns ok");
     assert_eq!(pass.begun_count, 1);
-    assert!(!pass.left_claimed);
+    assert!(!pass.left_claimed());
+    assert_eq!(pass.end, super::ClaimPassEnd::Complete);
     let [claimed] = pass.behind_a_lock.as_slice() else {
         panic!("one run is locked: {:?}", pass.behind_a_lock);
     };

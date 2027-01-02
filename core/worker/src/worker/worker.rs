@@ -177,6 +177,25 @@ pub struct WorkerWakeUpClaimTurn {
     pub worker_live: bool,
     /// What the claim of the turn left in its routes.
     pub left: LeftInRoutes,
+    /// How the turn ended after its claim.
+    pub end: ClaimPassEnd,
+}
+
+/// What the claim loop sees in [`WorkerWakeUpClaimTurn::left`]. When a
+/// clearable failure left claims in the database alongside at least one begun
+/// wake-up, `MoreCanBeDue` runs the next claim step immediately to reconcile
+/// the remaining claims; when zero wake-ups began, `NotRead` lets the loop
+/// back off without spinning. Pure.
+const fn wake_up_turn_left(
+    left_claimed: bool,
+    begun_count: usize,
+    claimed_left: LeftInRoutes,
+) -> LeftInRoutes {
+    match (left_claimed, begun_count > 0) {
+        (true, true) => LeftInRoutes::MoreCanBeDue,
+        (true, false) => LeftInRoutes::NotRead,
+        (false, _) => claimed_left,
+    }
 }
 
 /// How one give-back of a claimed wake-up ended.
@@ -1350,7 +1369,8 @@ impl WorkerCoordinator {
         .inspect_err(|_| {
             self.note_wake_up_claim_reconcile_needed();
         })?;
-        if pass.left_claimed {
+        let failed = pass.left_claimed();
+        if failed {
             self.note_wake_up_claim_reconcile_needed();
         }
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
@@ -1364,10 +1384,8 @@ impl WorkerCoordinator {
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
             settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
-            left: match pass.left_claimed {
-                true => LeftInRoutes::NotRead,
-                false => pass.left,
-            },
+            left: wake_up_turn_left(failed, pass.begun_count, pass.left),
+            end: pass.end,
         })
     }
 
@@ -3350,5 +3368,27 @@ mod tests {
         .expect("superseded attempt");
         assert_eq!(sup_code, "NEIGHBOUR_BLOCKED_LOOP");
         assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
+    }
+
+    #[test]
+    fn wake_up_turn_left_reconciles_immediately_after_partial_progress_and_backs_off_at_zero() {
+        let none_due = LeftInRoutes::NoneDue(NextDue::NoneWaits);
+        assert_eq!(
+            wake_up_turn_left(true, 1, none_due),
+            LeftInRoutes::MoreCanBeDue
+        );
+        assert_eq!(
+            wake_up_turn_left(true, 2, LeftInRoutes::MoreCanBeDue),
+            LeftInRoutes::MoreCanBeDue
+        );
+        assert_eq!(
+            wake_up_turn_left(true, 0, LeftInRoutes::MoreCanBeDue),
+            LeftInRoutes::NotRead
+        );
+        assert_eq!(wake_up_turn_left(false, 0, none_due), none_due);
+        assert_eq!(
+            wake_up_turn_left(false, 1, LeftInRoutes::MoreCanBeDue),
+            LeftInRoutes::MoreCanBeDue
+        );
     }
 }

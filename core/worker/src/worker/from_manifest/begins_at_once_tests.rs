@@ -15,15 +15,16 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::{core_test_child_command, LEAF_FLOW, LINGER_FLOW, PAUSE_TASK};
-use super::tests::{until, END_WAIT};
+use super::tests::END_WAIT;
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records, workflow_class};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
@@ -44,6 +45,10 @@ const SHORT_STEP_INPUT: &[u8] = br#"{"micros": 1000}"#;
 
 /// Bound below the 60 s claim lease so recovery proves reconcile ran.
 const RECOVERED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Tight poll interval for observing free runs complete while a sibling begin
+/// is still waiting inside PostgreSQL's 1 s lock timeout.
+const LOCK_SNAPSHOT_POLL: Duration = Duration::from_millis(10);
 
 /// Wire suffix of `DataRow` returned by `perennial_begin_wake_up`: low byte of
 /// the 16-column count (`0x10`), column 0 length 5, and text `"BEGUN"`. Starts
@@ -126,8 +131,13 @@ fn begin_bind_needle(run: Uuid, class_id: i16) -> &'static [u8] {
     Box::leak(bytes.into_boxed_slice())
 }
 
-async fn hold_run_lock(database: &TestDatabase, run: Uuid) -> Client {
+async fn hold_run_lock(database: &TestDatabase, run: Uuid) -> (Client, i32) {
     let holder = database.connect().await;
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read holder backend pid")
+        .get(0);
     holder.batch_execute("BEGIN").await.expect("begin");
     let _held = holder
         .execute(
@@ -136,19 +146,84 @@ async fn hold_run_lock(database: &TestDatabase, run: Uuid) -> Client {
         )
         .await
         .expect("hold run lock");
-    holder
+    (holder, holder_pid)
 }
 
-async fn run_state_of(database: &TestDatabase, run: Uuid) -> i16 {
-    database
-        .client()
+#[derive(Debug)]
+struct LockedTurnSnapshot {
+    locked_state: i16,
+    free_a_state: i16,
+    free_b_state: i16,
+    locked_queue_state: i16,
+    due_at_unchanged: bool,
+    begin_waiting_on_holder: bool,
+}
+
+async fn locked_turn_snapshot(
+    probe: &Client,
+    locked: Uuid,
+    free_a: Uuid,
+    free_b: Uuid,
+    initial_due_at: DateTime<Utc>,
+    holder_pid: i32,
+) -> LockedTurnSnapshot {
+    let row = probe
         .query_one(
-            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
-            &[&run],
+            "SELECT \
+                (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1), \
+                (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $2), \
+                (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $3), \
+                q.state, \
+                q.due_at = $4, \
+                blocked.pid IS NOT NULL \
+             FROM perennial.perennial_wake_up_queue q \
+             LEFT JOIN LATERAL ( \
+                 SELECT a.pid \
+                 FROM pg_stat_activity a \
+                 WHERE a.datname = current_database() \
+                   AND a.pid <> $5 \
+                   AND a.state = 'active' \
+                   AND a.query LIKE '%perennial_begin_wake_up%' \
+                   AND $5 = ANY(pg_blocking_pids(a.pid)) \
+                 LIMIT 1 \
+             ) blocked ON true \
+             WHERE q.workflow_run_id = $1",
+            &[&locked, &free_a, &free_b, &initial_due_at, &holder_pid],
         )
         .await
-        .expect("read workflow run state")
-        .get(0)
+        .expect("read locked turn snapshot");
+    LockedTurnSnapshot {
+        locked_state: row.get(0),
+        free_a_state: row.get(1),
+        free_b_state: row.get(2),
+        locked_queue_state: row.get(3),
+        due_at_unchanged: row.get(4),
+        begin_waiting_on_holder: row.get(5),
+    }
+}
+
+async fn wait_for_free_runs_snapshot(
+    probe: &Client,
+    locked: Uuid,
+    free_a: Uuid,
+    free_b: Uuid,
+    initial_due_at: DateTime<Utc>,
+    holder_pid: i32,
+) -> LockedTurnSnapshot {
+    let completed = WorkflowRunState::Completed.to_db_code();
+    let deadline = Instant::now() + END_WAIT;
+    loop {
+        let snapshot =
+            locked_turn_snapshot(probe, locked, free_a, free_b, initial_due_at, holder_pid).await;
+        if snapshot.free_a_state == completed && snapshot.free_b_state == completed {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for both free runs to complete before unlock: {snapshot:?}"
+        );
+        tokio::time::sleep(LOCK_SNAPSHOT_POLL).await;
+    }
 }
 
 async fn assert_single_step_ran_once(database: &TestDatabase, run: Uuid) {
@@ -213,50 +288,44 @@ async fn two_free_runs_complete_while_a_third_run_claimed_with_them_stays_locked
     let locked = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
     let free_a = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
     let free_b = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
-    let updated = database
+    let initial_due_at: DateTime<Utc> = database
         .client()
-        .execute(
+        .query_one(
             "UPDATE perennial.perennial_wake_up_queue \
              SET due_at = perennial.perennial_now() - interval '1 minute' \
-             WHERE workflow_run_id = $1",
+             WHERE workflow_run_id = $1 \
+             RETURNING due_at",
             &[&locked],
         )
         .await
-        .expect("order locked run first");
-    assert_eq!(updated, 1);
+        .expect("order locked run first")
+        .get(0);
 
-    let holder = hold_run_lock(&database, locked).await;
+    let (holder, holder_pid) = hold_run_lock(&database, locked).await;
+    let probe = database.connect().await;
     let pids = TestDir::new();
     let (tasks, workflows) = clone_app(&app);
     let worker = shared_worker(database.url(), &pids, &tasks, workflows);
 
     let completed = WorkflowRunState::Completed.to_db_code();
-    until(
-        "both free runs complete before unlock",
-        END_WAIT,
-        || async {
-            run_state_of(&database, free_a).await == completed
-                && run_state_of(&database, free_b).await == completed
-        },
-    )
-    .await;
-    let locked_queue_state: i16 = database
-        .client()
-        .query_one(
-            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
-            &[&locked],
-        )
-        .await
-        .expect("read locked queue entry")
-        .get(0);
+    let snapshot =
+        wait_for_free_runs_snapshot(&probe, locked, free_a, free_b, initial_due_at, holder_pid)
+            .await;
     assert_eq!(
-        locked_queue_state, 2,
-        "free runs completed while the locked begin still held its claim before its 1 s timeout"
+        snapshot.locked_queue_state, 2,
+        "locked run stayed claimed: {snapshot:?}"
+    );
+    assert!(
+        snapshot.due_at_unchanged,
+        "locked run kept its initial due_at (not given back and re-claimed): {snapshot:?}"
+    );
+    assert!(
+        snapshot.begin_waiting_on_holder,
+        "locked begin was still waiting on holder_pid in pg_stat_activity when both free runs completed: {snapshot:?}"
     );
     assert_ne!(
-        run_state_of(&database, locked).await,
-        completed,
-        "locked run stays open while its lock is held"
+        snapshot.locked_state, completed,
+        "locked run stayed open while its lock was held: {snapshot:?}"
     );
 
     holder.batch_execute("ROLLBACK").await.expect("unlock run");

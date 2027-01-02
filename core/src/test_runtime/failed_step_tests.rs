@@ -70,6 +70,12 @@ const BEGIN: Refused = Refused {
     event: "UPDATE",
     when: "NEW.state = 3",
 };
+/// The worker begins a workflow wake-up.
+const WAKE_UP_BEGIN: Refused = Refused {
+    table: "perennial_workflow_runs",
+    event: "UPDATE",
+    when: "NEW.wake_up_state = 2",
+};
 /// The worker ends a task run. The recovery writes another `ended_by`.
 const END_BY_THE_WORKER: Refused = Refused {
     table: "perennial_task_run_ends",
@@ -355,5 +361,60 @@ async fn an_attempt_whose_begin_lost_its_reply_runs_at_the_next_step() {
     assert_eq!(proxy.fired().0, 1, "the begin lost its reply");
     idle(&runtime).await;
     assert_eq!(end_of(&database, run).await, End::completed());
+    runtime.close().await.expect("close");
+}
+
+/// A clearable wake-up begin failure surfaces as a step error instead of
+/// reporting idle while the wake-up stays claimed and unbegun; the next step
+/// reconciles the claim and completes the workflow run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_up_whose_begin_fails_does_not_report_idle_and_completes_on_the_next_step() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let run = start_flow(&runtime, TASK_FLOW).await;
+    WAKE_UP_BEGIN
+        .install(&database, "40P01", Refusals::First)
+        .await;
+    let failed = runtime.run_until_idle(STEPS).await;
+    assert!(
+        matches!(
+            &failed,
+            Err(RunUntilIdleError::Step {
+                cause: StepFailure::Engine(StepError::Engine {
+                    stage: "wake-up claim",
+                    retryable: true,
+                    ..
+                }),
+                ..
+            })
+        ),
+        "{failed:?}"
+    );
+    let fired: i64 = database
+        .client()
+        .query_one("SELECT last_value FROM public.test_refusals", &[])
+        .await
+        .expect("read refusal count")
+        .get(0);
+    assert_eq!(fired, 1, "wake-up begin trigger fired once");
+    let queue_state: i16 = database
+        .client()
+        .query_one(
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read wake-up queue state")
+        .get(0);
+    assert_eq!(queue_state, 2, "wake-up stays claimed and unbegun");
+    assert_ne!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
     runtime.close().await.expect("close");
 }

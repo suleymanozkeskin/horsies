@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use super::wake_up_begins::wake_up_begin_places;
 use super::{
-    run_wake_up_claim_and_begin_pass, PreparedBegunWakeUp, RegisteredWorkflowVersions,
-    WakeUpClaimPassOutcome,
+    run_wake_up_claim_and_begin_pass, ClaimPassEnd, PreparedBegunWakeUp,
+    RegisteredWorkflowVersions, WakeUpClaimPassOutcome,
 };
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_durable::durable::wake_up::{
@@ -267,7 +267,8 @@ async fn stop_with_two_begins_open_and_two_not_sent_places_each_claim_in_one_lis
     assert_eq!(unbegun, HashSet::from([runs[2], runs[3]]));
     assert!(begun.is_disjoint(&unbegun));
     assert!(outcome.behind_a_lock.is_empty() && outcome.confirmations.is_empty());
-    assert!(outcome.refused.is_empty() && !outcome.left_claimed);
+    assert!(outcome.refused.is_empty() && !outcome.left_claimed());
+    assert_eq!(outcome.end, ClaimPassEnd::CutAtStop);
     assert_eq!(outcome.reconciled_without_dispatch, 0);
     for &run in &runs[0..2] {
         assert_eq!(wake_up_state_of(&observer, run).await, 2, "open begin ran");
@@ -371,9 +372,14 @@ async fn a_cut_begin_sends_no_more_begins_awaits_the_open_one_and_reconciles_the
     let outcome = pass_task
         .await
         .expect("pass task joins")
-        .expect("a begin failure sets left_claimed instead of returning Err");
+        .expect("a begin failure sets end to Failed instead of returning Err");
     assert_eq!(proxy.intercepted_before_commits(), 1);
-    assert!(outcome.left_claimed);
+    assert!(outcome.left_claimed());
+    assert!(
+        matches!(&outcome.end, ClaimPassEnd::Failed(failure) if failure.retryable),
+        "{:?}",
+        outcome.end
+    );
     assert_eq!(outcome.begun_count, 1);
     assert_eq!(collect_received(&mut rx), vec![runs[1]]);
     assert!(outcome.unbegun.is_empty());

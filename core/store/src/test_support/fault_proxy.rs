@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -50,6 +51,9 @@ pub enum WireFaultRule {
     ResetBeforeNextMessage,
     /// Drop the TCP socket before forwarding the first client message that
     /// holds these bytes, so nothing of that statement reaches PostgreSQL.
+    /// The needle must be non-empty and must not start with `0x00` (Simple
+    /// Query / Startup end) or `0x04` (`Sync` end), so non-matching
+    /// connections never hold back the final byte of a completed message.
     ResetBeforeNextMessageContaining(&'static [u8]),
     /// For a statement in autocommit: forward nothing more in either direction
     /// from the client's next message on, and send no FIN or RST.
@@ -77,6 +81,7 @@ const PG_CANCEL_REQUEST_HEAD: [u8; 8] = [0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
 
 struct ProxySharedState {
     rule: Mutex<WireFaultRule>,
+    rule_changed: watch::Sender<u64>,
     cancel_rule: Mutex<CancelRequestRule>,
     /// The cancel requests that the proxy held or dropped.
     cancel_requests_taken: AtomicUsize,
@@ -106,8 +111,10 @@ impl TaskFaultProxy {
             .await
             .expect("bind in-process task fault proxy");
         let addr = listener.local_addr().expect("proxy local addr");
+        let (rule_changed, _rule_rx) = watch::channel(0_u64);
         let shared = Arc::new(ProxySharedState {
             rule: Mutex::new(WireFaultRule::PassThrough),
+            rule_changed,
             cancel_rule: Mutex::new(CancelRequestRule::Forward),
             cancel_requests_taken: AtomicUsize::new(0),
             cancel_requests_delivered: AtomicUsize::new(0),
@@ -185,18 +192,15 @@ impl TaskFaultProxy {
     /// Arms the loss of the reply that holds `needle`, for a statement in
     /// autocommit ([`WireFaultRule::ResetOnNextReplyContaining`]).
     pub fn arm_reset_next_reply_containing(&self, needle: &'static [u8]) {
-        let mut guard = self.shared.rule.lock().expect("proxy rule lock");
-        *guard = WireFaultRule::ResetOnNextReplyContaining(needle);
+        self.arm(WireFaultRule::ResetOnNextReplyContaining(needle));
     }
 
     pub fn arm_reset_next_commit_reply(&self) {
-        let mut guard = self.shared.rule.lock().expect("proxy rule lock");
-        *guard = WireFaultRule::ResetOnNextCommitReply;
+        self.arm(WireFaultRule::ResetOnNextCommitReply);
     }
 
     pub fn arm_reset_before_next_commit(&self) {
-        let mut guard = self.shared.rule.lock().expect("proxy rule lock");
-        *guard = WireFaultRule::ResetBeforeNextCommitSend;
+        self.arm(WireFaultRule::ResetBeforeNextCommitSend);
     }
 
     pub fn intercepted_commit_replies(&self) -> usize {
@@ -211,10 +215,17 @@ impl TaskFaultProxy {
             .load(Ordering::SeqCst)
     }
 
-    /// Arms `rule` for the next `COMMIT` of any connection through the proxy.
+    /// Arms `rule` for the next matching traffic of any connection through the proxy.
     pub fn arm(&self, rule: WireFaultRule) {
+        if let WireFaultRule::ResetBeforeNextMessageContaining(needle) = rule {
+            validate_client_needle(needle);
+        }
         let mut guard = self.shared.rule.lock().expect("proxy rule lock");
         *guard = rule;
+        drop(guard);
+        self.shared
+            .rule_changed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     /// Treats each later cancel request by `rule`.
@@ -316,9 +327,40 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
             }
             WireFaultRule::PassThrough => {}
         }
+        drop(guard);
+        shared
+            .rule_changed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         true
     } else {
         false
+    }
+}
+
+const fn client_needle_of(rule: WireFaultRule) -> Option<&'static [u8]> {
+    match rule {
+        WireFaultRule::ResetBeforeNextCommitSend | WireFaultRule::SilentFromNextCommitSend => {
+            Some(PG_CLIENT_COMMIT_BYTES)
+        }
+        WireFaultRule::ResetBeforeNextMessageContaining(needle) => Some(needle),
+        WireFaultRule::PassThrough
+        | WireFaultRule::ResetOnNextCommitReply
+        | WireFaultRule::ResetOnNextReplyContaining(_)
+        | WireFaultRule::ResetBeforeNextMessage
+        | WireFaultRule::SilentFromNextMessage => None,
+    }
+}
+
+const fn reply_needle_of(rule: WireFaultRule) -> Option<&'static [u8]> {
+    match rule {
+        WireFaultRule::ResetOnNextCommitReply => Some(PG_COMMIT_COMPLETE_FRAME),
+        WireFaultRule::ResetOnNextReplyContaining(needle) => Some(needle),
+        WireFaultRule::PassThrough
+        | WireFaultRule::ResetBeforeNextCommitSend
+        | WireFaultRule::SilentFromNextCommitSend
+        | WireFaultRule::ResetBeforeNextMessage
+        | WireFaultRule::ResetBeforeNextMessageContaining(_)
+        | WireFaultRule::SilentFromNextMessage => None,
     }
 }
 
@@ -422,12 +464,31 @@ async fn handle_connection(
     let mut u2c_buf = [0u8; 8192];
     let mut c2u_pending: Vec<u8> = Vec::new();
     let mut u2c_pending: Vec<u8> = Vec::new();
+    let mut rule_watch = shared.rule_changed.subscribe();
     let mut silent = false;
 
     loop {
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
+            changed = rule_watch.changed(), if !silent && (!c2u_pending.is_empty() || !u2c_pending.is_empty()) => {
+                if changed.is_err() || shared.cut.load(Ordering::SeqCst) {
+                    return;
+                }
+                let rule = *shared.rule.lock().expect("proxy rule lock");
+                if !c2u_pending.is_empty() && client_needle_of(rule).is_none() {
+                    if upstream.write_all(&c2u_pending).await.is_err() {
+                        return;
+                    }
+                    c2u_pending.clear();
+                }
+                if !u2c_pending.is_empty() && reply_needle_of(rule).is_none() {
+                    if client.write_all(&u2c_pending).await.is_err() {
+                        return;
+                    }
+                    u2c_pending.clear();
+                }
+            }
             read_c = client.read(&mut c2u_buf) => {
                 let Ok(n) = read_c else { return };
                 if n == 0 || shared.cut.load(Ordering::SeqCst) {
@@ -449,17 +510,7 @@ async fn handle_connection(
                     }
                     return;
                 }
-                let client_needle = match rule {
-                    WireFaultRule::ResetBeforeNextCommitSend
-                    | WireFaultRule::SilentFromNextCommitSend => Some(PG_CLIENT_COMMIT_BYTES),
-                    WireFaultRule::ResetBeforeNextMessageContaining(needle) => Some(needle),
-                    WireFaultRule::PassThrough
-                    | WireFaultRule::ResetOnNextCommitReply
-                    | WireFaultRule::ResetOnNextReplyContaining(_)
-                    | WireFaultRule::ResetBeforeNextMessage
-                    | WireFaultRule::SilentFromNextMessage => None,
-                };
-                if let Some(needle) = client_needle {
+                if let Some(needle) = client_needle_of(rule) {
                     c2u_pending.extend_from_slice(&c2u_buf[..n]);
                     if find_subslice(&c2u_pending, needle).is_some()
                         && try_trigger_rule(&shared, rule)
@@ -499,17 +550,7 @@ async fn handle_connection(
                     continue;
                 }
                 let rule = *shared.rule.lock().expect("proxy rule lock");
-                let reply_needle = match rule {
-                    WireFaultRule::ResetOnNextCommitReply => Some(PG_COMMIT_COMPLETE_FRAME),
-                    WireFaultRule::ResetOnNextReplyContaining(needle) => Some(needle),
-                    WireFaultRule::PassThrough
-                    | WireFaultRule::ResetBeforeNextCommitSend
-                    | WireFaultRule::SilentFromNextCommitSend
-                    | WireFaultRule::ResetBeforeNextMessage
-                    | WireFaultRule::ResetBeforeNextMessageContaining(_)
-                    | WireFaultRule::SilentFromNextMessage => None,
-                };
-                if let Some(needle) = reply_needle {
+                if let Some(needle) = reply_needle_of(rule) {
                     u2c_pending.extend_from_slice(&u2c_buf[..n]);
                     if find_subslice(&u2c_pending, needle).is_some()
                         && try_trigger_rule(&shared, rule)
@@ -546,4 +587,40 @@ pub async fn warm_pool_connection(pool: &CorePool) {
         .await
         .expect("warm up proxy pool connection");
     drop(conn);
+}
+
+fn validate_client_needle(needle: &[u8]) {
+    assert!(
+        !needle.is_empty() && !matches!(needle[0], 0x00 | 0x04),
+        "ResetBeforeNextMessageContaining needle must be non-empty and must not start \
+         with 0x00 or 0x04"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_client_needle;
+
+    #[test]
+    fn client_needle_accepts_non_boundary_first_byte() {
+        validate_client_needle(b"\x01\x90test");
+    }
+
+    #[test]
+    #[should_panic(expected = "must not start")]
+    fn client_needle_rejects_empty() {
+        validate_client_needle(b"");
+    }
+
+    #[test]
+    #[should_panic(expected = "must not start")]
+    fn client_needle_rejects_zero_first_byte() {
+        validate_client_needle(b"\x00\x05BEGUN");
+    }
+
+    #[test]
+    #[should_panic(expected = "must not start")]
+    fn client_needle_rejects_sync_tail_first_byte() {
+        validate_client_needle(b"\x04\x01rest");
+    }
 }
