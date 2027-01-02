@@ -175,7 +175,7 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error for every failure that the caller must branch on. Return it with `err(...)`. Do not throw it.
 - Write the return type of every body (`Promise<TaskResult<O, E>>`, `Promise<WorkflowResult<O, E>>`): a declared error that the task does not list fails the type check.
-- Use `sendKeyed(..., { key: Once(...) })` when a caller can repeat a request. The key makes the second call return the first run.
+- Use `sendKeyed(..., { key: Once(...) })` when a caller can repeat a request. The key makes the second call return the first run, also when that run failed: see "Keyed send" in `tasks.md`.
 - Never call `send` again after a `MAYBE_SENT`. Call `app.repeat(maybe)`.
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The check reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.

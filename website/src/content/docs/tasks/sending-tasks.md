@@ -257,6 +257,13 @@ With the defaults, a send whose last try has one such step takes at most 45 seco
 
 A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent(run)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the start bound as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(task, 'key-text')`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once(f'invite-{id}-{round}', keep=length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once(key, keep=timedelta(0))`. Each end of the run frees the key, also a completed one.
+- `app.rerun(run, reason=...)` makes a new run of a failed one, also inside the window. The key still names the first run.
+
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
 ## Run Limits

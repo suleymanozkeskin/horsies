@@ -325,8 +325,17 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - Send: `await app.signal(run, Approval, { by: "ann" }, { dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
   `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`. A payload that does not fit its schema gives an `INVALID_CALL` with `PAYLOAD_REFUSED`.
   A signal to a run whose buffer for that name is full gives `NOT_SIGNALED` with `SIGNAL_BUFFER_FULL`. Nothing is written; send it again after a wait took one. A run that is ending gives `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`.
-- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SIGNALED_OPEN_RUN` or `STARTED_WITH_SIGNAL`. It does neither, and gives `NOT_SIGNALED_OR_STARTED`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`).
-  After a lost reply (`MAYBE_SIGNALED_OR_STARTED`) call `app.repeat(maybe)`. With the optional `dedupKey`, make the same call again instead.
+- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SIGNALED_OPEN_RUN` or `STARTED_WITH_SIGNAL`. It does neither, and gives `NOT_SIGNALED_OR_STARTED`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). A refused call stores nothing, so its payload is lost. The window also counts after a failed run. When the next signal after an end must start a new run, give `Once(key, { keep: Duration.seconds(0) })`. Of these three codes, only `KEY_RUN_ENDING` is then left: it is short, so make the call again. With `keep: Duration.seconds(0)`, send the signal with no `dedupKey`. Then `app.repeat(maybe)` repairs a lost reply. With a dedup key the repair is the same call again, and after the end of the run that call starts a new run with the signal once more.
+
+  The repair of a lost reply:
+
+  | Call | Outcome | Repair |
+  |---|---|---|
+  | `app.signal(run, S, payload)` | `MAYBE_SIGNALED` | `app.repeat(maybe)` only |
+  | `app.signal(run, S, payload, { dedupKey })` | `MAYBE_KEYED_SIGNALED` | The same call again, or `app.repeat(maybe)` |
+  | `app.signalOrStart(workflow, input, S, payload, { key })` | `MAYBE_SIGNALED_OR_STARTED` | `app.repeat(maybe)` only |
+  | `app.signalOrStart(workflow, input, S, payload, { key, dedupKey })` | `MAYBE_SIGNALED_OR_STARTED` | The same call again only. After an applied first call it answers `SIGNALED_OPEN_RUN` with the delivery `"DUPLICATE"`. |
+
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
   The answer is `REPLIED` (`value`), `REPLY_NOT_COMING` (`cause`: the run ended and will not reply), `STILL_OPEN` or `NOT_READ` (`reason`). A receiving run that is not in the database gives `NOT_READ` with `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`.
 - A match key routes a signal to the wait with the same key. Declare it: `defineSignal({ ..., matchKey: "REQUIRED" })`. Each send and each wait then gives the key: `app.signal(run, Paid, payload, { matchKey: "order-1" })`, `Paid.arrival({ matchKey: "order-1" })`. A signal with `matchKey: "NOT_TAKEN"` (the default) takes none. The type refuses a call of the other form; in plain JavaScript a send gives `INVALID_CALL` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`).
@@ -352,6 +361,12 @@ A move to a version that no worker registered gives `NOT_APPLIED` with a `DEPLOY
 build its schema with `h.runEndHookInput(workflowDefinition)`, or with a signature (`{ input, output, errors }`) when the definition is not at hand.
 `ctx.runStep(..., { endHooks: [...] })` and `g.task(..., { endHooks: [...] })` hook one step or node (`h.stepEndHookInput(task)`).
 A hook target is a queued task or a workflow (`EndHook.workflow(target)`). At most 8 hooks per definition. Read them with `app.endHooks(run)`.
+
+A plain task has no end hook. Three ways to follow its end:
+
+- For each end, also a timeout, a cancel and used-up retries: make it the one step (`ctx.runStep(...)`) of a durable function with an end hook. Retry, timeout and queue stay on the task. Start it with `app.start`, not with `app.send`. Perennial stores the run of the hook in the transaction that ends the run. A quarantined run has not ended, so its hook has not started.
+- For many tasks with the same follow-up, which can come a little later: read `TASK_RUN_ENDED_EVENT` from the event feed (see `monitoring.md`). It has the run id and not the input, so store the run id in your row. The feed can give an event again.
+- For a state that you only show: store the run id in your row and read `app.state(run)`.
 
 ```ts
 import { EndHook } from "perennial-engine";
@@ -409,6 +424,55 @@ const wrappedOrderBody = implement(wrappedOrder, {
 });
 ```
 
+### One run per entity in a graph
+
+A child node takes no key. Choose by what each graph needs:
+
+| Need | Pattern |
+|---|---|
+| At most one open run per entity, and each graph gets its own run | A run limit per key on the child: `runLimit: RunLimit("per_basket", { initialMaxOpen: 1, whenFull: "WAIT" }).perKey({ field: "basketId" })`. The node waits in line. The child needs a finite deadline. |
+| At most one open run, and skip when one is open | The same with `"REFUSE"`. The node then ends failed with `RUN_LIMIT_FULL`: the join must accept an ended node (`node.ended()`). |
+| Join the run that is open, and take its result | A small durable function as the child node: it starts the work with a key and waits for its end. |
+
+The limit counts every open run of the definition: children of each graph, starts and schedule fires. The key is an input field that the builder knows, not the output of another node (`RUN_LIMIT_KEY_IS_NODE_REFERENCE`).
+
+```ts
+import { ChangeOf, Once } from "perennial-engine";
+
+const SharedTotalsFailed = defineError("SHARED_TOTALS_FAILED", h.object({ cause: h.string() }));
+type SharedTotalsFailed = h.infer<typeof SharedTotalsFailed>;
+
+const sharedTotals = defineDurableFunction({
+  name: "shared_totals",
+  version: 1,
+  input: Basket,
+  output: h.int(),
+  errors: [SharedTotalsFailed],
+  execution: "SHARED_ASYNC",
+  deadline: RunDeadline.after(Duration.hours(2)),
+  otherTargets: [basketTotals],
+});
+
+const sharedTotalsBody = implement(sharedTotals, async (ctx, input): Promise<WorkflowResult<number, SharedTotalsFailed>> => {
+  // Zero: the key is free again when the shared run ends.
+  const key = Once(input.skus.join(","), { keep: Duration.seconds(0) });
+  const started = await ctx.startKeyed(basketTotals, input, { key });
+
+  if (started.kind === "KEY_CONFLICT" || started.kind === "NOT_STARTED") {
+    return err(SharedTotalsFailed({ cause: started.kind }));
+  }
+
+  const ended = await ctx.wait(ChangeOf.end(started.run), { until: Duration.hours(1) });
+
+  return ended.kind === "COMPLETED" ? ok(ended.value) : err(SharedTotalsFailed({ cause: ended.kind }));
+});
+```
+
+In each graph: `g.child("totals", sharedTotals, input)`.
+
+- The shared run is no child: a cancel or the end of a graph does not stop it.
+- The same key needs the same input, else the answer is a key conflict. So the input holds the entity, and nothing of the graph that asks.
+
 A row of a run list names the form of a child run and its id. `definition.ref(id)` makes the typed ref of that definition (a signal or a command takes it).
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses four things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle. `END_HOOK_CYCLE`: the end hooks of a workflow, or of the nodes of its graph, lead back to it, also through a child node. A target that a durable function may start does not count.
@@ -444,7 +508,7 @@ async function startAndApprove(app: Perennial): Promise<number> {
 }
 ```
 
-- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; absent: the deadline of the version; a start cannot ask for no deadline; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`, and `MAYBE_KEYED_STARTED` for a lost reply; `startBatchKeyed` gives `KEYED_BATCH_STARTED`).
+- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; absent: the deadline of the version; a start cannot ask for no deadline; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`, and `MAYBE_KEYED_STARTED` for a lost reply; `startBatchKeyed` gives `KEYED_BATCH_STARTED`). The window of a key also counts after a failed run: see "Keyed send" in `tasks.md`.
   `retention` must be one that a registered definition uses. Another one gives `NOT_STARTED` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
   `orderFlow.parseLostStart(text)` and `orderFlow.parseLostKeyedStart(text)` read back a stored lost start.
 - `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
@@ -466,7 +530,7 @@ import { Definitions, RunFilter, TestRuntime, check, ignore } from "perennial-en
 const READ_ONCE = Duration.seconds(0);
 const WORKFLOW_DEFINITIONS = Definitions({
   tasks: [checkStockBody, sumSizesBody, doubleBody, auditOrderBody],
-  workflows: [basketTotalsBody, orderFlowBody, parallelSizesBody, auditedFlowBody, wrappedOrderBody],
+  workflows: [basketTotalsBody, orderFlowBody, parallelSizesBody, auditedFlowBody, wrappedOrderBody, sharedTotalsBody],
 });
 
 export async function runWorkflowExample(url: string): Promise<void> {
@@ -527,6 +591,19 @@ export async function runWorkflowExample(url: string): Promise<void> {
     const pairDone = await app.wait(pairStart.run, { maxWait: READ_ONCE });
 
     assert.ok(pairDone.kind === "COMPLETED" && pairDone.value === 10);
+
+    // Two runs of `sharedTotals` share one run of `basketTotals`.
+    const firstShared = await app.start(sharedTotals, { skus: ["a", "bbb"] });
+    const secondShared = await app.start(sharedTotals, { skus: ["a", "bbb"] });
+
+    assert.ok(firstShared.kind === "STARTED" && secondShared.kind === "STARTED");
+    await idle();
+
+    for (const run of [firstShared.run, secondShared.run]) {
+      const total = await app.wait(run, { maxWait: READ_ONCE });
+
+      assert.ok(total.kind === "COMPLETED" && total.value === 4);
+    }
 
     // A graph with a durable function as a node. The node runs the durable function with its own child graph.
     const wrapStart = await app.start(wrappedOrder, { skus: ["aa", "b"] });

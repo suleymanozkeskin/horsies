@@ -2377,7 +2377,7 @@ export interface NotSignaledOrStarted<Why extends Reason = SignalOrStartReason> 
   readonly reason: Why;
 }
 /** The call may have committed. `run`: the run that a start would make. With a dedup key (`SAME_CALL_AGAIN`) the same
- * call again is safe, and a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key
+ * call again is safe while the key names the run, and a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key
  * (`ONLY_AS_REPEAT`) `app.repeat` repairs it. */
 export interface MaybeSignaledOrStarted<
   R = AnyWorkflowRunRef,
@@ -4078,13 +4078,14 @@ export type StartBy = FirstAttempt | EveryAttempt;
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`ALREADY_SENT`, `ALREADY_STARTED`), and another request gives
- * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
+ * `KEY_CONFLICT`. Key text: 1 to 255 bytes.
+ * The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run. */
 export interface Once {
   readonly [brand]: "Once";
 }
 export type OnceApi = {
   (key: string, options: { readonly keep: Duration }): Once;
-  /** Keeps the key forever after the run ends. */
+  /** Keeps the key forever after the run ends, also when the run failed. */
   forever(key: string): Once;
 };
 

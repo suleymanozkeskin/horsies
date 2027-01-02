@@ -426,8 +426,8 @@ class NotSignaledOrStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The call may have committed. `run` is the run a start would make. `retry` is `SAME_CALL_AGAIN` with a dedup key:
-    the same call again is safe, and a signal that was written answers `SignalDelivery.DUPLICATE`. Without one it is
-    `ONLY_AS_REPEAT`: `app.repeat` repairs it."""
+    the same call again is safe while the key names the run, and a signal that was written answers
+    `SignalDelivery.DUPLICATE`. Without one it is `ONLY_AS_REPEAT`: `app.repeat` repairs it."""
     __match_args__ = ('reason',)
     reason: M
     run: R

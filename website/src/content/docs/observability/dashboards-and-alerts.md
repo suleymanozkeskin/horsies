@@ -98,7 +98,7 @@ rule_files:
 
 **`PerennialFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the process of the web UI has the cause.
 
-**`PerennialHeldCallRefused`**: a call of `tx.after_commit`, or a row of an app outbox, was refused at its apply. The caller transaction committed, and the run is not made. The rule leaves out the codes of a normal race, such as `KEY_CONFLICT` and `RUN_LIMIT_FULL`; each other code is a mistake of a call or a deploy. `HeldCallRefusedEvent` of the feed names the call.
+**`PerennialHeldCallRefused`**: a call of `tx.after_commit`, or a row of an app outbox, was refused at its apply. The caller transaction committed, and the run is not made. The rule leaves out the codes of a normal race, such as `KEY_CONFLICT` and `RUN_LIMIT_FULL`; each other code is a mistake of a call or a deploy. `HeldCallRefusedEvent` of the feed names the call. `KEY_RUN_ENDED_INSIDE_WINDOW` and `KEY_RUN_ENDED_KEY_KEPT_FOREVER` say that a `signal_or_start` was not stored because its key still names an ended run: give the key a shorter window, or another key for each round.
 
 **`PerennialWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
 

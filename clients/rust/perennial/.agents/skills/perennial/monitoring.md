@@ -260,6 +260,13 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 `Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318/v1/traces")` goes in `Config::telemetry(..)`.
 Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. A process with a global `tracing` subscriber of its own keeps it, and the worker installs none. In its filter, `perennial_core=debug` covers every event of the core. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops().on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
+
+The metrics endpoint serves the metrics of Perennial only. A counter that a body changes stays in the memory of its child process: nothing exports it, and it is gone when the child ends. Three ways work:
+
+1. Count ends. `perennial_task_attempts_total` has the labels `task`, `outcome` and `error_code`: declare an error code for each case that you want to count.
+2. Count from the events: `on_notice` (best effort), or a reader of the feed (no event is missed).
+3. Push from the child: set up a metrics client that sends its numbers out in `.child_process_start(..)`. Each child is a source of its own, so give each one its own instance name. Bind no port there: a worker has more than one child. A child that ends can lose its last numbers.
+
 The endpoint of a worker serves the metrics of that worker. The route `/metrics` of the web UI serves the metrics of the whole database (waiting work, live workers, schedules), and the `access` of the web UI must let the scraper in with `View`. The alert rules are in `deploy/prometheus/perennial-alerts.yaml` of the Perennial repository. Remove `PerennialFleetSeriesAbsent` when you run no web UI.
 
 ## Run it on the test runtime

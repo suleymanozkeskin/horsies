@@ -640,6 +640,8 @@ class Once:
     workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`AlreadySent`, `AlreadyStarted`) and
     another request gives `KeyConflict`.
+
+    The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run.
     """
 
     __slots__ = ('_key', '_keep')
@@ -652,7 +654,7 @@ class Once:
 
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
         inst = object.__new__(Once)
         inst._key = key
         inst._keep = None
