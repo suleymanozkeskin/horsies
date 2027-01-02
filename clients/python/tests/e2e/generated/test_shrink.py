@@ -252,3 +252,19 @@ async def test_a_shrink_with_moves_of_its_own_counts_its_runs_by_case_size() -> 
     assert isinstance(result, Shrunk)
     # ByCaseSize of 3: (3 + 1) * 2 candidates = 8 runs at most; 3 -> 1 -> 0 takes 3 runs and no candidate of 0 is left.
     assert (result.case, result.runs, result.stop) == (0, 3, 'fixed_point')
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_gives_a_candidate_no_smaller_than_its_case_is_a_defect_of_the_moves() -> None:
+    growing: Moves[int] = Moves(candidates=lambda number: (number + 1,), size=lambda number: number)
+
+    async def always(number: int) -> tuple[str, ...]:
+        return ('target',)
+
+    with pytest.raises(AssertionError, match='smaller than its case'):
+        await shrink_with(3, 'target', always, NoRunsLimit(), growing)
+
+
+def test_a_runs_limit_below_one_run_is_refused() -> None:
+    with pytest.raises(AssertionError, match='at least 1 run'):
+        AtMost(0)

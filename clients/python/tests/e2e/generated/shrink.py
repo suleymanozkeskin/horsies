@@ -58,9 +58,13 @@ GENERATED_MOVES: Final[Moves[Case]] = Moves(candidates=candidates, size=case_siz
 
 @dataclass(frozen=True, slots=True)
 class AtMost:
-    """The caller's own budget: at most `runs` runs of cases."""
+    """The caller's own budget: at most `runs` runs of cases, at least 1 (the first run of the case is a run). The
+    command refuses a smaller number where it reads it."""
 
     runs: int
+
+    def __post_init__(self) -> None:
+        assert self.runs >= 1, f'AtMost needs at least 1 run, got {self.runs}'
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +130,10 @@ async def shrink_with[C: Hashable, T: Hashable](
         rounds += 1
         accepted: C | None = None
         for candidate in moves.candidates(current):
+            assert moves.size(candidate) < moves.size(current), (
+                f'a move gave a candidate of size {moves.size(candidate)} for a case of size {moves.size(current)}: '
+                'every candidate must be smaller than its case (module docstring)'
+            )
             if candidate in tried:
                 continue
             if allowed is not None and runs >= allowed:
@@ -238,6 +246,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.save is not None and not args.reason:
         parser.error('--save needs --reason')
+    if args.runs_limit is not None and args.runs_limit < 1:
+        parser.error('--runs-limit is at least 1: the first run of the case is a run')
     return args
 
 
