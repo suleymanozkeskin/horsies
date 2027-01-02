@@ -37,7 +37,7 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.moves import body_without, candidates, case_size, graph_without, prune_events
-from tests.e2e.generated.shrink import AtMost, ByCaseSize, NoRunsLimit, NotReproducible, Shrunk, shrink
+from tests.e2e.generated.shrink import AtMost, ByCaseSize, Moves, NoRunsLimit, NotReproducible, Shrunk, shrink, shrink_with
 from tests.e2e.generated.signature import Signature
 from tests.e2e.generated.validate import iter_runs, validate, works_of
 
@@ -227,3 +227,28 @@ async def test_the_runs_limit_of_the_caller_stops_the_shrink_with_the_smallest_c
 async def test_no_limit_runs_until_no_candidate_is_left() -> None:
     result = await shrink(generate(2), TARGET, always_target, NoRunsLimit())
     assert isinstance(result, Shrunk) and result.stop == 'fixed_point'
+
+
+NUMBER_MOVES: Moves[int] = Moves(candidates=lambda number: (number // 2, number - 1) if number > 0 else (), size=lambda number: number)
+"""A search space of whole numbers: half of the number, then one less. Each candidate is smaller than its case."""
+
+
+@pytest.mark.asyncio
+async def test_a_shrink_with_moves_of_its_own_finds_the_smallest_case_that_shows_the_target() -> None:
+    async def from_seven(number: int) -> tuple[str, ...]:
+        return ('target',) if number >= 7 else ('other',)
+
+    result = await shrink_with(100, 'target', from_seven, NoRunsLimit(), NUMBER_MOVES)
+    assert isinstance(result, Shrunk)
+    assert (result.case, result.size_before, result.size_after, result.stop) == (7, 100, 7, 'fixed_point')
+
+
+@pytest.mark.asyncio
+async def test_a_shrink_with_moves_of_its_own_counts_its_runs_by_case_size() -> None:
+    async def always(number: int) -> tuple[str, ...]:
+        return ('target',)
+
+    result = await shrink_with(3, 'target', always, ByCaseSize(), NUMBER_MOVES)
+    assert isinstance(result, Shrunk)
+    # ByCaseSize of 3: (3 + 1) * 2 candidates = 8 runs at most; 3 -> 1 -> 0 takes 3 runs and no candidate of 0 is left.
+    assert (result.case, result.runs, result.stop) == (0, 3, 'fixed_point')

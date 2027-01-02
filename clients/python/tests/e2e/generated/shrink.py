@@ -1,15 +1,18 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The shrinker (design 5): the smallest case that still fails with the same signature.
 
-`shrink(case, target, reproduce, limit)` first runs the case itself. If the target signature does not show, the result is
-`NotReproducible` (a determinism finding) and nothing else runs. Otherwise it goes in rounds. A round walks the candidates of
-`moves.candidates` in the order of the design and runs each; the first candidate that shows the target becomes the case, and
-a new round starts. A round in which no candidate shows the target ends the shrink: the case is then 1-minimal for these moves.
+`shrink_with(case, target, reproduce, limit, moves)` first runs the case itself. If the target does not show, the result
+is `NotReproducible` (a determinism finding) and nothing else runs. Otherwise it goes in rounds. A round walks the
+candidates that `moves` gives, in their order, and runs each; the first candidate that shows the target becomes the case,
+and a new round starts. A round in which no candidate shows the target ends the shrink: the case is then 1-minimal for
+these moves. The search knows nothing of a case but its moves: `shrink(case, target, reproduce, limit)` is the search with
+the moves of a generated case (`GENERATED_MOVES`, from `moves.candidates` in the order of the design).
 
 Bound (mechanism): `case_size` is a whole number, every candidate has a smaller size than its case, so a shrink has at most
-`size` accepted candidates. A round tries each candidate once; a case text is run once only (a repeated text is not run again).
+`size` accepted candidates. A round tries each candidate once; a case is run once only (a repeated case is not run again).
 So the runs of a shrink are at most `(size + 1) * candidates`, `candidates` being the candidate count of the first case (the
-edits lower elements and values, so no later round has more). `ByCaseSize` uses this number. A caller may say `AtMost(n)` (its
+moves lower elements and values, so no later round has more). `ByCaseSize` uses this number. Every `Moves` keeps this rule:
+each candidate has a smaller size than its case. A caller may say `AtMost(n)` (its
 own budget) or `NoRunsLimit()`. When the limit is hit the result says so and holds the smallest case found.
 
 Command: `python -m tests.e2e.generated.shrink (--seed N | --case FILE) [--invariant NAME [--difference PATH] | --number N] [--attempts N] [--runs-limit N]
@@ -23,9 +26,9 @@ import asyncio
 import datetime
 import pathlib
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 from tests.e2e.generated.case import Case, canonical_json, parse_case
 from tests.e2e.generated.checks import CHECKED_INVARIANTS
@@ -38,6 +41,19 @@ from tests.e2e.generated.signature import Signature
 
 Reproducer = Callable[[Case], Awaitable[tuple[Signature, ...]]]
 """Runs a case and gives the signatures it shows; empty when it shows none (a pass, or a case that was not observed)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Moves[C]:
+    """The search space of a shrink. `candidates` gives the smaller cases of a case, in the order to try them; `size` is
+    the whole number that each candidate lowers (the bound of the module docstring)."""
+
+    candidates: Callable[[C], Iterable[C]]
+    size: Callable[[C], int]
+
+
+GENERATED_MOVES: Final[Moves[Case]] = Moves(candidates=candidates, size=case_size)
+"""The moves of a generated case (design 5)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,11 +78,11 @@ StopReason = Literal['fixed_point', 'runs_limit']
 
 
 @dataclass(frozen=True, slots=True)
-class Shrunk:
+class Shrunk[C = Case]:
     """`runs` counts every run of a case, the first one included. `stop`: `fixed_point` when no candidate shows the target;
     `runs_limit` when the limit ended the shrink (the case is the smallest found, not necessarily minimal)."""
 
-    case: Case
+    case: C
     size_before: int
     size_after: int
     runs: int
@@ -75,51 +91,58 @@ class Shrunk:
 
 
 @dataclass(frozen=True, slots=True)
-class NotReproducible:
+class NotReproducible[T = Signature]:
     """The first run of the case did not show the target. `seen`: what it showed."""
 
-    seen: tuple[Signature, ...]
+    seen: tuple[T, ...]
 
 
-ShrinkResult = Shrunk | NotReproducible
+type ShrinkResult[C = Case, T = Signature] = Shrunk[C] | NotReproducible[T]
 
 
-def runs_allowed(limit: RunsLimit, case: Case) -> int | None:
+def runs_allowed[C](limit: RunsLimit, case: C, moves: Moves[C]) -> int | None:
     """The number of runs that `limit` allows for `case`; `None` for no limit."""
     match limit:
         case AtMost(runs=runs):
             return runs
         case ByCaseSize():
-            return (case_size(case) + 1) * max(1, sum(1 for _ in candidates(case)))
+            return (moves.size(case) + 1) * max(1, sum(1 for _ in moves.candidates(case)))
         case NoRunsLimit():
             return None
 
 
-async def shrink(case: Case, target: Signature, reproduce: Reproducer, limit: RunsLimit) -> ShrinkResult:
+async def shrink_with[C: Hashable, T: Hashable](
+    case: C, target: T, reproduce: Callable[[C], Awaitable[tuple[T, ...]]], limit: RunsLimit, moves: Moves[C],
+) -> ShrinkResult[C, T]:
     """The smallest case found that shows `target` (module docstring). Runs happen one after the other."""
-    allowed = runs_allowed(limit, case)
+    allowed = runs_allowed(limit, case, moves)
     first = await reproduce(case)
     if target not in first:
         return NotReproducible(first)
     runs, rounds = 1, 0
     current = case
-    tried: set[Case] = {case}
+    tried: set[C] = {case}
     while True:
         rounds += 1
-        accepted: Case | None = None
-        for candidate in candidates(current):
+        accepted: C | None = None
+        for candidate in moves.candidates(current):
             if candidate in tried:
                 continue
             if allowed is not None and runs >= allowed:
-                return Shrunk(current, case_size(case), case_size(current), runs, rounds, 'runs_limit')
+                return Shrunk(current, moves.size(case), moves.size(current), runs, rounds, 'runs_limit')
             tried.add(candidate)
             runs += 1
             if target in await reproduce(candidate):
                 accepted = candidate
                 break
         if accepted is None:
-            return Shrunk(current, case_size(case), case_size(current), runs, rounds, 'fixed_point')
+            return Shrunk(current, moves.size(case), moves.size(current), runs, rounds, 'fixed_point')
         current = accepted
+
+
+async def shrink(case: Case, target: Signature, reproduce: Reproducer, limit: RunsLimit) -> ShrinkResult:
+    """The shrink of a generated case: `shrink_with` and the moves of design 5."""
+    return await shrink_with(case, target, reproduce, limit, GENERATED_MOVES)
 
 
 def summary(case: Case, result: ShrinkResult, target: Signature) -> str:
