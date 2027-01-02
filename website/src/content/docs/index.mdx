@@ -60,13 +60,13 @@ standalone tasks, declarative DAGs (with failure edges and success
 rules), and imperative durable functions run on the same engine. A graph
 node can run a durable function, and a durable function can start and
 wait on a graph.
-- **Redis-class queue speed and up to 1.88× Temporal throughput, mode for
+- **Redis-class queue speed and up to 2.21× Temporal throughput, mode for
 mode — on PostgreSQL:** with one job in each process, the Rust client is
-the fastest of the 10 queue libraries measured, Redis ones included (8,155
+the fastest of the 10 queue libraries measured, Redis ones included (8,754
 jobs/s), and every client is faster than every other PostgreSQL queue.
-Durable functions reach 238–272 10-step runs/s with inline steps, **4.60×**
-and **4.45×** the speed of Temporal's activities, which use 6.3× the CPU per
-step ([benchmarks](/perennial/benchmarks/)).
+Durable functions reach 293–340 10-step runs/s with inline steps, **5.64×**
+and **5.56×** the speed of Temporal's activities, which use 8.23 to 8.45× the CPU
+per step ([benchmarks](/perennial/benchmarks/)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
 shared thread seats — chosen per task with explicit concurrency tuning,
@@ -215,7 +215,9 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](/perennial/benchmarks/)):
 
-![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. The bars show the engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. DBOS, Temporal local activities and Inngest record a step only after it ends and are not in this comparison.](../../assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. The bars show the engines that record every step before it runs: Perennial 0.10.0 with inline steps 292.6 and 340, which is 5.64 and 5.56 times the speed of Temporal's activities, Perennial with queued steps 70.84 and 135, Temporal 1.33.0 with activities 51.88 and 61.2, Hatchet 15.17 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. DBOS, Temporal local activities and Inngest record a step only after it ends and are not in this comparison.](../../../../docs/assets/readme/durable-throughput.png)
+
+![With 96 runs open, Perennial's inline steps against Temporal's activities, both with Python: 8.23 times less CPU for a step (2.157 ms against 17.75 ms), 1.45 times less memory (959 MiB against 1,392 MiB), 6.34 times shorter p99 of a run (379.3 ms against 2,406.1 ms), 5.56 times more runs per second (340 runs/s against 61.2 runs/s). Durable steps for each second of one CPU core: Perennial 0.10.0 with inline steps 463.5, Perennial 0.10.0 with queued steps 152.6, Temporal 1.33.0 with activities 56.35, Hatchet SDK 2.2.0 with child tasks 30.24.](../../../../docs/assets/readme/resource-efficiency-tiles.png)
 
 What is on record for one step, and what a crash does to it:
 
@@ -227,46 +229,46 @@ What is on record for one step, and what a crash does to it:
 | **Attempt history** | Every attempt, with its start, end and cause (immutable) | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) (mutable) |
 | **Crash semantics** | A recorded loss, retried only if your retry policy lists its code. A worker that loses its beat stops itself before its work goes to another worker. Each attempt has a fencing token | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout). The default retry policy has [no attempt limit](https://docs.temporal.io/encyclopedia/retry-policies#maximum-attempts) |
 | **Durability with your data** | One commit in your own PostgreSQL database: a workflow start in your transaction, and a database step with your rows | A [separate service](https://docs.temporal.io/temporal-service): your commit and the workflow start are two writes |
-| **Speed** (runs/s, 10 steps each) | **238 runs/s** at 8 runs open, **272** at 96 (**4.60×** and **4.45×**) | 51.9 runs/s at 8 runs open, 61.2 at 96 (with raised request limits) |
+| **Speed** (runs/s, 10 steps each) | **292.6 runs/s** at 8 runs open, **340** at 96 (**5.64×** and **5.56×**) | 51.88 runs/s at 8 runs open, 61.2 at 96 (with raised request limits) |
 
-- **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
-**272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
+- **10-step inline durable workflows:** **292.6 runs/s** at 8 open runs and
+**340 runs/s** at 96. That is **5.64×** and **5.56×** the speed of Temporal
 1.33.0's activities, with the record that the table above shows.
-- **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
-(**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
-(**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
+- **10-step queued durable workflows:** **70.84 runs/s** at 8 open runs
+(**1.37×** Temporal's 51.88 runs/s) and **135.0 runs/s** at 96 open runs
+(**2.21×** Temporal's 61.17 with raised limits, **5.22×** Hatchet Lite's 25.84).
 - DBOS, Temporal local activities and Inngest record a step only after it
 ends. They are not in this comparison; their runs are on the [benchmark
 page](/perennial/benchmarks/).
-- **No work, 8 processes × 1 job each (20,000 jobs):** **8,155 jobs/s**
+- **No work, 8 processes × 1 job each (20,000 jobs):** **8,754 jobs/s**
 steady with the Rust client, **the fastest of the 10 libraries measured**,
-on Redis or PostgreSQL. The Python client has 6,384 jobs/s and the
-TypeScript client 5,325: **every client is faster than every other
+on Redis or PostgreSQL. The Python client has 6,905 jobs/s and the
+TypeScript client 5,726: **every client is faster than every other
 PostgreSQL queue** in this test. All run on isolated processes and store
 full results in PostgreSQL.
-- **No work, 8 processes × 100 jobs each (20,000 jobs):** **19,729
-jobs/s** steady with the Rust client, 19,442 with Python and 19,020 with
+- **No work, 8 processes × 100 jobs each (20,000 jobs):** **21,606
+jobs/s** steady with the Python client, 21,433 with Rust and 21,333 with
 TypeScript, on shared async seats, storing full results in PostgreSQL —
 faster than Huey, Taskiq and Celery on Redis, and Procrastinate on
 PostgreSQL.
 
-![Jobs per second on 8 processes with one job each: Perennial 0.9.0 with the Rust client on PostgreSQL 8,155, ArdiQ 1.2.1 on Redis 7,578, Perennial 0.9.0 with the Python client on PostgreSQL 6,384, Perennial 0.9.0 with the TypeScript client (Bun) on PostgreSQL 5,325, Procrastinate 3.11.0 on PostgreSQL 3,304, Procrastinate 3.12.0 on PostgreSQL 3,182, Dramatiq 2.2.1 on Redis 2,202, Taskiq 0.13.0 on Redis 2,118, AsyncTasQ 1.7.0 on Redis 1,822, Celery 5.7.0 on Redis 1,429, pgqueuer 2.0.0 on PostgreSQL 1,353, pgqueuer 2.4.0 on PostgreSQL 1,288, RQ 3.0.0 on Redis 549, Huey 3.5.4 on Redis 399.](../../assets/readme/queue-throughput.png)
+![Jobs per second on 8 processes with one job each: Perennial 0.10.0 with the Rust client on PostgreSQL 8,754, ArdiQ 1.2.1 on Redis 7,578, Perennial 0.10.0 with the Python client on PostgreSQL 6,905, Perennial 0.10.0 with the TypeScript client (Bun) on PostgreSQL 5,726, Procrastinate 3.11.0 on PostgreSQL 3,304, Procrastinate 3.12.0 on PostgreSQL 3,182, Dramatiq 2.2.1 on Redis 2,202, Taskiq 0.13.0 on Redis 2,118, AsyncTasQ 1.7.0 on Redis 1,822, Celery 5.7.0 on Redis 1,429, pgqueuer 2.0.0 on PostgreSQL 1,353, pgqueuer 2.4.0 on PostgreSQL 1,288, RQ 3.0.0 on Redis 549, Huey 3.5.4 on Redis 399.](../../../../docs/assets/readme/queue-throughput.png)
 
 **More work from each server you pay for.** Perennial records every step
 before it starts and after it ends, and still needs little CPU and little
 worker memory:
 
-- **Inline durable steps** run in the process of the function and use 2.75 ms
-of CPU per step at 8 open runs and 2.82 ms at 96. Temporal's activities go
-to a worker and use 17.3 and 17.7 ms: **6.3×** as much.
+- **Inline durable steps** run in the process of the function and use 2.052 ms
+of CPU per step at 8 open runs and 2.157 ms at 96. Temporal's activities go
+to a worker and use 17.33 and 17.75 ms: **8.45×** and **8.23×** as much.
 - **Dispatched durable steps** use the least CPU of the engines that record
-every step before it runs: 10.3 and 7.93 ms per step, against 17.3 and 17.7
+every step before it runs: 8.64 and 6.55 ms per step, against 17.3 and 17.7
 for Temporal's activities, and 47.4 and 33.1 for Hatchet.
 - **The Python workers** need the least memory of the same engines, each with
-its Python SDK: 222 to 286 MiB, against 333 to 385 for Temporal's activities
+its Python SDK: 226 to 251 MiB, against 333 to 385 for Temporal's activities
 and 838 to 851 for Hatchet.
 - **The Rust client** has the lowest worker memory in every benchmark,
-durable and queue: 46 to 152 MiB.
+durable and queue: 44 to 106 MiB.
 
 CPU is the time of the workers and the servers together. Memory is that of
 the workers, with shared pages counted once.
