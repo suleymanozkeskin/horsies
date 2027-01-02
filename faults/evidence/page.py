@@ -96,10 +96,23 @@ def _run_table(manifest: Manifest, results: Results) -> str:
     rows = {entry.id for entry in manifest.entries if entry.runner is RunnerKind.HARNESS_ROW}
     of_rows = Counter(by[ROW_PROFILE].value for proof, by in results.verdicts.items() if proof in rows and ROW_PROFILE in by)
     counts = ', '.join(f'{count} `{verdict}`' for verdict, count in sorted(of_rows.items())) or 'none'
-    lines = [f'All results are from the commit `{results.commit}`.', '', '| Run | Profile | Date |', '| --- | ------- | ---- |']
+    extra_columns = [
+        (label, attr)
+        for label, attr in (('Runner', 'runner_image'), ('PostgreSQL', 'postgres_version'), ('Build', 'build_kind'))
+        if any(getattr(run, attr) for run in results.runs)
+    ]
+    headers = ['Run', 'Profile', 'Date', *(label for label, _ in extra_columns)]
+    rules = ['-' * len(header) for header in headers]
+    lines = [
+        f'All results are from the commit `{results.commit}`.',
+        '',
+        f'| {" | ".join(headers)} |',
+        f'| {" | ".join(rules)} |',
+    ]
     for run in results.runs:
         source = f'[{run.source.rsplit("/", 1)[1]}]({run.source})' if run.source.startswith('https://') else f'`{run.source}`'
-        lines.append(f'| {source} | `{run.profile}` | {run.date} |')
+        cells = [source, f'`{run.profile}`', run.date, *(getattr(run, attr) or '-' for _, attr in extra_columns)]
+        lines.append(f'| {" | ".join(cells)} |')
     lines += ['', f'The fault rows in the profile `{ROW_PROFILE}`: {counts}.']
     return '\n'.join(lines)
 

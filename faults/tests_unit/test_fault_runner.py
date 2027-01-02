@@ -56,6 +56,7 @@ from faults.runner.report import (
     RunReportMetadata,
     build_rollups,
     rollup_verdicts,
+    run_environment_facts,
     write_run_report,
 )
 from faults.runner.resolve import (
@@ -772,6 +773,10 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     payload = json.loads(json_path.read_text(encoding='utf-8'))
     assert payload['run_id'] == 'run123'
     assert payload['source'] == {'core/a.rs': 'e69de29b'}
+    assert 'ci_run_url' not in payload
+    assert 'runner_image' not in payload
+    assert 'postgres_version' not in payload
+    assert 'build_kind' not in payload
     assert payload['git_sha'] == 'abc123def456'
     assert payload['guarantees'][0]['verdict'] == 'RED'
     assert payload['cells'][0]['kind'] == 'SUITE-GAP'
@@ -781,6 +786,60 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     assert 'abc123def456' in md
     assert '`g1/c1`' in md
     assert '**RED**' in md
+
+
+def test_run_environment_facts_and_report_record_ci_metadata(tmp_path: Path) -> None:
+    assert run_environment_facts({}) == {
+        'ci_run_url': '',
+        'runner_image': '',
+        'postgres_version': '',
+        'build_kind': '',
+    }
+    facts = run_environment_facts(
+        {
+            'GITHUB_SERVER_URL': 'https://github.com',
+            'GITHUB_REPOSITORY': 'suleymanozkeskin/perennial',
+            'GITHUB_RUN_ID': '99',
+            'ImageOS': 'ubuntu24',
+            'ImageVersion': '20261201.1.0',
+            'FAULT_POSTGRES_VERSION': '18.1',
+            'FAULT_BUILD_KIND': 'release',
+        },
+    )
+    assert facts == {
+        'ci_run_url': 'https://github.com/suleymanozkeskin/perennial/actions/runs/99',
+        'runner_image': 'ubuntu24 20261201.1.0',
+        'postgres_version': '18.1',
+        'build_kind': 'release',
+    }
+    override = run_environment_facts({'FAULT_CI_RUN_URL': 'https://ci/custom', 'RUNNER_IMAGE': 'custom-img'})
+    assert override['ci_run_url'] == 'https://ci/custom'
+    assert override['runner_image'] == 'custom-img'
+
+    json_path, md_path = write_run_report(
+        tmp_path,
+        metadata=RunReportMetadata(
+            run_id='run456',
+            git_sha='abc123def456',
+            selector='--all',
+            profile='default-bounds',
+            started_at='2027-01-02T00:00:00+00:00',
+            finished_at='2027-01-02T00:01:00+00:00',
+            source={},
+            **facts,
+        ),
+        results=[],
+    )
+    payload = json.loads(json_path.read_text(encoding='utf-8'))
+    assert payload['ci_run_url'] == facts['ci_run_url']
+    assert payload['runner_image'] == facts['runner_image']
+    assert payload['postgres_version'] == facts['postgres_version']
+    assert payload['build_kind'] == facts['build_kind']
+    md = md_path.read_text(encoding='utf-8')
+    assert facts['ci_run_url'] in md
+    assert facts['runner_image'] in md
+    assert facts['postgres_version'] in md
+    assert facts['build_kind'] in md
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -68,10 +68,27 @@ def _results(test: Verdict = Verdict.GREEN, **row: Verdict) -> Results:
     return Results(COMMIT, (RUN,), {TEST: {'fast': test}, 'L1-refuse': by_profile})
 
 
-def _report(path: Path, commit: str, verdict: str = 'GREEN', profile: str = 'fast', source: Mapping[str, str] | None = None) -> Path:
-    entries = [{'id': TEST, 'verdict': verdict}]
-    facts = {'run_id': path.stem, 'git_sha': commit, 'profile': profile, 'started_at': '2026-12-29T01', 'source': source or {}}
-    path.write_text(json.dumps({**facts, 'entries': entries}))
+def _report(
+    path: Path,
+    commit: str,
+    verdict: str = 'GREEN',
+    profile: str = 'fast',
+    source: Mapping[str, str] | None = None,
+    *,
+    started_at: str = '2026-12-29T01',
+    entries: Sequence[Mapping[str, str]] | None = None,
+    extra: Mapping[str, object] | None = None,
+) -> Path:
+    facts: dict[str, object] = {
+        'run_id': path.stem,
+        'git_sha': commit,
+        'profile': profile,
+        'started_at': started_at,
+        'source': source or {},
+    }
+    if extra:
+        facts.update(extra)
+    path.write_text(json.dumps({**facts, 'entries': list(entries) if entries is not None else [{'id': TEST, 'verdict': verdict}]}))
     return path
 
 
@@ -279,3 +296,74 @@ def test_a_refused_write_leaves_the_page_as_it_was(tmp_path: Path, capsys: pytes
     assert main(['write', '--page', str(page), '--results', str(results)]) == 1
     assert page.read_text() == PAGE
     assert 'has no result' in capsys.readouterr().err
+
+
+def test_two_jobs_of_one_github_run_give_one_line_with_one_link(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    source = read_source(root)
+    url = 'https://github.com/suleymanozkeskin/perennial/actions/runs/42'
+    first = _report(
+        tmp_path / 'job_python.json',
+        commit,
+        profile='default-bounds',
+        source=source,
+        started_at='2027-01-02T23:55:00+00:00',
+        extra={'ci_run_url': url, 'runner_image': 'ubuntu24 20261201', 'postgres_version': '18.1', 'build_kind': 'release'},
+    )
+    second = _report(
+        tmp_path / 'job_rust.json',
+        commit,
+        profile='default-bounds',
+        source=source,
+        started_at='2027-01-03T00:05:00+00:00',
+        entries=[{'id': 'L1-refuse', 'verdict': 'GREEN'}],
+        extra={'ci_run_url': url, 'runner_image': 'ubuntu24 20261201', 'postgres_version': '18.1', 'build_kind': 'test'},
+    )
+    joined = collect([first, second], root)
+    assert isinstance(joined, Ok)
+    expected_run = RunFacts(
+        source=url,
+        profile='default-bounds',
+        date='2027-01-02',
+        runner_image='ubuntu24 20261201',
+        postgres_version='18.1',
+        build_kind='release, test',
+    )
+    assert joined.value.runs == (expected_run,)
+    stored = tmp_path / 'results.json'
+    stored.write_text(results_text(joined.value))
+    assert load_results(stored) == joined
+
+    written = write_page(PAGE, _claims(), _manifest(), joined.value)
+    assert isinstance(written, Ok)
+    run_block = written.value.split('<!-- evidence: run -->', 1)[1].split('<!-- evidence end -->', 1)[0]
+    assert run_block.count(f'[42]({url})') == 1
+    assert 'faults/run' not in run_block
+    assert '| Runner | PostgreSQL | Build |' in run_block
+    assert '| ubuntu24 20261201 | 18.1 | release, test |' in run_block
+
+
+def test_a_report_with_no_ci_facts_still_gives_its_run_id(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    report = _report(
+        tmp_path / 'local0123456.json',
+        commit,
+        profile='default-bounds',
+        source=read_source(root),
+        entries=[{'id': TEST, 'verdict': 'GREEN'}, {'id': 'L1-refuse', 'verdict': 'GREEN'}],
+    )
+    joined = collect([report], root)
+    assert isinstance(joined, Ok)
+    assert joined.value.runs == (RunFacts(source='faults/run local0123456', profile='default-bounds', date='2026-12-29'),)
+    written = write_page(PAGE, _claims(), _manifest(), joined.value)
+    assert isinstance(written, Ok)
+    run_block = written.value.split('<!-- evidence: run -->', 1)[1].split('<!-- evidence end -->', 1)[0]
+    assert '| `faults/run local0123456` | `default-bounds` | 2026-12-29 |' in run_block
+    assert '| Runner |' not in run_block
+
+
+def test_a_report_with_non_text_run_metadata_is_refused(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    bad = _report(tmp_path / 'bad.json', commit, source=read_source(root), extra={'runner_image': 123})
+    refused = collect([bad], root)
+    assert isinstance(refused, Err) and isinstance(refused.error, ReportUnreadable)

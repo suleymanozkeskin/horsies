@@ -27,6 +27,9 @@ class RunFacts:
     source: str
     profile: str
     date: str
+    runner_image: str = ''
+    postgres_version: str = ''
+    build_kind: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,16 +122,32 @@ def _is_commit(text: str) -> bool:
     return len(text) >= SHORTEST_COMMIT and all(character in '0123456789abcdef' for character in text)
 
 
+def _optional_text(document: Mapping[str, Any], key: str) -> str:
+    value = document.get(key)
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError(f'{key} is not a text: {value!r}')
+    return value.strip()
+
+
 def _parse_report(path: Path, document: Mapping[str, Any]) -> _Report:
     """Read either form of a report. Raises ``KeyError``, ``TypeError`` or ``ValueError`` for another form."""
     if 'entries' in document:
         found = tuple((str(item['id']), Verdict(item['verdict'])) for item in document['entries'])
-        name = f'faults/run {document["run_id"]}'
+        name = _optional_text(document, 'ci_run_url') or f'faults/run {document["run_id"]}'
         source: CheckedOut | Recorded = Recorded({str(file): str(blob) for file, blob in document['source'].items()})
     else:
         found = tuple((str(item['row']), Verdict(item['verdict'])) for item in document['rows'])
         name, source = str(document['ci_run_url']), CheckedOut()
-    run = RunFacts(source=name, profile=str(document['profile']), date=str(document['started_at'])[:10])
+    run = RunFacts(
+        source=name,
+        profile=str(document['profile']),
+        date=str(document['started_at'])[:10],
+        runner_image=_optional_text(document, 'runner_image'),
+        postgres_version=_optional_text(document, 'postgres_version'),
+        build_kind=_optional_text(document, 'build_kind'),
+    )
     return _Report(path=str(path), commit=str(document['git_sha']), run=run, source=source, verdicts=found)
 
 
@@ -155,6 +174,29 @@ def _of_its_commit(report: _Report, repo_root: Path) -> Outcome[None, NotOfItsCo
             assert_never(unreachable)
 
 
+def _join_unique(values: Sequence[str]) -> str:
+    return ', '.join(sorted({value for value in values if value}))
+
+
+def _merge_runs(reports: Sequence[_Report]) -> tuple[RunFacts, ...]:
+    grouped: dict[tuple[str, str], list[RunFacts]] = {}
+    for report in reports:
+        grouped.setdefault((report.run.source, report.run.profile), []).append(report.run)
+    merged: list[RunFacts] = []
+    for (source, profile), members in grouped.items():
+        merged.append(
+            RunFacts(
+                source=source,
+                profile=profile,
+                date=min(member.date for member in members),
+                runner_image=_join_unique([member.runner_image for member in members]),
+                postgres_version=_join_unique([member.postgres_version for member in members]),
+                build_kind=_join_unique([member.build_kind for member in members]),
+            ),
+        )
+    return tuple(sorted(merged, key=lambda run: (run.date, run.source, run.profile)))
+
+
 def collect(paths: Sequence[Path], repo_root: Path) -> Outcome[Results, CollectError]:
     """Join the reports of one commit of the repository. Two results of one proof in one profile give the worse one. Writes nothing."""
     reports: list[_Report] = []
@@ -178,8 +220,20 @@ def collect(paths: Sequence[Path], repo_root: Path) -> Outcome[Results, CollectE
             by_profile = verdicts.setdefault(proof, {})
             before = by_profile.get(report.run.profile, verdict)
             by_profile[report.run.profile] = worst(before, verdict)
-    runs = tuple(sorted({report.run for report in reports}, key=lambda run: (run.date, run.source, run.profile)))
+    runs = _merge_runs(reports)
     return Ok(Results(commit=longest.commit, runs=runs, verdicts=verdicts))
+
+
+def _run_dict(run: RunFacts) -> dict[str, str]:
+    item = {'source': run.source, 'profile': run.profile, 'date': run.date}
+    for key, value in (
+        ('runner_image', run.runner_image),
+        ('postgres_version', run.postgres_version),
+        ('build_kind', run.build_kind),
+    ):
+        if value:
+            item[key] = value
+    return item
 
 
 def results_text(results: Results) -> str:
@@ -187,7 +241,7 @@ def results_text(results: Results) -> str:
     document = {
         'version': RESULTS_VERSION,
         'commit': results.commit,
-        'runs': [{'source': run.source, 'profile': run.profile, 'date': run.date} for run in results.runs],
+        'runs': [_run_dict(run) for run in results.runs],
         'verdicts': {
             proof: {profile: verdict.value for profile, verdict in sorted(by_profile.items())}
             for proof, by_profile in sorted(results.verdicts.items())
@@ -202,7 +256,17 @@ def load_results(path: Path) -> Outcome[Results, ReportUnreadable]:
         document = json.loads(path.read_text(encoding='utf-8'))
         if document['version'] != RESULTS_VERSION:
             return Err(ReportUnreadable(path=str(path), cause=f'version {document["version"]!r} is not {RESULTS_VERSION}'))
-        runs = tuple(RunFacts(source=run['source'], profile=run['profile'], date=run['date']) for run in document['runs'])
+        runs = tuple(
+            RunFacts(
+                source=run['source'],
+                profile=run['profile'],
+                date=run['date'],
+                runner_image=_optional_text(run, 'runner_image'),
+                postgres_version=_optional_text(run, 'postgres_version'),
+                build_kind=_optional_text(run, 'build_kind'),
+            )
+            for run in document['runs']
+        )
         verdicts = {
             proof: {profile: Verdict(verdict) for profile, verdict in by_profile.items()}
             for proof, by_profile in document['verdicts'].items()

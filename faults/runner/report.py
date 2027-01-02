@@ -99,6 +99,32 @@ class RunReportMetadata:
     finished_at: str
     source: Mapping[str, str]
     """The git blob id of each source file that the run ran, by its path."""
+    ci_run_url: str = ''
+    runner_image: str = ''
+    postgres_version: str = ''
+    build_kind: str = ''
+
+
+def run_environment_facts(env: Mapping[str, str]) -> dict[str, str]:
+    """Read optional CI run facts from the environment. Pure."""
+    ci_run_url = env.get('FAULT_CI_RUN_URL', '').strip()
+    if not ci_run_url:
+        server = env.get('GITHUB_SERVER_URL', '').strip().rstrip('/')
+        repository = env.get('GITHUB_REPOSITORY', '').strip().strip('/')
+        run_id = env.get('GITHUB_RUN_ID', '').strip()
+        if server and repository and run_id:
+            ci_run_url = f'{server}/{repository}/actions/runs/{run_id}'
+    runner_image = env.get('RUNNER_IMAGE', '').strip()
+    if not runner_image:
+        image_os = env.get('ImageOS', '').strip()
+        image_version = env.get('ImageVersion', '').strip()
+        runner_image = f'{image_os} {image_version}'.strip() if image_os else ''
+    return {
+        'ci_run_url': ci_run_url,
+        'runner_image': runner_image,
+        'postgres_version': env.get('FAULT_POSTGRES_VERSION', '').strip(),
+        'build_kind': env.get('FAULT_BUILD_KIND', '').strip(),
+    }
 
 
 def write_run_report(
@@ -132,45 +158,57 @@ def write_run_report(
         d['missing_requirements'] = list(r.missing_requirements)
         return d
 
-    payload = {
+    payload: dict[str, Any] = {
         'run_id': metadata.run_id,
         'git_sha': metadata.git_sha,
         'selector': metadata.selector,
         'profile': metadata.profile,
         'started_at': metadata.started_at,
         'finished_at': metadata.finished_at,
-        'summary': {
-            'guarantees': len(guarantee_rollups),
-            'cells': len(cell_rollups),
-            'entries': len(results),
-            'guarantee_verdicts': guarantee_counts,
-            'cell_verdicts': cell_counts,
-            'entry_verdicts': entry_counts,
-        },
-        'guarantees': [
-            {
-                'guarantee': g.guarantee,
-                'verdict': g.verdict.value,
-                'cell_count': g.cell_count,
-                'entry_count': g.entry_count,
-                'verdict_counts': g.verdict_counts,
-            }
-            for g in guarantee_rollups
-        ],
-        'cells': [
-            {
-                'cell': c.cell,
-                'guarantee': c.guarantee,
-                'kind': c.kind.value,
-                'verdict': c.verdict.value,
-                'entry_count': c.entry_count,
-                'verdict_counts': c.verdict_counts,
-            }
-            for c in cell_rollups
-        ],
-        'entries': [_serialize_entry(number, r) for number, r in enumerate(results, start=1)],
-        'source': dict(sorted(metadata.source.items())),
     }
+    for key, value in (
+        ('ci_run_url', metadata.ci_run_url),
+        ('runner_image', metadata.runner_image),
+        ('postgres_version', metadata.postgres_version),
+        ('build_kind', metadata.build_kind),
+    ):
+        if value:
+            payload[key] = value
+    payload.update(
+        {
+            'summary': {
+                'guarantees': len(guarantee_rollups),
+                'cells': len(cell_rollups),
+                'entries': len(results),
+                'guarantee_verdicts': guarantee_counts,
+                'cell_verdicts': cell_counts,
+                'entry_verdicts': entry_counts,
+            },
+            'guarantees': [
+                {
+                    'guarantee': g.guarantee,
+                    'verdict': g.verdict.value,
+                    'cell_count': g.cell_count,
+                    'entry_count': g.entry_count,
+                    'verdict_counts': g.verdict_counts,
+                }
+                for g in guarantee_rollups
+            ],
+            'cells': [
+                {
+                    'cell': c.cell,
+                    'guarantee': c.guarantee,
+                    'kind': c.kind.value,
+                    'verdict': c.verdict.value,
+                    'entry_count': c.entry_count,
+                    'verdict_counts': c.verdict_counts,
+                }
+                for c in cell_rollups
+            ],
+            'entries': [_serialize_entry(number, r) for number, r in enumerate(results, start=1)],
+            'source': dict(sorted(metadata.source.items())),
+        },
+    )
 
     json_path = out_dir / 'report.json'
     json_path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
@@ -184,6 +222,16 @@ def write_run_report(
         f'- **Profile:** `{metadata.profile}`',
         f'- **Started:** `{metadata.started_at}`',
         f'- **Finished:** `{metadata.finished_at}`',
+        *[
+            f'- **{label}:** {value}'
+            for label, value in (
+                ('CI Run', metadata.ci_run_url),
+                ('Runner', metadata.runner_image),
+                ('PostgreSQL', metadata.postgres_version),
+                ('Build', metadata.build_kind),
+            )
+            if value
+        ],
         '',
         '## Summary',
         '',

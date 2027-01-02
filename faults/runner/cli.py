@@ -39,6 +39,7 @@ from faults.runner.model import (
 from faults.runner.report import (
     RunReportMetadata,
     build_rollups,
+    run_environment_facts,
     utc_now_iso,
     write_run_report,
 )
@@ -312,6 +313,7 @@ def run_cli(
         return EXIT_FAILED
 
     out_dir = args.out_dir if args.out_dir is not None else (root / 'faults' / 'out' / run_id)
+    env_facts = run_environment_facts(runtime_env)
     metadata = RunReportMetadata(
         run_id=run_id,
         git_sha=args.commit if args.commit is not None else _git_sha(root),
@@ -320,6 +322,10 @@ def run_cli(
         started_at=started_at,
         finished_at=finished_at,
         source=source,
+        ci_run_url=env_facts['ci_run_url'],
+        runner_image=env_facts['runner_image'],
+        postgres_version=env_facts['postgres_version'],
+        build_kind=env_facts['build_kind'],
     )
     json_path, md_path = write_run_report(out_dir, metadata=metadata, results=results)
     cell_rollups, guarantee_rollups = build_rollups(results)
