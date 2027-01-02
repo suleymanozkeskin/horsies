@@ -44,7 +44,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
-        (['ci/quarantine.toml', 'README.md'], set[str]()),
+        (['ci/README.md', 'README.md'], set[str]()),
         (['faults/manifest.toml'], {'fault_harness'}),
         (['.github/workflows/fault-suite.yml'], {'fault_harness'}),
         (['.github/scripts/landing_plan.py', '.github/scripts/test_landing_plan.py'], set[str]()),
@@ -93,7 +93,7 @@ def test_each_name_goes_to_its_runner() -> None:
         'clients/python/tests/unit/test_codec.py::test_a',
         'clients/typescript/tests/integration/lost_call_parse.test.ts',
         '.github/scripts/test_run_scopes.py',
-        'ci/test_select_tests.py',
+        '.github/scripts/test_retry_release.py',
     ]
     assert landing_plan.named_tests(names, REPOSITORY) == landing_plan.NamedTests(
         core=('workflow_engine::signals',),
@@ -101,7 +101,7 @@ def test_each_name_goes_to_its_runner() -> None:
         rust_client_files=('statement_log',),
         python=('clients/python/tests/unit/test_codec.py::test_a',),
         typescript=('tests/integration/lost_call_parse.test.ts',),
-        ci_scripts=('.github/scripts/test_run_scopes.py', 'ci/test_select_tests.py'),
+        ci_scripts=('.github/scripts/test_run_scopes.py', '.github/scripts/test_retry_release.py'),
     )
 
 
@@ -353,8 +353,8 @@ def test_a_change_of_a_guarded_file_runs_its_guards_and_nothing_more(paths: list
 
 
 def test_a_guard_that_is_named_too_runs_once() -> None:
-    started = started_by([f'{SCRIPTS}/landing_plan.py'], 'ci/test_select_tests.py', f'{SCRIPTS}/test_run_scopes.py')
-    assert started['ci_script_tests'] == f'ci/test_select_tests.py {SCRIPTS}/test_run_scopes.py {SCRIPTS}/test_landing_plan.py'
+    started = started_by([f'{SCRIPTS}/landing_plan.py'], f'{SCRIPTS}/test_retry_release.py', f'{SCRIPTS}/test_run_scopes.py')
+    assert started['ci_script_tests'] == f'{SCRIPTS}/test_retry_release.py {SCRIPTS}/test_run_scopes.py {SCRIPTS}/test_landing_plan.py'
 
 
 def test_each_guarded_file_and_each_of_its_guards_exists() -> None:

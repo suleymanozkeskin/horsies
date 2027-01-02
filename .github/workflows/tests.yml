@@ -266,7 +266,6 @@ jobs:
           .github/scripts/test_generated_files_map.py
           .github/scripts/test_every_test_file_passed.py
           .github/scripts/test_typescript_unit_script.py
-          ci/test_select_tests.py
 
       # The marked blocks of the guarantees page come from the claims (spec/model/guarantees.toml) and from the results of the
       # evidence run (faults/evidence/results.json). A claim with no passed result is refused.
@@ -1691,7 +1690,7 @@ jobs:
         run: .github/scripts/check-generated-files.sh
 
       - name: Run the tests of the CI scripts
-        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts ci
+        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

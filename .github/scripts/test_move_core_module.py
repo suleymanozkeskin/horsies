@@ -94,7 +94,7 @@ def repository(tmp_path: Path) -> Path:
             'core/lower/src/lib.rs': '//! The lower crate.\n',
             'core/tests/scan.rs': 'const FILE: &str = "store/rows.rs";\n',
             'ci/revert-checks.toml': CHECKS,
-            'ci/test-map.toml': 'paths = ["core/src/store/rows/**"]\nother = ["core/src/store/**"]\n',
+            'ci/commands.toml': 'paths = ["core/src/store/rows/**"]\nother = ["core/src/store/**"]\n',
             'docs.md': 'See `core/src/store/rows.rs:3` and core/src/store/rows/wide.rs.\n',
             tool.CRATE_LIST: CRATES,
             tool.LAYER_FILE: '# layers\n[modules]\n"store" = "store"\n"store::rows" = "model"\n"worker" = "worker"\n',
@@ -178,9 +178,9 @@ def test_a_file_that_leaves_the_crates_of_the_scans_is_noted(repository: Path) -
     ],
 )
 def test_a_command_keeps_the_features_that_its_new_crate_has(repository: Path, features: str, left: str, noted: str | None) -> None:
-    _write(repository, {'ci/test-map.toml': f'command = "cargo test -p perennial-core --features {features} --lib store::rows::"\n'})
+    _write(repository, {'ci/commands.toml': f'command = "cargo test -p perennial-core --features {features} --lib store::rows::"\n'})
     notes = _move(repository, 'store::rows=perennial-core-lower:rows')
-    assert _text(repository, 'ci/test-map.toml') == f'command = "cargo test -p perennial-core-lower{left} --lib rows::"\n'
+    assert _text(repository, 'ci/commands.toml') == f'command = "cargo test -p perennial-core-lower{left} --lib rows::"\n'
     assert any('has no feature' in note for note in notes) == (noted is not None)
     assert noted is None or any(noted in note for note in notes)
 
@@ -218,7 +218,7 @@ def test_the_paths_and_commands_of_the_repository_follow(repository: Path) -> No
     checks = _text(repository, 'ci/revert-checks.toml')
     assert 'file = "core/lower/src/rows.rs"' in checks
     assert '-p perennial-core-lower --lib -- rows::tests::a_row_has_a_key --exact' in checks
-    assert _text(repository, 'ci/test-map.toml') == 'paths = ["core/lower/src/rows/**"]\nother = ["core/src/store/**"]\n'
+    assert _text(repository, 'ci/commands.toml') == 'paths = ["core/lower/src/rows/**"]\nother = ["core/src/store/**"]\n'
     assert any('core/src/store/** has lost core/src/store/rows' in note for note in notes)
     assert _text(repository, 'docs.md') == 'See `core/lower/src/rows.rs:3` and core/lower/src/rows/wide.rs.\n'
 
@@ -253,9 +253,9 @@ def test_a_revert_check_whose_text_changed_is_noted(repository: Path) -> None:
 
 def test_a_command_with_tests_of_two_crates_is_noted_and_stays(repository: Path) -> None:
     command = "command = 'cargo test -p perennial-core --lib -- store::rows::tests::a worker::tests::b'\n"
-    _write(repository, {'ci/test-map.toml': command})
+    _write(repository, {'ci/commands.toml': command})
     notes = _move(repository, 'store=perennial-core-lower:store')
-    assert _text(repository, 'ci/test-map.toml') == command
+    assert _text(repository, 'ci/commands.toml') == command
     assert any('are now in perennial-core, perennial-core-lower' in note for note in notes)
 
 

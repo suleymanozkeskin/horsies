@@ -86,6 +86,8 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         ('website/src/content/docs/troubleshooting/pgbouncer.md', 'the Python tests of the changelog and the pages', 'Python live tests'),
         ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'perennial-core-store: unit tests', 'perennial-core: unit tests'),
         ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'Python live tests', 'TypeScript live tests'),
+        # A unit test of the generator reads the version of the package.
+        ('clients/typescript/perennial/package.json', 'perennial-typescript-codegen: unit tests', 'perennial-typescript: unit tests'),
         ('website/src/content/docs/workers/heartbeats-recovery.md', 'the unit tests of the fault harness', 'Python live tests'),
         ('website/src/content/docs/concepts/guarantees.md', 'the guarantees page against its evidence', 'the unit tests of the fault harness'),
     ],

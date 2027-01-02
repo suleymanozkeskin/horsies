@@ -148,6 +148,7 @@ perennial-core-telemetry = { tests_use = ["metric-snapshot", "deploy"] }
 perennial-core-store = { uses = ["schema"], tests_use = ["pooler-page", "pooler-fixture"] }
 perennial-python = { uses = ["build-texts"] }
 perennial-typescript = { uses = ["build-texts"] }
+perennial-typescript-codegen = { tests_use = ["typescript-catalogs"] }
 
 # --- The checks of a landing ----------------------------------------------------------------------------------------------------
 

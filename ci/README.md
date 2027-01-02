@@ -262,7 +262,7 @@ The `summary` job fails when the run has one of these:
 
 ## The crate of a command
 
-A command of `ci/test-map.toml` or `ci/revert-checks.toml` that runs unit tests of the core names their crate with
+A command of `ci/revert-checks.toml` that runs unit tests of the core names their crate with
 `-p <package>`. `core/tests/fixtures/crates.toml` is the list of the crates of the core. `.github/scripts/test_core_crates.py`
 fails when a command names a crate that is not in the list, a feature that the crate does not have, or a test that it does not
 have. `scripts/move_core_module.py` writes the new crate into the commands when a module moves.
