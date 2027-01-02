@@ -220,6 +220,8 @@ pub enum Program {
     QueueWakes,
     /// QUE-01: the claim order of one queue on one task seat.
     ClaimOrder,
+    /// Concurrent wake-up begins on one queue with 80 shared async seats.
+    BeginsAtOnce,
     /// QUE-01: the places of a capped queue, on a worker that claims one task ahead of its one seat.
     QueuePlacesClaimsAhead,
     /// QUE-01: the places of a capped queue, on a worker with free task seats.
@@ -407,6 +409,7 @@ impl Program {
             Program::Queues => "queues",
             Program::QueueWakes => "queue_wakes",
             Program::ClaimOrder => "claim_order",
+            Program::BeginsAtOnce => "begins_at_once",
             Program::QueuePlacesClaimsAhead => "queue_places_claims_ahead",
             Program::QueuePlacesFreeTaskSeats => "queue_places_free_task_seats",
             Program::ObservedLogs => "observed_logs",
@@ -553,6 +556,7 @@ impl Program {
             "queues" => Ok(Program::Queues),
             "queue_wakes" => Ok(Program::QueueWakes),
             "claim_order" => Ok(Program::ClaimOrder),
+            "begins_at_once" => Ok(Program::BeginsAtOnce),
             "queue_places_claims_ahead" => Ok(Program::QueuePlacesClaimsAhead),
             "queue_places_free_task_seats" => Ok(Program::QueuePlacesFreeTaskSeats),
             "observed_logs" => Ok(Program::ObservedLogs),

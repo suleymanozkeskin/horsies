@@ -71,6 +71,7 @@ pub mod approvals;
 pub mod audit;
 pub mod back_office;
 pub mod batch_import;
+pub mod begins_at_once;
 pub mod body_guards;
 pub mod books;
 pub mod boot_faults;
@@ -664,6 +665,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         ),
         Program::QueueWakes => (queue_wakes::definitions(), queue_wakes::worker()),
         Program::ClaimOrder => (claim_order::definitions(), claim_order::worker()),
+        Program::BeginsAtOnce => (begins_at_once::definitions(), begins_at_once::worker()),
         Program::QueuePlacesClaimsAhead => (
             queue_places::definitions(),
             queue_places::worker(queue_places::WorkerKind::ClaimsAhead),

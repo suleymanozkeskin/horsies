@@ -142,6 +142,7 @@ import { program as nestedWaitsProgram, workerName as nestedWaitsWorkerName, wor
 import { program as siblingsProgram, workerName as siblingsWorkerName, workerProfile as siblingsWorkerProfile } from "./programs/siblings.ts";
 import { program as surveyProgram, workerName as surveyWorkerName, workerProfile as surveyWorkerProfile } from "./programs/survey.ts";
 import { program as rollingRestartProgram, workerName as rollingRestartWorkerName, workerProfile as rollingRestartWorkerProfile } from "./programs/rolling_restart.ts";
+import { program as beginsAtOnceProgram, worker as beginsAtOnceWorker } from "./programs/begins_at_once.ts";
 import { program as claimOrderProgram, worker as claimOrderWorker } from "./programs/claim_order.ts";
 import { LONG_LINGER, SHORT_LINGER, program as lingerAndSuspendProgram, worker as lingerAndSuspendWorker } from "./programs/linger_and_suspend.ts";
 import { program as memberPlacesProgram, worker as memberPlacesWorker } from "./programs/member_places.ts";
@@ -1322,6 +1323,9 @@ function build(locator: string): Built {
       workerName = wholeKeyWorkerName(mode);
       break;
     }
+
+    case "begins_at_once":
+      return { definitions: beginsAtOnceProgram().definitions, worker: beginsAtOnceWorker() };
 
     case "claim_order":
       return { definitions: claimOrderProgram().definitions, worker: claimOrderWorker() };
