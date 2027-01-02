@@ -79,7 +79,7 @@ async function waitActiveOn(app: H.Perennial, url: string, worker: harness.Worke
       const applied = new Set((await ledger.effects(url)).filter((item) => item.effect === "step").map((item) => item.key));
       const pids = treePids(worker);
 
-      return (await ledger.bodyStarts(url, "step")).some((start) => pids.has(start.pid) && !applied.has(start.key))
+      return (await ledger.bodyStarts(url, "step")).some((start) => start.pid === 0 && pids.size > 0 && !applied.has(start.key)) // DIAGNOSTIC: the wait must fail
         ? true
         : undefined;
     },

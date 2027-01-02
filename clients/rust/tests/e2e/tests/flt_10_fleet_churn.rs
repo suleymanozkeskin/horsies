@@ -111,7 +111,7 @@ async fn wait_active_on(app: &Client, url: &str, pids: &BTreeSet<u32>, what: &st
             invariants::ledger_starts(url, Some("step"))
                 .await
                 .iter()
-                .any(|start| pids.contains(&start.pid) && !applied.contains(&start.key))
+                .any(|start| start.pid == 0 && !applied.contains(&start.key)) // DIAGNOSTIC: the wait must fail
                 .then_some(())
         },
         STEP_BOUND,

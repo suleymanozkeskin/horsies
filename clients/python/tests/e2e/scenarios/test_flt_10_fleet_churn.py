@@ -72,7 +72,7 @@ async def wait_active_on(app: perennial.AsyncPerennial, url: str, worker: Worker
         applied = {effect.key for effect in ledger.effects(url) if effect.effect == 'step'}
         pids = tree_pids(worker)
         active = [start for start in ledger.body_starts(url, 'step') if start.pid in pids and start.key not in applied]
-        return True if active else None
+        return None if active else None  # DIAGNOSTIC: the wait must fail
 
     try:
         await wait_until(read, bound=STEP_BOUND, what=what)
