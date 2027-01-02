@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 import tomllib
 from collections import Counter
@@ -15,6 +16,7 @@ import pytest
 
 from faults.runner.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE_OR_REFUSED, run_cli
 from faults.runner.execute import (
+    _run_pytest_entry,
     HostCapabilities,
     _classify_bun_test_output,
     _classify_cargo_output,
@@ -779,6 +781,42 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     assert 'abc123def456' in md
     assert '`g1/c1`' in md
     assert '**RED**' in md
+
+
+@pytest.mark.parametrize(
+    ('body', 'verdict', 'kept'),
+    [('assert False', Verdict.RED, True), ('pass', Verdict.GREEN, False), ('time.sleep(60)', Verdict.SETUP_FAILED, True)],
+)
+def test_the_report_keeps_the_full_output_of_a_test_that_did_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, verdict: Verdict, kept: bool,
+) -> None:
+    (tmp_path / 'clients/python').mkdir(parents=True)
+    (tmp_path / 'clients/python/pyproject.toml').write_text('[tool.pytest.ini_options]\naddopts = "-s"\n', encoding='utf-8')
+    (tmp_path / 'test_one.py').write_text(
+        f"import time\n\ndef test_it():\n    print('the first line', flush=True)\n    print('x' * 5000, flush=True)\n    {body}\n",
+        encoding='utf-8',
+    )
+    monkeypatch.setattr('faults.runner.execute.PYTEST_EXEC_TIMEOUT_S', 5)
+    entry = ManifestEntry(
+        cell='g1/c1', guarantee='g1', client=ClientKind.PYTHON, runner=RunnerKind.PYTEST, id='test_one.py::test_it',
+        requires=(), kind=CellKind.LINK,
+    )
+    result = _run_pytest_entry(tmp_path, entry, env=dict(os.environ))
+    assert result.verdict is verdict, result.detail
+    json_path, _ = write_run_report(
+        tmp_path / 'out',
+        metadata=RunReportMetadata(
+            run_id='r', git_sha='', selector='--all', profile='fast', started_at='', finished_at='', source={},
+        ),
+        results=[result],
+    )
+    (written,) = json.loads(json_path.read_text(encoding='utf-8'))['entries']
+    assert 'output' not in written
+    assert ('output_file' in written) is kept
+    if kept:
+        text = (json_path.parent / written['output_file']).read_text(encoding='utf-8')
+        assert text.startswith('test_one.py::test_it\n')
+        assert 'the first line' in text and 'x' * 5000 in text
 
 
 def test_resolve_only_fails_closed_on_missing_targets(tmp_path: Path) -> None:

@@ -37,6 +37,7 @@ export const RUNS = 10;
 export const STEPS_PER_RUN = 20;
 export const SIGNALS_PER_RUN = 2;
 export const TOTAL_STEPS = RUNS * STEPS_PER_RUN;
+export const STEP_TASK_NAME = "flt10_step";
 export const STEP_LIMIT_NAME = "flt10_churn_steps";
 export const STEP_LIMIT_MAX_OPEN = 4;
 
@@ -106,7 +107,7 @@ export function program(): Program {
   }
 
   const step = defineTask({
-    name: "flt10_step",
+    name: STEP_TASK_NAME,
     input: h.object({ label: h.string(), number: h.int() }),
     output: h.object({ label: h.string(), number: h.int() }),
     execution: "SHARED_ASYNC",
