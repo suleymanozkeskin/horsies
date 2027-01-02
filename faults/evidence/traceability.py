@@ -16,7 +16,7 @@ PromiseStatus = Literal['released', 'planned', 'retired']
 
 _PROMISE_STATUSES: Final = frozenset(('released', 'planned', 'retired'))
 _UNPROVEN_KEYS: Final = frozenset(('id', 'reason', 'issue'))
-_GUARANTEE_LINK: Final = re.compile(r'#guarantee-([^\s)\]\'"`<>]*)', re.IGNORECASE)
+_GUARANTEE_LINK: Final = re.compile(r'#(guarantee-[^\s)\]\'"`<>]*)', re.IGNORECASE)
 _SKIPPED_DOCS: Final = frozenset(('changelog.md',))
 
 
@@ -113,7 +113,7 @@ def trace_problem_text(problem: TraceProblem) -> str:
         case ClaimWithoutPromises(claim=claim):
             return f'claim {claim} names no promise id'
         case BrokenGuaranteeLink(path=path, anchor=anchor):
-            return f'{path} links to #guarantee-{anchor}, which no claim has'
+            return f'{path} links to #{anchor}, which no claim has'
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -193,11 +193,11 @@ def doc_guarantee_links(docs_root: Path) -> Outcome[tuple[tuple[str, str], ...],
             for name in sorted(files):
                 if not name.endswith(('.md', '.mdx')):
                     continue
-                markdown_files += 1
                 file = directory / name
                 relative = file.relative_to(docs_root).as_posix()
                 if relative in _SKIPPED_DOCS:
                     continue
+                markdown_files += 1
                 text = file.read_text(encoding='utf-8')
                 for match in _GUARANTEE_LINK.finditer(text):
                     found.append((relative, match.group(1)))
@@ -270,8 +270,8 @@ def trace_problems(
         if promise.status == 'released' and promise.id not in claimed and promise.id not in evidenced and promise.id not in allowlisted:
             found.append(ReleasedPromiseUnclaimed(promise.id))
     found.extend(_check_allowlist(by_id, claimed, evidenced, unproven))
-    claim_ids = frozenset(claim.id for claim in claims.claims)
+    valid_anchors = frozenset(f'guarantee-{claim.id}' for claim in claims.claims)
     for path, anchor in links:
-        if anchor not in claim_ids:
+        if anchor not in valid_anchors:
             found.append(BrokenGuaranteeLink(path, anchor))
     return tuple(dict.fromkeys(found))

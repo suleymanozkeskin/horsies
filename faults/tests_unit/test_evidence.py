@@ -408,20 +408,21 @@ def test_a_broken_guarantee_doc_link_is_refused_and_changelog_is_skipped(tmp_pat
     links = doc_guarantee_links(tmp_path)
     assert isinstance(links, Ok)
     assert links.value == (
-        ('guide.md', 'kept'),
-        ('guide.md', 'kept_v2'),
-        ('guide.md', 'keptV2'),
-        ('guide.md', 'Kept'),
-        ('guide.md', 'kept'),
-        ('guide.md', '_kept'),
-        ('guide.md', ''),
+        ('guide.md', 'guarantee-kept'),
+        ('guide.md', 'guarantee-kept_v2'),
+        ('guide.md', 'guarantee-keptV2'),
+        ('guide.md', 'guarantee-Kept'),
+        ('guide.md', 'Guarantee-kept'),
+        ('guide.md', 'guarantee-_kept'),
+        ('guide.md', 'guarantee-'),
     )
     assert trace_problems((Promise('L2', 'released'),), _claims(), (), links.value, _manifest()) == (
-        BrokenGuaranteeLink('guide.md', 'kept_v2'),
-        BrokenGuaranteeLink('guide.md', 'keptV2'),
-        BrokenGuaranteeLink('guide.md', 'Kept'),
-        BrokenGuaranteeLink('guide.md', '_kept'),
-        BrokenGuaranteeLink('guide.md', ''),
+        BrokenGuaranteeLink('guide.md', 'guarantee-kept_v2'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-keptV2'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-Kept'),
+        BrokenGuaranteeLink('guide.md', 'Guarantee-kept'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-_kept'),
+        BrokenGuaranteeLink('guide.md', 'guarantee-'),
     )
 
 
@@ -437,6 +438,13 @@ def test_missing_empty_and_unreadable_docs_directories_are_refused(tmp_path: Pat
     refused_empty = doc_guarantee_links(empty)
     assert isinstance(refused_empty, Err) and isinstance(refused_empty.error, DocsUnreadable)
     assert 'no markdown files found' in refused_empty.error.cause
+
+    changelog_only = tmp_path / 'changelog-only-docs'
+    changelog_only.mkdir()
+    (changelog_only / 'changelog.md').write_text('[old](#guarantee-gone)')
+    refused_changelog = doc_guarantee_links(changelog_only)
+    assert isinstance(refused_changelog, Err) and isinstance(refused_changelog.error, DocsUnreadable)
+    assert 'no markdown files found' in refused_changelog.error.cause
 
 
 def test_unreadable_docs_subdir_and_parent_are_refused(tmp_path: Path) -> None:

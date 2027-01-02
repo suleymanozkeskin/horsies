@@ -78,6 +78,9 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         # The unit tests of Python compare the versions and the error pages of every client.
         ('clients/typescript/perennial/src/index.ts', 'Python unit tests', 'Python live tests'),
         ('core/store/baseline/0001_schema.sql', 'TypeScript live tests', 'the tests of the scripts'),
+        ('faults/manifest.toml', 'the generated files', 'TypeScript live tests'),
+        ('faults/evidence/results.json', 'the generated files', 'TypeScript live tests'),
+        ('faults/evidence/traceability.py', 'the generated files', 'TypeScript live tests'),
     ],
 )
 def test_a_change_reaches_what_depends_on_it(path: str, reached: str, not_reached: str) -> None:
