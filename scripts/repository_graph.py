@@ -141,7 +141,7 @@ class Graph:
 
     def _check_the_names(self) -> None:
         named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing', 'not_in_a_landing', 'inner_changes_of') for name in target.get(kind, [])]
-        named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
+        named += [name for part in self.parts.values() for name in (*part.get('uses', []), *([part['within']] if 'within' in part else []))] + self.every_package_uses
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
         unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
         empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
@@ -209,7 +209,7 @@ class Graph:
                     found.add(node)
                     continue
             found |= {name + kind for name in packages for kind in ('', ':tests')}
-        return frozenset(found)
+        return frozenset(found | {name for name, part in self.parts.items() if part.get('within') in found})
 
     def nodes_of(self, target: str, run: Run) -> frozenset[str]:
         """The nodes whose change starts `target`."""

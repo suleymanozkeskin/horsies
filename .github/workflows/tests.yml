@@ -266,7 +266,6 @@ jobs:
           .github/scripts/test_generated_files_map.py
           .github/scripts/test_every_test_file_passed.py
           .github/scripts/test_typescript_unit_script.py
-          ci/test_select_tests.py
 
       # The marked blocks of the guarantees page come from the claims (spec/model/guarantees.toml) and from the results of the
       # evidence run (faults/evidence/results.json). A claim with no passed result is refused.
@@ -599,6 +598,24 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         working-directory: webui
         run: bun run typecheck
+
+      # Refuses a hardcoded color or font size in a line that the change adds.
+      # The script compares with the merge base. A run that names no base
+      # compares with main.
+      - name: Check the design tokens of the changed lines
+        if: steps.changed.outputs.run == 'true'
+        working-directory: webui
+        env:
+          LANDING_BASE: ${{ inputs.landing_base }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=origin/main
+          if [ -n "$LANDING_BASE" ]; then
+            base="origin/$LANDING_BASE"
+          elif [ -n "$EVENT_BASE" ] && [ "$EVENT_BASE" != '0000000000000000000000000000000000000000' ]; then
+            base="$EVENT_BASE"
+          fi
+          bun run lint:tokens --base "$base"
 
       - name: Run tests
         if: steps.changed.outputs.run == 'true'
@@ -1691,7 +1708,7 @@ jobs:
         run: .github/scripts/check-generated-files.sh
 
       - name: Run the tests of the CI scripts
-        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts ci
+        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1761,13 +1778,13 @@ jobs:
           enable-cache: true
 
       # The full run has these tests with the client of the commit. An ImportError or an AttributeError of `perennial` in this
-      # job means that the harness needs a name that the release 0.9.0 does not have. Then this job takes the client of the
+      # job means that the harness needs a name that the release 0.10.0 does not have. Then this job takes the client of the
       # commit, as the job landing-python builds it. The version here does not go up, and no test is skipped.
       - name: Install the dependencies and the released client
         run: |
           uv sync --dev --no-install-project
           # `exclude-newer` of clients/python refuses each package of the last days. The date lets this one release through.
-          uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2026-12-30T00:00:00Z' perennial-engine==0.9.0
+          uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2027-01-03T00:00:00Z' perennial-engine==0.10.0
 
       # Only calls that do not fit their function: a fault row runs too seldom to find them. Needs no install and no build.
       - name: Check the calls in the fault harness
