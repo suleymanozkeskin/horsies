@@ -21,6 +21,6 @@
     ]
   },
   "devDependencies": {
-    "@napi-rs/cli": "3.10.12"
+    "@napi-rs/cli": "3.12.0"
   }
 }
