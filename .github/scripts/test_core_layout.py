@@ -16,9 +16,8 @@ from pathlib import Path
 import pytest
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(REPOSITORY / 'scripts'), str(REPOSITORY / 'ci')]
+sys.path.insert(0, str(REPOSITORY / 'scripts'))
 
-import select_tests  # noqa: E402  # the folder of the module is no package
 from move_core_module import Kind, ModuleId, World, read_world  # noqa: E402  # the folder of the module is no package
 from rust_gates import Form, Gate, GatedPlace, gate_at, gated_places  # noqa: E402  # the folder of the module is no package
 
@@ -327,19 +326,6 @@ def test_a_text_names_only_paths_of_the_core_that_are_there() -> None:
     assert sorted(set(FILES_WITH_A_REASON) - set(by_file)) == [], 'these exceptions cover nothing: remove them'
 
 
-def sources_without_a_rule(root: Path, test_map: select_tests.TestMap) -> dict[str, str]:
-    """A source file of the core that no rule of ci/test-map.toml covers. A change of it selects the fallback group only."""
-    folders = [folder for folder, _manifest in manifests(root).values()]
-    files = [file for folder in folders for ending in ('src/**/*.rs', 'src/**/*.sql', 'baseline/*.sql') for file in folder.glob(ending)]
-    names = sorted(file.relative_to(root).as_posix() for file in files)
-    selection = select_tests.select_groups(test_map, (), names, frozenset())
-    return {name: f'{name} has no rule in ci/test-map.toml' for name in selection.fallback_paths if name}
-
-
-def test_each_source_file_of_the_core_has_a_rule_in_the_test_map() -> None:
-    assert open_faults(sources_without_a_rule(REPOSITORY, select_tests.load_test_map(select_tests.DEFAULT_MAP_PATH)), {}) == []
-
-
 # --- Each check finds its fault ---------------------------------------------------------------------------------------------------
 
 _LOWER = '#[cfg(any(test, feature = "test-support"))]\npub mod kit;\npub fn run() {\n    let done = 1;\n}\n'
@@ -396,14 +382,6 @@ def test_a_core_with_no_fault_passes_each_check(tmp_path: Path) -> None:
 )
 def test_each_fault_is_found(tmp_path: Path, file: str, old: str, new: str, fault: str) -> None:
     assert sorted(all_faults(made_up(tmp_path, {file: (old, new)}))) == fault.split('|')
-
-
-def test_a_source_file_with_no_rule_is_found(tmp_path: Path) -> None:
-    text = 'version = 1\n[fallback]\ngroup = "all"\n[[rules]]\npaths = ["core/src/**"]\ngroups = ["all"]\n'
-    text += '[groups.all]\ncommand = "cargo test"\ntimeout_seconds = 1\nrunner = "cargo"\nlane = "cargo"\ntargets = ["a"]\n[smoke]\ngroups = ["all"]\n'
-    (tmp_path / 'map.toml').write_text(text, encoding='utf-8')
-    found = sources_without_a_rule(made_up(tmp_path, {}), select_tests.load_test_map(tmp_path / 'map.toml'))
-    assert list(found) == ['core/low/src/kit.rs', 'core/low/src/lib.rs']
 
 
 def test_an_exception_that_covers_nothing_is_a_fault() -> None:

@@ -78,7 +78,7 @@ def test_a_refused_test_name_ends_the_step_that_plans_a_landing_run(tmp_path: Pa
     script.write_text(step.script, encoding='utf-8')
     environment = {
         **os.environ,
-        'BASE': '0.9.1',
+        'BASE': '0.11.0',
         'TESTS': 'core/tests/',
         'GITHUB_STEP_SUMMARY': str(tmp_path / 'summary.md'),
         'GITHUB_OUTPUT': str(tmp_path / 'output'),

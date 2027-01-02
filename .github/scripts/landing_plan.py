@@ -9,7 +9,7 @@ A name in `--tests` is one of these, with spaces or line ends between them:
   (tests/client_integration.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
-- a test file or node id of the CI scripts: .github/scripts/test_run_scopes.py, ci/test_select_tests.py
+- a test file or node id of the CI scripts: .github/scripts/test_run_scopes.py
 or the one word `none`, for a change that no test can show, such as a text.
 
 A filter must have a test in the source of its crate that runs. For the core that is one of the crates of
