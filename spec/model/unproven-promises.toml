@@ -368,11 +368,6 @@ reason = "No claim in spec/model/guarantees.toml and no entry in faults/manifest
 issue = "no issue yet"
 
 [[unproven]]
-id = "L10"
-reason = "Has proof entries in faults/manifest.toml, not yet claimed in spec/model/guarantees.toml."
-issue = "no issue yet"
-
-[[unproven]]
 id = "L13"
 reason = "No claim in spec/model/guarantees.toml and no entry in faults/manifest.toml yet."
 issue = "no issue yet"
@@ -518,11 +513,6 @@ reason = "No claim in spec/model/guarantees.toml and no entry in faults/manifest
 issue = "no issue yet"
 
 [[unproven]]
-id = "P13"
-reason = "Has proof entries in faults/manifest.toml, not yet claimed in spec/model/guarantees.toml."
-issue = "no issue yet"
-
-[[unproven]]
 id = "P14"
 reason = "Has proof entries in faults/manifest.toml, not yet claimed in spec/model/guarantees.toml."
 issue = "no issue yet"
@@ -545,11 +535,6 @@ issue = "no issue yet"
 [[unproven]]
 id = "P9"
 reason = "No claim in spec/model/guarantees.toml and no entry in faults/manifest.toml yet."
-issue = "no issue yet"
-
-[[unproven]]
-id = "R1"
-reason = "Has proof entries in faults/manifest.toml, not yet claimed in spec/model/guarantees.toml."
 issue = "no issue yet"
 
 [[unproven]]

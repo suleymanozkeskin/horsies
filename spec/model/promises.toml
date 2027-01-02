@@ -2665,7 +2665,7 @@ promise = "A send whose reply is lost once is repaired inside the call, up to `g
 id = "S24"
 area = "Send and keys"
 status = "released"
-promise = "A send to a database whose data disk is full answers `NotSent` with the deploy error `DATABASE_SERVER_DISK_FULL`, and writes no task run."
+promise = "When PostgreSQL refuses a direct app send with statement-scoped ERROR 53100 (disk_full), the send answers NotSent(DeployError(DATABASE_SERVER_DISK_FULL)) and writes no task run. When a full disk ends the session (PANIC 53100 or crash), it answers MaybeSent, MaybeKeyedSent or MaybeBatchSent. A small send that fits in existing free page space and preallocated WAL answers Sent. A caller-transaction send on the Perennial database that hits ERROR 53100 answers NotSent(CallerTransactionFailed) with cause DATABASE_SERVER_DISK_FULL; a send into a separate app database outbox answers SentOnCommit."
 
 [[promises]]
 id = "SC1"

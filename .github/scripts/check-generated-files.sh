@@ -50,5 +50,6 @@ compare "the errors page of the Python client" errors_page
 for page in metric-reference outbox-ddl changelog llms-txt; do
   compare "the page $page" node "website/scripts/$page.mjs" --check
 done
+compare "the guarantees page and promise traceability" uv run -q --no-project --python 3.13 python faults/evidence_page write --check
 
 [ "${#stale[@]}" -eq 0 ] || { echo "::error::${#stale[@]} generated files are stale: scripts/write_generated_files.sh writes them"; exit 1; }

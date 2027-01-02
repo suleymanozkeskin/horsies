@@ -99,7 +99,7 @@ def _write(args: argparse.Namespace) -> int:
     links = doc_guarantee_links(args.docs)
     if isinstance(links, Err):
         return _refuse(str(links.error))
-    if traced := trace_problems(promises.value, claims.value, unproven.value, links.value):
+    if traced := trace_problems(promises.value, claims.value, unproven.value, links.value, manifest.value):
         return _refuse(f'{len(traced)} promise traceability problems\n' + '\n'.join(trace_problem_text(problem) for problem in traced))
     before = args.page.read_text(encoding='utf-8')
     written = write_page(before, claims.value, manifest.value, results.value)

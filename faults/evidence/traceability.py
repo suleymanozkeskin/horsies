@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import Any, Final, Literal, assert_never
 
 from faults.evidence.claims import Claims
-from faults.runner.model import Err, Ok, Outcome
+from faults.runner.model import Err, Manifest, Ok, Outcome
 
 PromiseStatus = Literal['released', 'planned', 'retired']
 
 _PROMISE_STATUSES: Final = frozenset(('released', 'planned', 'retired'))
 _UNPROVEN_KEYS: Final = frozenset(('id', 'reason', 'issue'))
-_GUARANTEE_LINK: Final = re.compile(r'#guarantee-([a-z0-9-]+)')
+_GUARANTEE_LINK: Final = re.compile(r'#guarantee-([^\s)\]\'"`<>]*)', re.IGNORECASE)
 _SKIPPED_DOCS: Final = frozenset(('changelog.md',))
 
 
@@ -177,28 +177,57 @@ def load_unproven(path: Path) -> Outcome[tuple[UnprovenEntry, ...], AllowlistUnr
     return Ok(parsed)
 
 
+def _raise_os_error(error: OSError) -> None:
+    raise error
+
+
 def doc_guarantee_links(docs_root: Path) -> Outcome[tuple[tuple[str, str], ...], DocsUnreadable]:
     """Every ``#guarantee-<id>`` link under ``docs_root``, excluding ``changelog.md``."""
-    if not docs_root.is_dir():
-        return Err(DocsUnreadable(path=str(docs_root), cause='directory does not exist'))
     found: list[tuple[str, str]] = []
+    markdown_files = 0
     try:
-        files = sorted((*docs_root.rglob('*.md'), *docs_root.rglob('*.mdx')))
-        for file in files:
-            relative = file.relative_to(docs_root).as_posix()
-            if relative in _SKIPPED_DOCS:
-                continue
-            text = file.read_text(encoding='utf-8')
-            for match in _GUARANTEE_LINK.finditer(text):
-                found.append((relative, match.group(1)))
+        if not docs_root.is_dir():
+            return Err(DocsUnreadable(path=str(docs_root), cause='directory does not exist'))
+        for directory, dirs, files in docs_root.walk(on_error=_raise_os_error):
+            dirs.sort()
+            for name in sorted(files):
+                if not name.endswith(('.md', '.mdx')):
+                    continue
+                markdown_files += 1
+                file = directory / name
+                relative = file.relative_to(docs_root).as_posix()
+                if relative in _SKIPPED_DOCS:
+                    continue
+                text = file.read_text(encoding='utf-8')
+                for match in _GUARANTEE_LINK.finditer(text):
+                    found.append((relative, match.group(1)))
     except (OSError, UnicodeDecodeError) as error:
         return Err(DocsUnreadable(path=str(docs_root), cause=f'{type(error).__name__}: {error}'))
+    if markdown_files == 0:
+        return Err(DocsUnreadable(path=str(docs_root), cause='no markdown files found'))
     return Ok(tuple(found))
+
+
+def _evidenced_by_manifest(claims: Claims, manifest: Manifest) -> frozenset[str]:
+    id_to_guarantees: dict[str, set[str]] = {}
+    for entry in manifest.entries:
+        id_to_guarantees.setdefault(entry.id, set()).add(entry.guarantee)
+    cited: set[str] = set()
+    for claim in claims.claims:
+        for proof in claim.proofs.values():
+            cited.update(proof.tests)
+    for fault in claims.faults:
+        cited.update(fault.rows)
+    evidenced: set[str] = set()
+    for test_id in cited:
+        evidenced.update(id_to_guarantees.get(test_id, ()))
+    return frozenset(evidenced)
 
 
 def _check_allowlist(
     by_id: Mapping[str, Promise],
     claimed: frozenset[str],
+    evidenced: frozenset[str],
     unproven: Sequence[UnprovenEntry],
 ) -> list[TraceProblem]:
     found: list[TraceProblem] = []
@@ -210,6 +239,8 @@ def _check_allowlist(
             found.append(StaleAllowlistEntry(entry.id, f'status is {promise.status}, not released'))
         elif entry.id in claimed:
             found.append(StaleAllowlistEntry(entry.id, 'already claimed in guarantees.toml'))
+        elif entry.id in evidenced:
+            found.append(StaleAllowlistEntry(entry.id, 'already evidenced via manifest.toml in guarantees.toml'))
     return found
 
 
@@ -218,6 +249,7 @@ def trace_problems(
     claims: Claims,
     unproven: Sequence[UnprovenEntry],
     links: Sequence[tuple[str, str]],
+    manifest: Manifest,
 ) -> tuple[TraceProblem, ...]:
     """Every traceability violation across released promises, claims, allowlist, and docs links."""
     by_id = {promise.id: promise for promise in promises}
@@ -232,11 +264,12 @@ def trace_problems(
             if promise is None or promise.status == 'retired':
                 found.append(UnknownClaimPromise(claim.id, promise_id))
     claimed = frozenset(claimed_ids)
+    evidenced = _evidenced_by_manifest(claims, manifest)
     allowlisted = frozenset(entry.id for entry in unproven)
     for promise in promises:
-        if promise.status == 'released' and promise.id not in claimed and promise.id not in allowlisted:
+        if promise.status == 'released' and promise.id not in claimed and promise.id not in evidenced and promise.id not in allowlisted:
             found.append(ReleasedPromiseUnclaimed(promise.id))
-    found.extend(_check_allowlist(by_id, claimed, unproven))
+    found.extend(_check_allowlist(by_id, claimed, evidenced, unproven))
     claim_ids = frozenset(claim.id for claim in claims.claims)
     for path, anchor in links:
         if anchor not in claim_ids:

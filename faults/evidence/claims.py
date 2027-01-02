@@ -94,6 +94,8 @@ def _claim(item: Mapping[str, Any]) -> Claim:
     promises = _texts(item, 'promises')
     if not promises:
         raise ValueError(f'{item["id"]}: no promise id')
+    if repeated := sorted({name for name in promises if promises.count(name) > 1}):
+        raise ValueError(f'{item["id"]}: repeated promise ids {repeated}')
     proofs = {client: _client_proof(item[client.value]) for client in PROOF_CLIENTS if client.value in item}
     if not proofs:
         raise ValueError(f'{item["id"]}: no proof')
