@@ -66,7 +66,7 @@ A program writes the tables, the Proof Index and the results from one test run. 
 
 ## What Ran for This Page
 
-Every result of this page is from one run on GitHub: [53229942981](https://github.com/suleymanozkeskin/perennial/actions/runs/53229942981), on Ubuntu 24.04 with PostgreSQL 18. The Python and the TypeScript proofs ran with the release builds of these clients, and the fault rows with the release build of the Python client. The core and the Rust tests were compiled in the test profile. Each line of the table is one job of that run.
+The proofs run on GitHub, against PostgreSQL 18. The Python and the TypeScript proofs run with the release builds of these clients, and the fault rows with the release build of the Python client. The core and the Rust tests are compiled in the test profile.
 
 <!-- evidence: run -->
 
