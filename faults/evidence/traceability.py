@@ -50,6 +50,12 @@ class AllowlistUnreadable:
 
 
 @dataclass(frozen=True, slots=True)
+class DocsUnreadable:
+    path: str
+    cause: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReleasedPromiseUnclaimed:
     """A released promise has neither a claim nor an allowlist entry."""
 
@@ -171,18 +177,23 @@ def load_unproven(path: Path) -> Outcome[tuple[UnprovenEntry, ...], AllowlistUnr
     return Ok(parsed)
 
 
-def doc_guarantee_links(docs_root: Path) -> tuple[tuple[str, str], ...]:
+def doc_guarantee_links(docs_root: Path) -> Outcome[tuple[tuple[str, str], ...], DocsUnreadable]:
     """Every ``#guarantee-<id>`` link under ``docs_root``, excluding ``changelog.md``."""
+    if not docs_root.is_dir():
+        return Err(DocsUnreadable(path=str(docs_root), cause='directory does not exist'))
     found: list[tuple[str, str]] = []
-    files = sorted((*docs_root.rglob('*.md'), *docs_root.rglob('*.mdx')))
-    for file in files:
-        relative = file.relative_to(docs_root).as_posix()
-        if relative in _SKIPPED_DOCS:
-            continue
-        text = file.read_text(encoding='utf-8')
-        for match in _GUARANTEE_LINK.finditer(text):
-            found.append((relative, match.group(1)))
-    return tuple(found)
+    try:
+        files = sorted((*docs_root.rglob('*.md'), *docs_root.rglob('*.mdx')))
+        for file in files:
+            relative = file.relative_to(docs_root).as_posix()
+            if relative in _SKIPPED_DOCS:
+                continue
+            text = file.read_text(encoding='utf-8')
+            for match in _GUARANTEE_LINK.finditer(text):
+                found.append((relative, match.group(1)))
+    except (OSError, UnicodeDecodeError) as error:
+        return Err(DocsUnreadable(path=str(docs_root), cause=f'{type(error).__name__}: {error}'))
+    return Ok(tuple(found))
 
 
 def _check_allowlist(

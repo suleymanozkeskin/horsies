@@ -21,6 +21,7 @@ from faults.evidence.traceability import (
     AllowlistUnreadable,
     BrokenGuaranteeLink,
     ClaimWithoutPromises,
+    DocsUnreadable,
     Promise,
     ReleasedPromiseUnclaimed,
     StaleAllowlistEntry,
@@ -369,8 +370,17 @@ def test_a_broken_guarantee_doc_link_is_refused_and_changelog_is_skipped(tmp_pat
     (tmp_path / 'changelog.md').write_text('[old](#guarantee-gone)')
     (tmp_path / 'guide.md').write_text('[good](#guarantee-kept) [bad](#guarantee-gone)')
     links = doc_guarantee_links(tmp_path)
-    assert links == (('guide.md', 'kept'), ('guide.md', 'gone'))
-    assert trace_problems((Promise('L2', 'released'),), _claims(), (), links) == (BrokenGuaranteeLink('guide.md', 'gone'),)
+    assert isinstance(links, Ok)
+    assert links.value == (('guide.md', 'kept'), ('guide.md', 'gone'))
+    assert trace_problems((Promise('L2', 'released'),), _claims(), (), links.value) == (BrokenGuaranteeLink('guide.md', 'gone'),)
+
+
+def test_a_missing_docs_directory_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    missing = tmp_path / 'no-such-docs'
+    refused = doc_guarantee_links(missing)
+    assert isinstance(refused, Err) and isinstance(refused.error, DocsUnreadable)
+    assert main(['write', '--check', '--docs', str(missing)]) == 1
+    assert 'directory does not exist' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -388,6 +398,6 @@ def test_each_trace_problem_formats_a_non_empty_message(problem: TraceProblem) -
 
 
 def test_the_repository_promises_and_doc_links_trace_cleanly() -> None:
-    promises, claims, unproven = load_promises(PROMISES), load_claims(CLAIMS), load_unproven(UNPROVEN)
-    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok)
-    assert trace_problems(promises.value, claims.value, unproven.value, doc_guarantee_links(DOCS)) == ()
+    promises, claims, unproven, links = load_promises(PROMISES), load_claims(CLAIMS), load_unproven(UNPROVEN), doc_guarantee_links(DOCS)
+    assert isinstance(promises, Ok) and isinstance(claims, Ok) and isinstance(unproven, Ok) and isinstance(links, Ok)
+    assert trace_problems(promises.value, claims.value, unproven.value, links.value) == ()
