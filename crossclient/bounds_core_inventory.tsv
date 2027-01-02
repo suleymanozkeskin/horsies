@@ -1004,6 +1004,12 @@ core/store/src/history/identity/keys.rs	DOMAIN_WHOLE_LIMIT_KEY	&[u8]	b"perennial
 core/store/src/history/identity/keys.rs	DOMAIN_WORKFLOW_IDEMPOTENCY_KEY	&[u8]	b"perennial:0.9:idem:workflow"	no
 core/store/src/history/identity/keys.rs	IDEMPOTENCY_SCOPE_VERSION	i16	1	no
 core/store/src/history/identity/keys.rs	IDEMPOTENCY_WINDOW_MAX_DAYS	i64	30	no
+core/store/src/history/identity/placement_group.rs	BELOW_GROUP_MASK	u128	(1 << GROUP_SHIFT) - 1	no
+core/store/src/history/identity/placement_group.rs	GROUP_BITS	u32	12	no
+core/store/src/history/identity/placement_group.rs	GROUP_NUMBER_MASK	u128	(1 << GROUP_BITS) - 1	no
+core/store/src/history/identity/placement_group.rs	GROUP_SHIFT	u32	50	no
+core/store/src/history/identity/placement_group.rs	PLACEMENT_GROUP_COUNT	u16	1 << GROUP_BITS	no
+core/store/src/history/identity/uuid7.rs	COUNTER_START_MASK	u16	(1_u16 << 11) - 1	no
 core/store/src/history/identity/uuid7.rs	DOMAIN_SCHEDULE_FIRE_ID	&[u8]	b"perennial:0.9:schedule_fire_id"	no
 core/store/src/history/identity/uuid7.rs	MAX_AHEAD_MS	i64	MAX_CLIENT_CLOCK_SKEW_SECS * 1_000	no
 core/store/src/history/identity/uuid7.rs	MAX_COUNTER	u16	(1_u16 << 12) - 1	no
