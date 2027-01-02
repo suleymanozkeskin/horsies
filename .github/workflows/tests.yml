@@ -269,6 +269,7 @@ jobs:
           .github/scripts/test_generated_files_map.py
           .github/scripts/test_every_test_file_passed.py
           .github/scripts/test_typescript_unit_script.py
+          .github/scripts/test_rust_skill_table.py
 
       # The marked blocks of the guarantees page come from the claims (spec/model/guarantees.toml) and from the results of the
       # evidence run (faults/evidence/results.json). A claim with no passed result is refused.

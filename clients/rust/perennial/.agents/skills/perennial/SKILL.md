@@ -255,89 +255,92 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 
 <!-- generated: rust-names-table (clients/rust/scripts/gen_skill_table.py) -->
 
+Receivers: `app.*` = `Client`, `no_wait_app.*` = `attempt.app()` (`NoWaitApp`), `schedules.*` = `app.schedules()`, `queues.*` = `app.queues()`, `tasks.*` = `app.tasks()`, `limits.*` = `app.limits()`, `feed.*` = `app.feed()`, `ops.*` = `app.ops()`.
+
 | Call | Outcome enum | Reason set | Maybe type and reason | Repair |
 | --- | --- | --- | --- | --- |
 | `app.send` | `SendOutcome` | `SendReason` | `MaybeSent` (`LostReply`) | `app.repeat` |
-| `no_wait_app.send` | `SendOutcome` | `NoWaitSendReason` | `MaybeSent` (`LostReply`) | `app.repeat` |
+| `no_wait_app.send` | `SendOutcome` | `NoWaitSendReason` | `MaybeSent` (`LostReply`) | `attempt.app().repeat` |
 | `app.send_keyed` | `KeyedSendOutcome` | `KeyedSendReason` | `MaybeKeyedSent` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
-| `no_wait_app.send_keyed` | `KeyedSendOutcome` | `NoWaitKeyedSendReason` | `MaybeKeyedSent` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
+| `no_wait_app.send_keyed` | `KeyedSendOutcome` | `NoWaitKeyedSendReason` | `MaybeKeyedSent` (`LostReply<RepairBySameCall>`) | same call again, or `attempt.app().repeat` |
 | `app.send_batch` | `BatchSendOutcome` | `BatchSendReason` | `MaybeBatchSent` (`LostReply`) | `app.repeat` |
-| `no_wait_app.send_batch` | `BatchSendOutcome` | `NoWaitBatchSendReason` | `MaybeBatchSent` (`LostReply`) | `app.repeat` |
+| `no_wait_app.send_batch` | `BatchSendOutcome` | `NoWaitBatchSendReason` | `MaybeBatchSent` (`LostReply`) | `attempt.app().repeat` |
 | `app.send_batch_keyed` | `KeyedBatchSendOutcome` | `KeyedBatchSendReason` | `MaybeKeyedBatchSent` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
-| `no_wait_app.send_batch_keyed` | `KeyedBatchSendOutcome` | `NoWaitKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
+| `no_wait_app.send_batch_keyed` | `KeyedBatchSendOutcome` | `NoWaitKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`LostReply<RepairBySameCall>`) | same call again, or `attempt.app().repeat` |
 | `app.start` | `StartOutcome` | `StartReason` | `MaybeStarted` (`LostReply`) | `app.repeat` |
-| `no_wait_app.start` | `StartOutcome` | `NoWaitStartReason` | `MaybeStarted` (`LostReply`) | `app.repeat` |
+| `no_wait_app.start` | `StartOutcome` | `NoWaitStartReason` | `MaybeStarted` (`LostReply`) | `attempt.app().repeat` |
 | `app.start_keyed` | `KeyedStartOutcome` | `KeyedStartReason` | `MaybeKeyedStarted` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
-| `no_wait_app.start_keyed` | `KeyedStartOutcome` | `NoWaitKeyedStartReason` | `MaybeKeyedStarted` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
+| `no_wait_app.start_keyed` | `KeyedStartOutcome` | `NoWaitKeyedStartReason` | `MaybeKeyedStarted` (`LostReply<RepairBySameCall>`) | same call again, or `attempt.app().repeat` |
 | `app.start_batch` | `BatchStartOutcome` | `BatchStartReason` | `MaybeBatchStarted` (`LostReply`) | `app.repeat` |
-| `no_wait_app.start_batch` | `BatchStartOutcome` | `NoWaitBatchStartReason` | `MaybeBatchStarted` (`LostReply`) | `app.repeat` |
+| `no_wait_app.start_batch` | `BatchStartOutcome` | `NoWaitBatchStartReason` | `MaybeBatchStarted` (`LostReply`) | `attempt.app().repeat` |
 | `app.start_batch_keyed` | `KeyedBatchStartOutcome` | `KeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
-| `no_wait_app.start_batch_keyed` | `KeyedBatchStartOutcome` | `NoWaitKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
+| `no_wait_app.start_batch_keyed` | `KeyedBatchStartOutcome` | `NoWaitKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`LostReply<RepairBySameCall>`) | same call again, or `attempt.app().repeat` |
 | `app.signal` | `SignalOutcome` / `KeyedSignalOutcome` | `SignalReason` | `MaybeSignaled` (`LostReply`) / `MaybeKeyedSignaled` (`LostReply<RepairBySameCall>`) | no dedup key: `app.repeat`; dedup key: same call again, or `app.repeat` |
-| `no_wait_app.signal` | `SignalOutcome` / `KeyedSignalOutcome` | `NoWaitSignalReason` | `MaybeSignaled` (`LostReply`) / `MaybeKeyedSignaled` (`LostReply<RepairBySameCall>`) | no dedup key: `app.repeat`; dedup key: same call again, or `app.repeat` |
+| `no_wait_app.signal` | `SignalOutcome` / `KeyedSignalOutcome` | `NoWaitSignalReason` | `MaybeSignaled` (`LostReply`) / `MaybeKeyedSignaled` (`LostReply<RepairBySameCall>`) | no dedup key: `attempt.app().repeat`; dedup key: same call again, or `attempt.app().repeat` |
 | `app.signal_or_start` | `SignalOrStartOutcome` | `SignalOrStartReason` | `MaybeSignaledOrStarted` (`LostReply` / `LostReply<RepairBySameCall>`) | no dedup key: `app.repeat`; dedup key: same call again only |
-| `no_wait_app.signal_or_start` | `SignalOrStartOutcome` | `NoWaitSignalOrStartReason` | `MaybeSignaledOrStarted` (`LostReply` / `LostReply<RepairBySameCall>`) | no dedup key: `app.repeat`; dedup key: same call again only |
+| `no_wait_app.signal_or_start` | `SignalOrStartOutcome` | `NoWaitSignalOrStartReason` | `MaybeSignaledOrStarted` (`LostReply` / `LostReply<RepairBySameCall>`) | no dedup key: `attempt.app().repeat`; dedup key: same call again only |
 | `app.rerun.task` | `RerunOutcome` | `TaskRerunReason` | `MaybeRerun` (`LostReply`) | `app.repeat` |
 | `app.rerun.workflow` | `RerunOutcome` | `WorkflowRerunReason` | `MaybeRerun` (`LostReply`) | `app.repeat` |
 | `app.rerun_keyed.task` | `KeyedRerunOutcome` | `KeyedTaskRerunReason` | `MaybeKeyedRerun` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
 | `app.rerun_keyed.workflow` | `KeyedRerunOutcome` | `KeyedWorkflowRerunReason` | `MaybeKeyedRerun` (`LostReply<RepairBySameCall>`) | same call again, or `app.repeat` |
-| `app.repeat.send` | `SendOutcome` | `RepeatSendReason` | `MaybeSent` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_send` | `KeyedSendOutcome` | `RepeatKeyedSendReason` | `MaybeKeyedSent` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `no_wait_app.repeat.send` | `SendOutcome` | `NoWaitRepeatSendReason` | `MaybeSent` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.keyed_send` | `KeyedSendOutcome` | `NoWaitRepeatKeyedSendReason` | `MaybeKeyedSent` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.send_batch` | `BatchSendOutcome` | `RepeatBatchSendReason` | `MaybeBatchSent` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_send_batch` | `KeyedBatchSendOutcome` | `RepeatKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `no_wait_app.repeat.send_batch` | `BatchSendOutcome` | `NoWaitRepeatBatchSendReason` | `MaybeBatchSent` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.keyed_send_batch` | `KeyedBatchSendOutcome` | `NoWaitRepeatKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.start` | `StartOutcome` | `RepeatStartReason` | `MaybeStarted` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_start` | `KeyedStartOutcome` | `RepeatKeyedStartReason` | `MaybeKeyedStarted` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `no_wait_app.repeat.start` | `StartOutcome` | `NoWaitRepeatStartReason` | `MaybeStarted` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.keyed_start` | `KeyedStartOutcome` | `NoWaitRepeatKeyedStartReason` | `MaybeKeyedStarted` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.start_batch` | `BatchStartOutcome` | `RepeatBatchStartReason` | `MaybeBatchStarted` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_start_batch` | `KeyedBatchStartOutcome` | `RepeatKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `no_wait_app.repeat.start_batch` | `BatchStartOutcome` | `NoWaitRepeatBatchStartReason` | `MaybeBatchStarted` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.keyed_start_batch` | `KeyedBatchStartOutcome` | `NoWaitRepeatKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.signal` | `SignalOutcome` | `RepeatSignalReason` | `MaybeSignaled` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_signal` | `KeyedSignalOutcome` | `RepeatSignalReason` | `MaybeKeyedSignaled` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.signal_or_start` | `SignalOrStartOutcome` | `RepeatSignalOrStartReason` | `MaybeSignaledOrStarted` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.signal` | `SignalOutcome` | `NoWaitRepeatSignalReason` | `MaybeSignaled` (`MaybeReason`) | `app.repeat` |
-| `no_wait_app.repeat.keyed_signal` | `KeyedSignalOutcome` | `NoWaitRepeatSignalReason` | `MaybeKeyedSignaled` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `no_wait_app.repeat.signal_or_start` | `SignalOrStartOutcome` | `NoWaitRepeatSignalOrStartReason` | `MaybeSignaledOrStarted` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.rerun_task` | `RerunOutcome` | `RepeatTaskRerunReason` | `MaybeRerun` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_rerun_task` | `KeyedRerunOutcome` | `RepeatKeyedTaskRerunReason` | `MaybeKeyedRerun` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.repeat.rerun_workflow` | `RerunOutcome` | `RepeatWorkflowRerunReason` | `MaybeRerun` (`MaybeReason`) | `app.repeat` |
-| `app.repeat.keyed_rerun_workflow` | `KeyedRerunOutcome` | `RepeatKeyedWorkflowRerunReason` | `MaybeKeyedRerun` (`MaybeKeyedReason`) | same call again, or `app.repeat` |
-| `app.cancel.task` | `CommandOutcome` | `TaskCancelReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.cancel.task` | `CommandOutcome` | `NoWaitTaskCancelReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.cancel.workflow` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.cancel.workflow` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.pause` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.pause` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.resume` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.resume` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.unblock` | `CommandOutcome` | `UnblockReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.unblock` | `CommandOutcome` | `NoWaitUnblockReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.fail` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.fail` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.request_end` | `RequestEndOutcome` | `RequestEndReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.request_end` | `RequestEndOutcome` | `NoWaitRequestEndReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `app.move_to_version` | `VersionMoveOutcome` | `VersionMoveReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `no_wait_app.move_to_version` | `VersionMoveOutcome` | `NoWaitVersionMoveReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `schedules.create` | `ScheduleCreateOutcome` | `ScheduleCreateReason` | `MaybeScheduleCreated` (`LostReply`) | same command again (reads state) |
-| `schedules.change` | `ScheduleChangeOutcome` | `ScheduleChangeReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `schedules.remove` | `ScheduleChangeOutcome` | `ScheduleRemoveReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `schedules.pause` | `CommandOutcome` | `SchedulePauseReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `schedules.resume` | `CommandOutcome` | `SchedulePauseReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `schedules.fire` | `ScheduleFireOutcome` | `ScheduleFireReason` | `MaybeFired` (`LostReply`) | same command again (reads state) |
-| `queues.pause` | `CommandOutcome` | `QueueCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `queues.resume` | `CommandOutcome` | `QueueCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `tasks.run_alone` | `CommandOutcome` | `TaskCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `tasks.share_again` | `CommandOutcome` | `TaskCommandReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `limits.set_max_open` | `LimitSetMaxOpenOutcome` | `LimitSetMaxOpenReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `feed.register` | `FeedRegisterOutcome` | `FeedRegisterReason` | `MaybeReaderRegistered` (`LostReply`) | same call again |
-| `feed.unregister` | `FeedUnregisterOutcome` | `FeedUnregisterReason` | `MaybeReaderRemoved` (`LostReply`) | same call again |
-| `ops.drain_worker` | `CommandOutcome` | `WorkerDrainReason` | `MaybeApplied` (`LostReply`) | same command again (reads state) |
-| `ops.install_outbox` | `OutboxInstallOutcome` | `OutboxInstallReason` | - | none (no `Maybe`) |
+| `app.repeat.send` | `SendOutcome` | `RepeatSendReason` | `MaybeSent` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_send` | `KeyedSendOutcome` | `RepeatKeyedSendReason` | `MaybeKeyedSent` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.send` | `SendOutcome` | `NoWaitRepeatSendReason` | `MaybeSent` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.keyed_send` | `KeyedSendOutcome` | `NoWaitRepeatKeyedSendReason` | `MaybeKeyedSent` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.send_batch` | `BatchSendOutcome` | `RepeatBatchSendReason` | `MaybeBatchSent` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_send_batch` | `KeyedBatchSendOutcome` | `RepeatKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.send_batch` | `BatchSendOutcome` | `NoWaitRepeatBatchSendReason` | `MaybeBatchSent` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.keyed_send_batch` | `KeyedBatchSendOutcome` | `NoWaitRepeatKeyedBatchSendReason` | `MaybeKeyedBatchSent` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.start` | `StartOutcome` | `RepeatStartReason` | `MaybeStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_start` | `KeyedStartOutcome` | `RepeatKeyedStartReason` | `MaybeKeyedStarted` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.start` | `StartOutcome` | `NoWaitRepeatStartReason` | `MaybeStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.keyed_start` | `KeyedStartOutcome` | `NoWaitRepeatKeyedStartReason` | `MaybeKeyedStarted` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.start_batch` | `BatchStartOutcome` | `RepeatBatchStartReason` | `MaybeBatchStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_start_batch` | `KeyedBatchStartOutcome` | `RepeatKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.start_batch` | `BatchStartOutcome` | `NoWaitRepeatBatchStartReason` | `MaybeBatchStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.keyed_start_batch` | `KeyedBatchStartOutcome` | `NoWaitRepeatKeyedBatchStartReason` | `MaybeKeyedBatchStarted` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.signal` | `SignalOutcome` | `RepeatSignalReason` | `MaybeSignaled` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_signal` | `KeyedSignalOutcome` | `RepeatSignalReason` | `MaybeKeyedSignaled` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.signal_or_start` | `SignalOrStartOutcome` | `RepeatSignalOrStartReason` | `MaybeSignaledOrStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.signal` | `SignalOutcome` | `NoWaitRepeatSignalReason` | `MaybeSignaled` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.keyed_signal` | `KeyedSignalOutcome` | `NoWaitRepeatSignalReason` | `MaybeKeyedSignaled` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `no_wait_app.repeat.signal_or_start` | `SignalOrStartOutcome` | `NoWaitRepeatSignalOrStartReason` | `MaybeSignaledOrStarted` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `attempt.app().repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.rerun_task` | `RerunOutcome` | `RepeatTaskRerunReason` | `MaybeRerun` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_rerun_task` | `KeyedRerunOutcome` | `RepeatKeyedTaskRerunReason` | `MaybeKeyedRerun` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.rerun_workflow` | `RerunOutcome` | `RepeatWorkflowRerunReason` | `MaybeRerun` (`MaybeReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat`; on `OutcomeUnknowable`, cannot repeat |
+| `app.repeat.keyed_rerun_workflow` | `KeyedRerunOutcome` | `RepeatKeyedWorkflowRerunReason` | `MaybeKeyedRerun` (`MaybeKeyedReason`) | on `LostReply`, repeat original `Maybe` via `app.repeat` or call again; on `OutcomeUnknowable`, cannot repeat |
+| `app.cancel.task` | `CommandOutcome` | `TaskCancelReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.cancel.task` | `CommandOutcome` | `NoWaitTaskCancelReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.cancel.workflow` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.cancel.workflow` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.pause` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.pause` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.resume` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.resume` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.unblock` | `CommandOutcome` | `UnblockReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.unblock` | `CommandOutcome` | `NoWaitUnblockReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.fail` | `CommandOutcome` | `WorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.fail` | `CommandOutcome` | `NoWaitWorkflowCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.request_end` | `RequestEndOutcome` | `RequestEndReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.request_end` | `RequestEndOutcome` | `NoWaitRequestEndReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `app.move_to_version` | `VersionMoveOutcome` | `VersionMoveReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `no_wait_app.move_to_version` | `VersionMoveOutcome` | `NoWaitVersionMoveReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.create` | `ScheduleCreateOutcome` | `ScheduleCreateReason` | `MaybeScheduleCreated` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.change` | `ScheduleChangeOutcome` | `ScheduleChangeReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.remove` | `ScheduleChangeOutcome` | `ScheduleRemoveReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.pause` | `CommandOutcome` | `SchedulePauseReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.resume` | `CommandOutcome` | `SchedulePauseReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `schedules.fire` | `ScheduleFireOutcome` | `ScheduleFireReason` | `MaybeFired` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `queues.pause` | `CommandOutcome` | `QueueCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `queues.resume` | `CommandOutcome` | `QueueCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `tasks.run_alone` | `CommandOutcome` | `TaskCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `tasks.share_again` | `CommandOutcome` | `TaskCommandReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `limits.set_max_open` | `LimitSetMaxOpenOutcome` | `LimitSetMaxOpenReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `feed.register` | `FeedRegisterOutcome` | `FeedRegisterReason` | `MaybeReaderRegistered` (`LostReply<RepairBySameCall>`) | same call again |
+| `feed.unregister` | `FeedUnregisterOutcome` | `FeedUnregisterReason` | `MaybeReaderRemoved` (`LostReply<RepairBySameCall>`) | same call again |
+| `feed.acknowledge_and_read` | `FeedReadOutcome` | `FeedReadReason` | `MaybeAcknowledged` (`LostReply<RepairBySameCall>`) | same call again |
+| `ops.drain_worker` | `CommandOutcome` | `WorkerDrainReason` | `MaybeApplied` (`LostReply<RepairByReadingTheState>`) | same command again (reads state) |
+| `ops.install_outbox` | `OutboxInstallOutcome` | `OutboxInstallReason` | none | none (no `Maybe`) |
 
 <!-- generated end -->
 
