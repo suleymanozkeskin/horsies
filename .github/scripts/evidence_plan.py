@@ -52,19 +52,20 @@ class Proof:
 
 
 def claimed_ids(claims: Claims) -> set[str]:
-    """Every proof that the page names: the tests of the claims and the rows of the fault tables. Pure."""
-    tests = {test for claim in claims.claims for proof in claim.proofs.values() for test in proof.tests}
-    return tests | {row for fault in claims.faults for row in fault.rows}
+    """Every proof that the page names: the tests and rows of the claims and the rows of the fault tables. Pure."""
+    of_claims = {proof_id for claim in claims.claims for proof in claim.proofs.values() for proof_id in (*proof.tests, *proof.rows)}
+    return of_claims | {row for fault in claims.faults for row in fault.rows}
 
 
 def read_claimed_proofs(repository: Path) -> tuple[Proof, ...]:
     """The manifest entries of the claimed proofs, each once. Raises PlanError."""
-    claims, manifest_path = load_claims(repository / 'spec/model/guarantees.toml'), repository / 'faults/manifest.toml'
+    manifest_path = repository / 'faults/manifest.toml'
     manifest = load_manifest(manifest_path)
-    if isinstance(claims, Err):
-        raise PlanError(str(claims.error))
     if isinstance(manifest, Err):
         raise PlanError(manifest.error.message)
+    claims = load_claims(repository / 'spec/model/guarantees.toml', manifest.value)
+    if isinstance(claims, Err):
+        raise PlanError(str(claims.error))
     texts = manifest_path.read_text(encoding='utf-8').split('[[entry]]')[1:]
     wanted = claimed_ids(claims.value)
     found: dict[tuple[object, ...], Proof] = {}
