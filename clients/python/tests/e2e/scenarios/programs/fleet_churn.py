@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -35,13 +36,13 @@ STEP_LIMIT_NAME: Final = 'flt10_churn_steps'
 STEP_LIMIT_MAX_OPEN: Final = 4
 STEP_ATTEMPTS: Final = 5
 """Enough attempts for the step to survive a loss on each of the three killed workers."""
-STEP_WORK: Final = timedelta(seconds=6)
+STEP_WORK: Final = timedelta(seconds=int(os.environ.get('DIAG_WORK', '6')))
 WORKFLOW_DEADLINE: Final = timedelta(minutes=20)
 WAIT_WINDOW: Final = timedelta(minutes=10)
 SHARED_SEATS: Final = 2
 MIXED_ISOLATED: Final = 3
 ISOLATED_ONLY_CHILDREN: Final = 3
-STEP_QUEUE_CAP: Final = 2 * SHARED_SEATS + ISOLATED_ONLY_CHILDREN + 1
+STEP_QUEUE_CAP: Final = int(os.environ.get('DIAG_CAP', '8'))
 """One more than the seats that any three of the four workers have for the steps. A worker with a shared group has its async
 seats, and the worker with isolated children alone takes shared runs into its isolated seats. So each worker holds a step
 when the queue is full, also a worker that came later: a worker whose step ends can take the next one before the others."""

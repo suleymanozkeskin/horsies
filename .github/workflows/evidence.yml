@@ -62,10 +62,10 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 10
       matrix:
-        side: [{name: now, ref: aa9f806e74f90150300d55fcc00e66ec2c3e25b7}]
-        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        side: [{name: old, cap: 5, work: 4}, {name: new, cap: 8, work: 6}]
+        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -81,7 +81,7 @@ jobs:
           version: ${{ inputs.uv_version }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: wheel-${{ matrix.side.name }}
+          name: wheel-now
           path: dist
       - name: Install and start the servers as the evidence run does
         env:
@@ -99,6 +99,8 @@ jobs:
         working-directory: clients/python
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/postgres
+          DIAG_CAP: ${{ matrix.side.cap }}
+          DIAG_WORK: ${{ matrix.side.work }}
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/out"
