@@ -11,6 +11,10 @@
 #   within             the part that these files belong to: what reads that part reads them too. This part is for their other readers.
 #   reaches_no_target  why a change of it starts nothing.
 #   starts_everything  why a change of it starts every target.
+#   starts_every_job   why a change of it starts every job of a pull request.
+#   read_by_no_proof   why no proof of the guarantees page can depend on it. Such a file may differ between the commit that the
+#                      evidence run proved and the commit of a release tag (.github/scripts/evidence_still_holds.py). Every other file
+#                      of the repository is an input of every proof, so a part without this line costs a run and hides nothing.
 # [packages.<name>]  uses, tests_use: parts that a package compiles or reads, where its source does not name the files.
 # [targets.<name>]   a test, a guard or a generator.
 #   runs               the nodes that it compiles or starts, with everything that they use.
@@ -24,6 +28,11 @@
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   first_stage        a check of the first stage of a landing turn with this title.
 #   generator          a part of scripts/write_generated_files.sh with this name.
+# [jobs.<name>]      a job of .github/workflows/tests.yml. A pull request starts the jobs that its changed files need, by the reach of the
+#                    release run. Each target has a job, and each job of a full run stands here.
+#   targets            it runs when one of them is chosen. `@core` stands for the unit tests of each package below core/.
+#   builds_for         it makes what these jobs use, so it runs with each of them.
+# A changed file that the text of a job names starts that job too, such as a script that it calls. No rule is needed for it.
 # A file with no owner, or one that reaches no target, starts every target, and a test is red until a rule has it. The same test is red
 # for a pattern that matches no file any more.
 
@@ -83,10 +92,10 @@ crossclient-rust = { files = ["crossclient/cross_language/rust/"] }
 faults = { files = ["faults/"] }
 faults-rust = { files = ["faults/tier1/clients/rust/"] }
 faults-typescript = { files = ["faults/tier1/clients/typescript/"] }
-changelog = { files = ["CHANGELOG.md", "website/src/content/docs/changelog.md"] }
-website = { files = ["website/"] }
-rust-pages = { files = ["website/src/content/docs/rust/"] }
-typescript-pages = { files = ["website/src/content/docs/typescript/"] }
+changelog = { files = ["CHANGELOG.md", "website/src/content/docs/changelog.md"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+website = { files = ["website/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+rust-pages = { files = ["website/src/content/docs/rust/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+typescript-pages = { files = ["website/src/content/docs/typescript/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 # A test of the store compares this page and this fixture of the Python client with a setting of the core.
 pooler-page = { files = ["website/src/content/docs/troubleshooting/pgbouncer.md"], within = "website" }
 pooler-fixture = { files = ["clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini"], within = "python-live-tests" }
@@ -97,9 +106,13 @@ guarantees-page = { files = ["website/src/content/docs/concepts/guarantees.md"],
 # The agent skill of each client. It stands in the package. The Rust SKILL.md names table is generated from spec/model.
 # Its other readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, the program of
 # llms.txt, and a search of the Python unit tests through the texts of every client.
-python-skills = { files = ["clients/python/perennial/.agents/"] }
+python-skills = { files = ["clients/python/perennial/.agents/"], read_by_no_proof = "Instructions for a coding agent. The client copies them for a user, and no claimed proof does." }
 rust-skills = { files = ["clients/rust/perennial/.agents/"] }
-typescript-skills = { files = ["clients/typescript/perennial/.agents/"] }
+typescript-skills = { files = ["clients/typescript/perennial/.agents/"], read_by_no_proof = "Instructions for a coding agent. The client copies them for a user, and no claimed proof does." }
+# The README of each published package. One below core/ is not here: a test program of the worker compiles the README of the core.
+python-readme = { files = ["clients/python/README.md"], within = "python-client", read_by_no_proof = "The page of the package in its registry. The build takes it into the package as a text." }
+typescript-readmes = { files = ["clients/typescript/perennial/README.md", "clients/typescript/eslint-plugin/README.md"], within = "typescript-client", read_by_no_proof = "The page of the package in its registry. The build takes it into the package as a text." }
+rust-readmes = { files = ["clients/rust/perennial/README.md", "clients/rust/macros/README.md"], within = "perennial-engine", read_by_no_proof = "The page of the package in its registry. The build takes it into the package as a text." }
 rust-docs-check = { files = ["clients/rust/tests/docs-check/"] }
 deploy = { files = ["deploy/"] }
 tools = { files = ["tools/"] }
@@ -107,8 +120,8 @@ tools-rust = { files = ["tools/end-path-bench/rust/"] }
 scripts = { files = ["scripts/"] }
 ci-maps = { files = ["ci/"] }
 # Files of .github with a narrower place than their folder.
-ci-tests = { files = [".github/scripts/test_*"] }
-ci-commands = { files = [".github/workflows/tests.yml"] }
+ci-tests = { files = [".github/scripts/test_*"], read_by_no_proof = "It checks or publishes a commit. The evidence run starts nothing of it." }
+ci-commands = { files = [".github/workflows/tests.yml"], starts_every_job = "It says what each job does.", read_by_no_proof = "It checks or publishes a commit. The evidence run starts nothing of it." }
 ci-core-tests = { files = [".github/scripts/build-core-tests.sh", ".github/scripts/cargo-test.sh", ".github/scripts/contract-check.sh", ".github/scripts/require-tests.sh", ".github/scripts/run-core-tests.sh"] }
 ci-core-crates = { files = [".github/scripts/core_crates.py"] }
 ci-generated = { files = [".github/scripts/check-generated-files.sh"] }
@@ -137,8 +150,14 @@ files = [
 files = [".gitignore", ".gitattributes"]
 
 [parts.texts]
-files = ["README.md", "CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "LICENSE", "docs/"]
-reaches_no_target = "Texts for a reader on GitHub. No program of the repository depends on them."
+files = ["CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "docs/"]
+reaches_no_target = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
+read_by_no_proof = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
+
+# clients/python/README.md and clients/python/LICENSE are links to these two, so the wheel holds them.
+[parts.texts-of-the-wheel]
+files = ["README.md", "LICENSE"]
+read_by_no_proof = "The build takes them into the Python package as texts."
 
 [packages]
 perennial-engine = { uses = ["generated-defaults"], tests_use = ["rust-skills"] }
@@ -380,6 +399,8 @@ reads = ["spec-model", "spec-rust", "spec-rust-client", "spec-tools"]
 # --- The tests of the clients ---------------------------------------------------------------------------------------------------
 
 # test_docs_errors_reference.py searches the pages, the specification and the package of every client, with its skill files.
+[targets."the texts in the Python wheel"]
+reads = ["texts-of-the-wheel", "python-readme"]
 [targets."Python unit tests"]
 runs = ["running-python", "python-unit-tests"]
 reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "python-skills", "rust-skills", "typescript-skills", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
@@ -399,3 +420,49 @@ runs = ["running-typescript", "typescript-live-tests", "schema"]
 runs = ["running-typescript", "typescript-live-tests", "typescript-skills", "schema"]
 [targets."Rust client live tests"]
 runs = ["perennial-engine", "rust-live-tests", "rust-docs-check", "schema"]
+
+# --- The jobs of a pull request -----------------------------------------------------------------------------------------------------
+
+[jobs]
+contract-check = { targets = ["the contract of the schema: the notice channels, the functions and the stored forms", "the contract snapshot", "perennial-contract-check: unit tests"] }
+webui = { targets = ["the page and its committed build", "the build of the web UI"] }
+rust-fmt = { targets = ["the Rust code"] }
+rust-lint = { targets = ["the Rust code", "the licences of third-party code"] }
+outside-crates = { targets = ["the crates outside the workspace", "the Rust blocks of the docs pages and the skill files"] }
+core-tests-build = { builds_for = ["core-tests"] }
+core-tests = { targets = ["@core", "the metric labels and the text fields of the events", "the schema cases and the row rules"] }
+rust-e2e = { targets = ["Rust client live tests"] }
+rust-scenarios = { targets = ["Rust client live tests"] }
+python-wheel = { targets = ["the texts in the Python wheel"], builds_for = ["unit", "extension", "newest-pydantic", "python-integration", "showcase", "fault-manifest-resolve"] }
+extension = { targets = ["Python live tests", "perennial-python: unit tests"] }
+newest-pydantic = { targets = ["Python live tests"] }
+python-integration = { targets = ["Python live tests", "the skill examples of the Python client"] }
+showcase = { targets = ["Python live tests"] }
+fault-manifest-resolve = { targets = ["the unit tests of the fault harness", "first stage: the calls in the fault harness"] }
+typescript-addon = { builds_for = ["typescript", "typescript-e2e"] }
+typescript-e2e = { targets = ["TypeScript live tests"] }
+typescript-codegen = { targets = ["the generator of the TypeScript catalogs", "perennial-typescript-codegen: unit tests", "perennial-typescript: unit tests", "the catalogs of the TypeScript client"] }
+
+[jobs.rust]
+targets = [
+    "perennial-core-derive: unit tests", "perennial-core: unit tests", "perennial-outside-client: unit tests", "perennial-engine: unit tests", "perennial-derive: unit tests", "Rust client live tests",
+    "the public enums of the Rust client are exhaustive", "the scans of the source of the core", "the scans of the source of the core against an installed schema", "the statement layer of the core",
+]
+[jobs.unit]
+targets = [
+    "Python unit tests", "the Python tests of the changelog and the pages", "the files of the Python client", "the types of the Python client, its tools and its tests",
+    "the functions of the Python library that may raise", "the alerts and the dashboard against the metric catalog", "the guarantees page against its evidence", "the tests of the scripts",
+    "first stage: kein-slop", "first stage: the Python examples of the docs", "first stage: the bounds registry of the Python client",
+]
+[jobs.typescript]
+targets = [
+    "TypeScript unit tests", "the files of the TypeScript client", "the types of the TypeScript client, its tests and its examples", "Oxlint on the TypeScript client, its tests and its examples",
+    "the lint of the TypeScript client: dropped outcomes, thrown values and switch cases", "the skill examples of the TypeScript client", "first stage: the bounds registry of the TypeScript client",
+]
+[jobs.generated-files]
+targets = [
+    "the generated files", "the code sets and the defaults of the model", "the specification: rust/tools/gen_code_sets", "the Rust client: gen_code_sets", "the Rust client: gen_mirror",
+    "the inventory of the numeric constants", "the catalogs of the Python client", "the catalogs of the TypeScript client", "the wire answers and the refusals", "the event fixtures", "the contract of the web pages",
+    "the public surface of the core", "the snapshot of the metric catalog", "the outcomes of the wire answers", "perennial-codegen: unit tests", "first stage: the generated files of the Python client",
+    "first stage: the Python surface against the model", "first stage: the Rust surface against the model",
+]
