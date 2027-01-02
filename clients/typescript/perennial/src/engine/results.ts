@@ -91,42 +91,26 @@ export interface RunAlreadyEndedFacts {
   readonly endedAt: Instant | undefined;
 }
 
-/**
- * Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: reading `end` or `endedAt` of that
- * answer throws a `PerennialDefect` that names the missing fact. The missing member is not enumerable, so a log of the
- * answer does not throw.
- */
+/** Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: a missing `end` or `endedAt` throws a
+ * `PerennialDefect` that names the missing fact. */
 export function makeRunAlreadyEnded(facts: RunAlreadyEndedFacts): RunAlreadyEnded {
-  const answer = {
+  if (facts.end === undefined) {
+    throw new PerennialDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
+  }
+
+  if (facts.endedAt === undefined) {
+    throw new PerennialDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
+  }
+
+  return {
     kind: "RUN_ALREADY_ENDED",
     code: "RUN_ALREADY_ENDED",
     retry: "NEVER",
     subject: facts.subject,
     detail: facts.detail,
-  } as const;
-
-  const withEnd =
-    facts.end === undefined
-      ? Object.defineProperty(answer, "end", {
-          enumerable: false,
-          get(): never {
-            throw new PerennialDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
-          },
-        })
-      : Object.defineProperty(answer, "end", { enumerable: true, value: facts.end });
-
-  const withEndedAt =
-    facts.endedAt === undefined
-      ? Object.defineProperty(withEnd, "endedAt", {
-          enumerable: false,
-          get(): never {
-            throw new PerennialDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
-          },
-        })
-      : Object.defineProperty(withEnd, "endedAt", { enumerable: true, value: facts.endedAt });
-
-  // SAFETY: both members are defined above, by value or by a getter that throws.
-  return withEndedAt as unknown as RunAlreadyEnded;
+    end: facts.end,
+    endedAt: facts.endedAt,
+  };
 }
 
 /** `ok(value)`: the call worked, or the body ends with `value`. */
@@ -195,6 +179,12 @@ export function makeBatchItemRefused(item: number, cause: InvalidCall): BatchIte
     item,
     cause,
   };
+}
+
+/** The refusal of a batch array that has no item at the index `item`: a hole, or `undefined`. A skipped item would move
+ * the index of every later run and refusal. */
+export function missingBatchItem(call: "SEND_BATCH" | "START_BATCH", item: number): InvalidCall {
+  return makeInvalidCall("INPUT_REFUSED", call, `the batch has no item at index ${String(item)}`, "input");
 }
 
 /** What the core said about a write whose reply was lost: the stored call text (what `toText()` gives) and the run
@@ -436,6 +426,8 @@ function whyUnknownOf(why: WireJsonObject): WhyUnknown {
   switch (kind) {
     case "REPLY_LOST":
       return REPLY_LOST;
+    case "WORK_ENDED_WITH_NO_ANSWER":
+      return { kind };
     case "REPEAT_REFUSED_FIRST_MAY_ARRIVE":
       return { kind, refusal: refusedRepeatCode(why), finalFrom: recordInstant(why, "final_from") };
     case "REPEAT_REFUSED_FIRST_STILL_RUNS":
@@ -898,7 +890,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       return {
         kind: "FEED_GAP",
         code: "FEED_GAP",
-        retry: "NEVER",
+        retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
         lowestPosition: reqIdMakers().feedPosition(recordText(recordObject(p, "lowest_position"), "text")),
@@ -1163,7 +1155,9 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
 
     case "CHILD_STEP_KEPT_RUNNING":
     case "TRANSACTION_ALREADY_ABORTED":
-      // The core refuses no call with these codes: the first is how a step ended, the second is a cause of
+    case "SQLSTATE_NOT_CLASSIFIED":
+    case "CALLER_DRIVER_FAILED":
+      // The core refuses no call with these codes: the first is how a step ended, the others are causes of
       // `CALLER_TRANSACTION_FAILED`.
       throw new PerennialDefect(REFUSAL_SUBJECT, `core fact unknown: a call was refused with ${record.code}, which is no refusal of a call`);
   }

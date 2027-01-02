@@ -5,14 +5,18 @@
 //! The test needs the `tokio-postgres` feature and `PERENNIAL_TEST_DATABASE_URL`. Its database prefix is `PERENNIAL_TEST_DATABASE_PREFIX` (default `perennial_l3m_`).
 #![cfg(feature = "tokio-postgres")]
 
+use std::any::Any;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::task::Poll;
 use std::time::Duration;
 
 use perennial::sets::{TxBatchSendReason, TxSendReason};
 use perennial::{
-    AppDatabase, BatchItemRefused, BatchSendOutcome, CallerStatementCause, CallerTransactionFailed,
-    Client, Config, Database, Definitions, Execution, InvalidCallCode, NoError,
-    OutboxInstallOutcome, Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime,
-    TestSettings, WaitAnswer,
+    AppDatabase, BatchItemRefused, BatchSendOutcome, CallerConnection, CallerStatementCause,
+    CallerStatementError, CallerTransactionFailed, Client, Config, Database, Definitions,
+    DriverFailureCause, Execution, InvalidCallCode, NoError, OutboxInstallOutcome, Queue,
+    RelayWake, Retention, Retry, SqlState, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
     sets::{
         BatchSendReason, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
         TestRuntimeReason,
@@ -132,6 +136,262 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
                 }
             }
             drop(pg_tx);
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+/// What the driver of [`FailsOnce`] does with the first statement of a call.
+#[derive(Debug, Clone, Copy)]
+enum FirstAnswer {
+    /// It fails with this cause.
+    Fails(DriverFailureCause),
+    /// It gives one row with a cell that is no value of any type of the core.
+    UnreadableCell,
+}
+
+/// A connection that gives `first` for the first statement, and runs every later one.
+struct FailsOnce<'t, 'c> {
+    transaction: &'t mut tokio_postgres::Transaction<'c>,
+    first: Option<FirstAnswer>,
+}
+
+impl CallerConnection for FailsOnce<'_, '_> {
+    async fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
+        CallerConnection::execute(&mut *self.transaction, statement, params).await
+    }
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        match self.first.take() {
+            Some(FirstAnswer::Fails(cause)) => Err(CallerStatementError {
+                cause,
+                message: "the text of the driver".to_owned(),
+            }),
+            Some(FirstAnswer::UnreadableCell) => Ok(vec![vec![Some("no value".to_owned())]]),
+            None => CallerConnection::query(&mut *self.transaction, statement, params).await,
+        }
+    }
+}
+
+/// A driver that gives the row of the clock statement of a call twice: a statement of one row that every call in the
+/// caller's transaction runs.
+struct ClockRowTwice<'t, 'c> {
+    transaction: &'t mut tokio_postgres::Transaction<'c>,
+}
+
+impl CallerConnection for ClockRowTwice<'_, '_> {
+    async fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
+        CallerConnection::execute(&mut *self.transaction, statement, params).await
+    }
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        let mut rows = CallerConnection::query(&mut *self.transaction, statement, params).await?;
+        if statement.contains("perennial_clock_timestamp") {
+            let again = rows
+                .first()
+                .cloned()
+                .expect("the clock statement gives its row");
+            rows.push(again);
+        }
+        Ok(rows)
+    }
+}
+
+/// The answer of `call`, or the payload of the panic that it raised.
+async fn caught<F: Future>(call: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    let mut call = std::pin::pin!(call);
+    std::future::poll_fn(move |context| {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(context))) {
+            Ok(Poll::Ready(answer)) => Poll::Ready(Ok(answer)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    })
+    .await
+}
+
+/// A defect in a batch send: the row of its clock statement comes twice (a send of one item runs one statement of
+/// another shape). The core makes the transaction able only to roll back before it raises the defect, so a commit of
+/// the caller stores nothing, also not the row that the caller wrote before the send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_defect_in_a_send_leaves_the_caller_transaction_able_only_to_roll_back() {
+    let database = ScratchDatabase::create("caller_defect_rolls_back");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut session, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            session
+                .batch_execute("CREATE TABLE app_orders (id text PRIMARY KEY)")
+                .await
+                .expect("create the table of the caller");
+            let mut transaction = session.transaction().await.expect("begin");
+            transaction
+                .execute("INSERT INTO app_orders (id) VALUES ('row')", &[])
+                .await
+                .expect("the row of the caller");
+            let sent = {
+                let mut connection = ClockRowTwice {
+                    transaction: &mut transaction,
+                };
+                let mut caller = runtime.app().transaction(&mut connection);
+                let items = vec![
+                    EchoTask::call("first".to_owned()),
+                    EchoTask::call("second".to_owned()),
+                ];
+                caught(caller.now().send_batch(items)).await
+            };
+            assert!(
+                sent.is_err(),
+                "the second row of a one-row statement is a defect"
+            );
+            let after = transaction.execute("SELECT 1", &[]).await;
+            let aborted = after.expect_err("the transaction can only roll back");
+            assert_eq!(aborted.code().map(|code| code.code()), Some("25P02"));
+            // A commit of an aborted transaction rolls it back.
+            let _committed = transaction.commit().await;
+            let stored = session
+                .query_one(
+                    "SELECT (SELECT count(*) FROM app_orders), \
+                            (SELECT count(*) FROM perennial.perennial_task_runs)",
+                    &[],
+                )
+                .await
+                .expect("count the rows");
+            let stored: (i64, i64) = (stored.get(0), stored.get(1));
+            assert_eq!(stored, (0, 0), "nothing of the transaction is stored");
+            drop(session);
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+/// A server or a driver can fail a statement with a code that the catalogs do not have, or with none. The send answers
+/// a refusal that names it, and the transaction can only roll back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_transaction_can_only_roll_back()
+ {
+    let database = ScratchDatabase::create("caller_driver_failed");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut session, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            for (first, expected, in_the_detail) in [
+                (
+                    FirstAnswer::Fails(DriverFailureCause::RefusedByDatabase {
+                        sqlstate: SqlState::parse("26000").expect("a SQLSTATE"),
+                    }),
+                    CallerStatementCause::SqlstateNotClassified,
+                    "SQLSTATE 26000: ",
+                ),
+                (
+                    FirstAnswer::Fails(DriverFailureCause::ConnectionLost),
+                    CallerStatementCause::DatabaseConnectionLost,
+                    "the text of the driver",
+                ),
+                (
+                    FirstAnswer::Fails(DriverFailureCause::DriverFailed),
+                    CallerStatementCause::CallerDriverFailed,
+                    "the text of the driver",
+                ),
+                (
+                    FirstAnswer::UnreadableCell,
+                    CallerStatementCause::CallerDriverFailed,
+                    "",
+                ),
+            ] {
+                let mut transaction = session.transaction().await.expect("begin");
+                let refused = {
+                    let mut connection = FailsOnce {
+                        transaction: &mut transaction,
+                        first: Some(first),
+                    };
+                    let mut caller = runtime.app().transaction(&mut connection);
+                    caller.now().send(EchoTask::call("late".to_owned())).await
+                };
+                let Err(TxSendReason::CallerTransactionFailed(failed)) = refused else {
+                    panic!("{first:?}: expected a failed caller transaction, got {refused:?}");
+                };
+                assert_eq!(
+                    CallerStatementCause::from(failed.cause),
+                    expected,
+                    "{first:?}"
+                );
+                assert!(failed.detail.contains(in_the_detail), "{failed:?}");
+                let after = transaction.execute("SELECT 1", &[]).await;
+                let aborted = after.expect_err("the transaction can only roll back");
+                assert_eq!(
+                    aborted.code().map(|code| code.code()),
+                    Some("25P02"),
+                    "{first:?}"
+                );
+            }
+            drop(session);
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+/// The server ends the session of the transaction. The send meets the closed connection with its own statement and with
+/// the one that makes the transaction able only to roll back, and it answers a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_a_connection_that_the_server_ended_is_refused_as_a_lost_connection() {
+    let database = ScratchDatabase::create("caller_connection_ended");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut session, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let mut transaction = session.transaction().await.expect("begin");
+            transaction
+                .execute("SELECT pg_terminate_backend(pg_backend_pid())", &[])
+                .await
+                .expect_err("the session ends");
+            let refused = {
+                let mut caller = runtime.app().transaction(&mut transaction);
+                caller.now().send(EchoTask::call("late".to_owned())).await
+            };
+            let Err(TxSendReason::CallerTransactionFailed(failed)) = refused else {
+                panic!("expected a failed caller transaction, got {refused:?}");
+            };
+            assert_eq!(
+                CallerStatementCause::from(failed.cause),
+                CallerStatementCause::DatabaseConnectionLost
+            );
+            drop(transaction);
             connection_task.abort();
             Ok(())
         })

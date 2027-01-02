@@ -7,7 +7,7 @@ The durable function `e13p_held` blocks its isolated child past the wake-up time
 kills the child. Its worker has a wake-up crash limit of 1: the run is quarantined after that one wake-up, and the log
 line names the run and that wake-up.
 
-The worker apps set `Telemetry(logs=JSON)`.
+The worker apps set `Telemetry(logs=JSON)`. `app_statement_log` also sets `Database(log_statements=True)`.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def program() -> Program:
         await asyncio.sleep(SLOW_SLEEP.total_seconds())
         return perennial.Ok(LogOut(label=value.label, timed_out=False))
 
-    @perennial.durable_function('e13p_duty', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('e13p_duty', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def duty(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         match await ctx.run_step(slow, value):
             case perennial.Completed(done):
@@ -86,7 +86,7 @@ class HeldProgram:
 @functools.cache
 def held_program() -> HeldProgram:
     @perennial.durable_function(
-        'e13p_held', version=1, execution=Mode.ISOLATED.execution, deadline=WORKFLOW_DEADLINE
+        'e13p_held', version=1, execution=Mode.ISOLATED.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def held(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         _ = ctx
@@ -108,11 +108,15 @@ def _held_worker() -> perennial.Worker:
     )
 
 
-def _app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
+def _app(
+    definitions: perennial.Definitions, worker: perennial.Worker, *, log_statements: bool = False
+) -> perennial.AsyncPerennial:
     logging.getLogger().setLevel(logging.INFO)
     created = perennial.AsyncPerennial.create(
         definitions,
-        database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        database=perennial.Database(
+            url=environment.required_variable(ledger.DATABASE_URL_VARIABLE), log_statements=log_statements
+        ),
         worker=worker,
         telemetry=perennial.Telemetry(logs=perennial.LogFormat.JSON),
     )
@@ -124,6 +128,9 @@ def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             return _app(program().definitions, mixed_worker('e13p-worker', isolated=1, shared_seats=2))
+        case 'app_statement_log':
+            worker = mixed_worker('e13p-worker', isolated=1, shared_seats=2)
+            return _app(program().definitions, worker, log_statements=True)
         case 'app_isolated':
             return _app(held_program().definitions, _held_worker())
         case _:

@@ -9,25 +9,25 @@ use sqlx::{
 use uuid::Uuid;
 
 use crate::caller_adapter::{
-    format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
-    parse_pg_timestamptz, server_error_text,
+    format_pg_array_text_elem, parse_pg_array, parse_pg_bool, parse_pg_bytea, parse_pg_timestamptz,
+    pg_bytea_array_text, pg_bytea_text, server_error_text,
 };
-use crate::client::{CallerConnection, CallerStatementError};
+use crate::client::{CallerConnection, CallerStatementError, DriverFailureCause, SqlState};
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "the errors are the set of the sqlx crate, which can grow: an error that is no server answer and no lost connection has no SQLSTATE"
+    reason = "the errors are the set of the sqlx crate, which can grow: an error that is no server answer and no lost connection is a failure of the driver"
 )]
 fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
-    let sqlstate = match &err {
-        sqlx::Error::Database(db) => match db.code() {
-            Some(code) => code.into_owned(),
-            None => String::new(),
+    let cause = match &err {
+        sqlx::Error::Database(db) => match db.code().and_then(|code| SqlState::parse(&code).ok()) {
+            Some(sqlstate) => DriverFailureCause::RefusedByDatabase { sqlstate },
+            None => DriverFailureCause::DriverFailed,
         },
         sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
-            "08006".to_owned()
+            DriverFailureCause::ConnectionLost
         }
-        _ => String::new(),
+        _ => DriverFailureCause::DriverFailed,
     };
     let server_error = err
         .as_database_error()
@@ -36,7 +36,7 @@ fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
         Some(server) => server_error_text(server.message(), server.detail(), server.hint()),
         None => err.to_string(),
     };
-    CallerStatementError { sqlstate, message }
+    CallerStatementError { cause, message }
 }
 
 fn bind_arg(
@@ -46,11 +46,11 @@ fn bind_arg(
 ) -> Result<(), CallerStatementError> {
     let type_name = ty.map(TypeInfo::name).unwrap_or("TEXT");
     let parse_err = |msg: String| CallerStatementError {
-        sqlstate: String::new(),
+        cause: DriverFailureCause::DriverFailed,
         message: format!("sqlx adapter failed to bind {type_name} parameter: {msg}"),
     };
     let add_err = |err: Box<dyn std::error::Error + Send + Sync>| CallerStatementError {
-        sqlstate: String::new(),
+        cause: DriverFailureCause::DriverFailed,
         message: format!("sqlx adapter failed to encode {type_name} parameter: {err}"),
     };
     match type_name {
@@ -166,9 +166,9 @@ fn read_cell(
             .map_err(sqlx_err)?
             .map(|v| v.to_string()),
         "BYTEA" => row
-            .try_get::<Option<Vec<u8>>, _>(idx)
+            .try_get::<Option<&[u8]>, _>(idx)
             .map_err(sqlx_err)?
-            .map(|b| format!("\\x{}", hex_encode(&b))),
+            .map(pg_bytea_text),
         "UUID" => row
             .try_get::<Option<Uuid>, _>(idx)
             .map_err(sqlx_err)?
@@ -196,12 +196,7 @@ fn read_cell(
         "BYTEA[]" => row
             .try_get::<Option<Vec<Vec<u8>>>, _>(idx)
             .map_err(sqlx_err)?
-            .map(|vs| {
-                format_array(
-                    vs.iter()
-                        .map(|b| format_pg_array_text_elem(&format!("\\x{}", hex_encode(b)))),
-                )
-            }),
+            .map(|vs| pg_bytea_array_text(&vs)),
         "UUID[]" => row
             .try_get::<Option<Vec<Uuid>>, _>(idx)
             .map_err(sqlx_err)?

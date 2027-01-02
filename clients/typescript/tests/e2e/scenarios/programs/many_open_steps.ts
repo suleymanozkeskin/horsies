@@ -18,6 +18,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 import type { StepOutcome } from "../../../../perennial/src/sets.ts";
@@ -34,7 +35,7 @@ import {
 
 export const HELD = Queue("many_open_steps_held", { priority: 50 });
 
-/** One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/src/core/defaults.rs`, 64). */
+/** One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/model/src/core/defaults.rs`, 64). */
 export const STEPS = 65;
 
 /** The until bound of the wait: far above the scenario, so only the signal or the end of the run ends the wait. */
@@ -94,7 +95,7 @@ export function program(): Program {
     input: stepCount,
     output: stepCount,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [StopThem],
   });

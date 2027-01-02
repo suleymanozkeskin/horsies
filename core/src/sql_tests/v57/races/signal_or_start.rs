@@ -20,33 +20,34 @@ use uuid::Uuid;
 
 use super::harness::{count, run_lock_key, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, durable, pid_in, until_hour};
-use crate::broker::core_rows::{checkout_batch, execute_in, StatementLog};
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::keys::workflow_key_digest;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::send_types::SendOnce;
-use crate::db::{IsolationLevel, ParameterType, TypedStatement};
-use crate::workflow_engine::durable::recorded_calls::{
+use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
+use perennial_core_durable::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedSignalOrStart,
 };
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember};
-use crate::workflow_engine::durable::{
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember};
+use perennial_core_durable::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
 };
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_store::broker::core_rows::{checkout_batch, execute_in, StatementLog};
+use perennial_core_store::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
+use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
+use perennial_core_store::history::identity::keys::workflow_key_digest;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::{
     commit_signal_tx, prepare_signal_or_start, signal_or_start, signal_or_start_in_tx,
     PreparedSignalOrStart, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,
     SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalSendAnswer, SignalSender,
 };
-use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_store::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_store::workflow_engine::start_statement::StartWorkflowError;
 
 /// The durable function that makes recorded calls.
 const CALLER: &str = "dur.caller";
@@ -403,13 +404,16 @@ async fn a_call_that_waits_for_the_limit_key_lock_of_its_start_holds_no_key_row(
 // A repeat beside its first copy that still commits
 // ---------------------------------------------------------------------------
 
-/// What happens to the key row before the first copy commits.
+/// What happens before the repeat runs while the first copy is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyRowAtCommit {
     /// It names the run that the first copy started.
     NamesTheNewRun,
     /// It is gone, as after the run ended and the sweep deleted its key row.
     Deleted,
+    /// The workflow of the call is renamed in the registry so the repeat's
+    /// start check is refused before its root start lock.
+    WorkflowUnregistered,
 }
 
 /// Runs the first copy of `call` in a transaction of the test, which commits
@@ -447,6 +451,17 @@ async fn repeat_beside_its_first_copy(
                 .await
                 .expect("delete the key row");
             assert_eq!(deleted, 1, "the key row of the first copy");
+        }
+        KeyRowAtCommit::WorkflowUnregistered => {
+            let rename = format!(
+                "SET session_replication_role = replica; \
+                 UPDATE perennial.perennial_workflows SET name = 'dur.peer.gone' WHERE name = '{PEER}'; \
+                 RESET session_replication_role"
+            );
+            observer
+                .batch_execute(&rename)
+                .await
+                .expect("rename the workflow in the registry");
         }
     }
     let (repeat, ()) = tokio::join!(
@@ -502,6 +517,31 @@ async fn a_repeat_that_meets_the_new_run_of_its_first_copy_and_no_key_row_answer
     let call = app_call(&h, "in-flight-swept", 0);
     let repeat = repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::Deleted).await;
     assert_first_copy_found(&h, &call, &repeat).await;
+    h.teardown().await;
+}
+
+/// The workflow is unregistered while the first copy of a signal-or-start
+/// commits: the repeat's start check fails before its lock, waits on the root
+/// start lock of the first copy, and answers that copy instead of a final
+/// `WorkflowVersionNotRegistered`.
+#[tokio::test]
+async fn a_repeat_whose_workflow_is_unregistered_while_its_first_copy_commits_answers_that_copy() {
+    let h = fixture().await;
+    let call = app_call(&h, "in-flight-unregistered", 0);
+    let repeat =
+        repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::WorkflowUnregistered).await;
+    assert_first_copy_found(&h, &call, &repeat).await;
+    let other = app_call(&h, "after-unregister", 0);
+    let refused = repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, &other).await;
+    assert!(
+        matches!(
+            refused,
+            Err(SignalOrStartError::Start(
+                StartWorkflowError::WorkflowVersionNotRegistered { .. }
+            ))
+        ),
+        "a call with no first copy still gets WorkflowVersionNotRegistered: {refused:?}"
+    );
     h.teardown().await;
 }
 

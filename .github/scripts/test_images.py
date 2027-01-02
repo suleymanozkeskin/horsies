@@ -55,9 +55,9 @@ def test_the_users_of_the_copies_have_the_images_of_the_list() -> None:
     """The one digest of each listed image, and no other image of a listed name."""
     text = '\n'.join(file.read_text(encoding='utf-8') for file in USERS_OF_COPIES)
     # A shell step can name an image too, so this reads the whole text.
-    assert not re.search(r'(?<!horsies/)(?:postgres:(?:1[678]|\$)|python:3)|docker\.io/library/node|edoburu/pgbouncer|oven/bun:\d', text)
+    assert not re.search(r'(?<!perennial/)(?:postgres:(?:1[678]|\$)|python:3)|docker\.io/library/node|edoburu/pgbouncer|oven/bun:\d', text)
     pinned = r'((?:postgres|pgbouncer|bun|node|python):[\w.-]+)'
-    used = set(re.findall(rf'horsies/{pinned}@(sha256:[0-9a-f]{{64}})', text))
+    used = set(re.findall(rf'perennial/{pinned}@(sha256:[0-9a-f]{{64}})', text))
     used |= {(f'postgres:{tag}', digest) for tag, digest in re.findall(r'"(\d\d)":"\d\d@(sha256:[0-9a-f]{64})"', text)}
     used |= set(re.findall(rf'\["{pinned}", "(sha256:[0-9a-f]{{64}})"\]', text))
     assert used == {(f'{image["copy"].rpartition("/")[2]}:{image["tag"]}', image['digest']) for image in COPIES}

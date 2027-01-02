@@ -120,7 +120,7 @@ export const FEED_REGISTER_KEYS: OptionKeys<Parameters<Feed["register"]>[1]> = {
 export const FEED_READ_KEYS: OptionKeys<Parameters<Feed["acknowledgeAndRead"]>[1]> = { acknowledgeTo: true, maxWait: true };
 export const REGISTERED_WORKFLOW_KEYS: OptionKeys<Parameters<Ops["registeredWorkflow"]>[1]> = { version: true };
 export const REPLAY_TEST_KEYS: OptionKeys<Parameters<Ops["replayTest"]>[0]> = { maxRuns: true };
-export const WEB_UI_KEYS: OptionKeys<Parameters<Ops["webUi"]>[0]> = { allowCommands: true, traceLink: true, styleSheetUrl: true };
+export const WEB_UI_KEYS: OptionKeys<Parameters<Ops["webUi"]>[0]> = { access: true, allowCommands: true, traceLink: true, styleSheetUrl: true };
 
 export const OPEN_TASK_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["openTaskRuns"]>[0]> = {
   task: true, states: true, before: true,
@@ -176,9 +176,23 @@ export const NODE_CHILD_KEYS: OptionKeys<Parameters<GraphBuilder["child"]>[3]> =
 export const NODE_SIGNAL_KEYS: OptionKeys<Parameters<GraphBuilder["signalWait"]>[2]> = { waitsFor: true, until: true, matchKey: true };
 export const NODE_SLEEP_KEYS: OptionKeys<Parameters<GraphBuilder["sleep"]>[2]> = { waitsFor: true };
 
+const ITEM_KEYS_CACHE = new WeakMap<Readonly<Record<string, true>>, Readonly<Record<string, true>>>([
+  [SEND_KEYS, Object.freeze({ ...SEND_KEYS, input: true })],
+  [KEYED_SEND_KEYS, Object.freeze({ ...KEYED_SEND_KEYS, input: true })],
+  [START_KEYS, Object.freeze({ ...START_KEYS, input: true })],
+  [KEYED_START_KEYS, Object.freeze({ ...KEYED_START_KEYS, input: true })],
+]);
+
 /** The keys of one batch item: those of the options of its call, and `input`. */
 export function itemKeys(options: Readonly<Record<string, true>>): Readonly<Record<string, true>> {
-  return { ...options, input: true };
+  let cached = ITEM_KEYS_CACHE.get(options);
+
+  if (cached === undefined) {
+    cached = Object.freeze({ ...options, input: true });
+    ITEM_KEYS_CACHE.set(options, cached);
+  }
+
+  return cached;
 }
 
 /** An option that a call does not take. */
@@ -211,6 +225,6 @@ export function requireKnownOptions(call: string, options: object | undefined, k
   const unknown = unknownOption(options, known);
 
   if (unknown !== undefined) {
-    throw new PerennialDefect(call, unknown.message);
+    throw new PerennialDefect(call, `${unknown.code}: ${unknown.message}`);
   }
 }

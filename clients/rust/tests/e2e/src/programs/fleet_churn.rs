@@ -23,14 +23,19 @@ use crate::programs::common::{
 pub const RUNS: usize = 10;
 pub const STEPS_PER_RUN: u32 = 20;
 pub const SIGNALS_PER_RUN: usize = 2;
+pub const STEP_TASK_NAME: &str = "flt10_step";
 pub const STEP_LIMIT_NAME: &str = "flt10_churn_steps";
 pub const STEP_LIMIT_MAX_OPEN: u32 = 4;
-/// One more than the async seats of two workers. Three workers serve the steps,
-/// so each of them holds one when the queue is full, also a worker that came
-/// later: a worker whose step ends can take the next one before the others.
-pub const STEP_QUEUE_CAP: u32 = 2 * SHARED_SEATS + 1;
+/// One more than the seats that any three of the four workers have for the
+/// steps. A worker with a shared group has its async seats, and the worker with
+/// isolated children alone takes shared runs into its isolated seats. So each
+/// worker holds a step when the queue is full, also a worker that came later: a
+/// worker whose step ends can take the next one before the others. The steps of
+/// a killed worker keep their places until recovery ends them, and only for that
+/// time a live worker can hold none.
+pub const STEP_QUEUE_CAP: u32 = 2 * SHARED_SEATS + ISOLATED_ONLY_CHILDREN + 1;
 pub const STEP_ATTEMPTS: u32 = 5;
-pub const STEP_WORK: Duration = Duration::from_secs(4);
+pub const STEP_WORK: Duration = Duration::from_secs(6);
 pub const WAIT_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const SHARED_SEATS: u32 = 2;
 pub const MIXED_ISOLATED: u32 = 3;
@@ -86,7 +91,7 @@ pub struct FleetStep;
 
 #[perennial::task]
 impl Task for FleetStep {
-    const NAME: &'static str = "flt10_step";
+    const NAME: &'static str = STEP_TASK_NAME;
     type Input = StepIn;
     type Output = StepDone;
     type Error = NoError;

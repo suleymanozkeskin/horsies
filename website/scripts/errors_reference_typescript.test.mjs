@@ -119,6 +119,20 @@ describe("errors_reference_typescript.py", () => {
     expect(written).toContain("feed.acknowledgeAndRead: retention dropped unread events; resume from lowestPosition. |");
   });
 
+  test("--write takes the retry condition of a reason from the model, and --check refuses another one", () => {
+    const model = MODEL.replace('code = "FEED_GAP"\nretry = "NEVER"', 'code = "FEED_GAP"\nretry = "AFTER_CALL_CHANGE"')
+      .replace('code = "REASONCODE_A"\nretry = "NEVER"', 'code = "REASONCODE_A"\nretry = "BY_CALL"');
+    const stale = run("--write", PAGE).page;
+
+    expect(run("--check", stale, TYPES, { model }).status).toBe(1);
+
+    const written = run("--write", stale, TYPES, { model }).page;
+
+    expect(written).toContain("| `FeedGap` | from another list | `AFTER_CALL_CHANGE` |");
+    expect(written).toContain("| `REASONCODE_A` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` |");
+    expect(run("--check", written, TYPES, { model }).status).toBe(0);
+  });
+
   test("--check refuses a meaning that was changed on the page", () => {
     const changed = run("--write", PAGE).page.replace("The meaning of the model.", "Another meaning.");
     const checked = run("--check", changed);
@@ -136,7 +150,7 @@ describe("errors_reference_typescript.py", () => {
   });
 
   test("a reason of the model with no row on the page stops the program", () => {
-    const model = `${MODEL}\n[reason.New]\nmeaning = "A new one."\n`;
+    const model = `${MODEL}\n[reason.New]\nretry = "NEVER"\nmeaning = "A new one."\n`;
     const stopped = run("--check", PAGE, TYPES, { model });
 
     expect(stopped.status).toBe(2);

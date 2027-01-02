@@ -485,7 +485,18 @@ async fn a_panic_outside_of_the_future_of_a_database_step_body_ends_the_step_and
                 )
                 .run;
                 runtime.run_until_idle(200).await.expect("run");
-                let expected = format!("UNHANDLED_EXCEPTION|{text}");
+                // A panic of the encode of the output is not a panic of the body: it has its own code, and its text is
+                // the one of the Python and TypeScript clients.
+                let expected = match place {
+                    PanicPlace::EncodeOfTheOutput => {
+                        format!(
+                            "RESULT_ENCODE_RAISED|the encode of the returned value raised {text}"
+                        )
+                    }
+                    PanicPlace::ReadOfTheInput | PanicPlace::CallOfTheBody => {
+                        format!("UNHANDLED_EXCEPTION|{text}")
+                    }
+                };
                 match runtime.app().wait(&flow, Duration::ZERO).await {
                     Ok(WaitAnswer::Completed(ends)) => {
                         assert_eq!(ends, (expected.clone(), expected), "{place:?}");

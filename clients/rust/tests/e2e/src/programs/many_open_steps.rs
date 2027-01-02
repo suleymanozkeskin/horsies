@@ -18,7 +18,7 @@ use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, mixed_worker, sta
 
 pub const HELD: Queue = Queue::new("many_open_steps_held", 50);
 
-/// One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/src/core/defaults.rs`, 64).
+/// One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/model/src/core/defaults.rs`, 64).
 pub const STEPS: u32 = 65;
 
 /// The until bound of the wait: far above the scenario, so only the signal or the end of the run ends the wait.

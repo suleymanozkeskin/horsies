@@ -13,6 +13,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type ExecutionKind,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowContext,
@@ -148,7 +149,7 @@ export function program(mode: Mode, versions: readonly number[]): Program {
       input: h.object({ label: h.string() }),
       output: h.object({ label: h.string(), codeVersion: h.int() }),
       execution,
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       retention: RETENTION,
       signals: [Go],
     });
@@ -219,7 +220,7 @@ export function program(mode: Mode, versions: readonly number[]): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string(), codeVersion: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Begin],
   });

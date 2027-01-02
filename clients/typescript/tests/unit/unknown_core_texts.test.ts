@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 
 import { workerStopCauseOf } from "../../perennial/src/engine/app.ts";
 import { configProblemOf } from "../../perennial/src/engine/native_problems.ts";
-import { webVerdictsOf } from "../../perennial/src/engine/subsurfaces.ts";
+import { webVerdictsOf } from "../../perennial/src/engine/web_access.ts";
 
 const DEFECT = { name: "PerennialDefect" };
 
@@ -24,21 +24,25 @@ describe("the cause that stopped a worker", () => {
 });
 
 describe("the verdicts for a request of the web interface", () => {
-  for (const [access, allowCommands, view, act] of [
-    ["PUBLIC", true, "NOT_ASKED", "NOT_ASKED"],
-    ["VIEW", true, "ALLOWED", "NOT_ASKED"],
-    ["VIEW_REPORT_ACT", true, "ALLOWED", "ALLOWED"],
-    ["VIEW_REPORT_ACT", false, "ALLOWED", "REFUSED"],
-    ["VIEW_AND_ACT", true, "ALLOWED", "ALLOWED"],
-    ["VIEW_AND_ACT", false, "ALLOWED", "REFUSED"],
+  for (const [need, level, allowCommands, view, act] of [
+    ["PUBLIC", "NO_ACCESS", true, "NOT_ASKED", "NOT_ASKED"],
+    ["VIEW", "NO_ACCESS", true, "REFUSED", "NOT_ASKED"],
+    ["VIEW", "VIEW", true, "ALLOWED", "NOT_ASKED"],
+    ["VIEW_REPORT_ACT", "NO_ACCESS", true, "REFUSED", "NOT_ASKED"],
+    ["VIEW_REPORT_ACT", "VIEW", true, "ALLOWED", "REFUSED"],
+    ["VIEW_REPORT_ACT", "VIEW_AND_COMMAND", true, "ALLOWED", "ALLOWED"],
+    ["VIEW_AND_ACT", "NO_ACCESS", true, "REFUSED", "NOT_ASKED"],
+    ["VIEW_AND_ACT", "VIEW", true, "ALLOWED", "REFUSED"],
+    ["VIEW_AND_ACT", "VIEW_AND_COMMAND", true, "ALLOWED", "ALLOWED"],
+    ["VIEW_AND_ACT", "VIEW_AND_COMMAND", false, "ALLOWED", "REFUSED"],
   ] as const) {
-    it(`are ${view} to view and ${act} to act for ${access} with allowCommands ${String(allowCommands)}`, () => {
-      assert.deepEqual(webVerdictsOf(access, allowCommands), { view, act });
+    it(`are ${view} to view and ${act} to act for ${need} at ${level} with allowCommands ${String(allowCommands)}`, () => {
+      assert.deepEqual(webVerdictsOf(need, level, allowCommands), { view, act });
     });
   }
 
-  it("allow no command on a route whose access the client does not know", () => {
-    assert.throws(() => webVerdictsOf("MOON", true), DEFECT);
+  it("are none for a need that the client does not know", () => {
+    assert.throws(() => webVerdictsOf("MOON", "VIEW_AND_COMMAND", true), DEFECT);
   });
 });
 

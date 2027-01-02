@@ -46,7 +46,7 @@ async def _hurried_step(tx: perennial.AsyncCallerTransaction, how: str) -> peren
 
 
 @perennial.durable_function(
-    'uw_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+    'uw_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[str]:
     match await ctx.run_database_step(_hurried_step, how):

@@ -15,10 +15,13 @@ use crate::code_sets::*;
 use crate::definitions::{
     BuiltInCode, DefinitionRef, ExecutionKind, MatchKey, NoError, Signal, Value, WhenFull,
 };
+use crate::mirror::deploy_code_to_core;
 use crate::outcomes::StepError;
 use crate::reasons::*;
 use crate::run_ops::{RerunSource, StoredError};
 use crate::sealed::Sealed;
+use perennial_core::catalog::DeployCausePasses;
+use perennial_core::client::WorkerExitCode as CoreWorkerExitCode;
 use perennial_core::definitions::WorkflowForm as CoreWorkflowForm;
 use serde::de::DeserializeOwned;
 
@@ -33,14 +36,25 @@ pub type Timestamp = chrono::DateTime<chrono::Utc>;
 macro_rules! opaque_id {
     ($($(#[$doc:meta])* $name:ident: $core:ty;)*) => {$(
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[derive(Clone, PartialEq, Eq, Hash)]
         pub struct $name {
-            text: String,
+            core: $core,
         }
         impl $name {
-            /// The id of a core text form.
+            /// The id of a core text form (zero heap allocation for fixed-size ids).
             pub(crate) fn of_text_form(core: $core) -> $name {
-                $name { text: crate::link::text_of(core.to_text()) }
+                $name { core }
+            }
+            /// Encodes the opaque canonical text form on demand.
+            fn to_canonical_text(&self) -> String {
+                crate::link::text_of(self.core.to_text())
+            }
+        }
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("text", &self.to_canonical_text())
+                    .finish()
             }
         }
         impl FromStr for $name {
@@ -55,12 +69,12 @@ macro_rules! opaque_id {
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.text)
+                f.write_str(&self.to_canonical_text())
             }
         }
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.text)
+                serializer.serialize_str(&self.to_canonical_text())
             }
         }
         impl<'de> serde::Deserialize<'de> for $name {
@@ -76,16 +90,9 @@ macro_rules! opaque_id {
 macro_rules! id_that_a_call_takes {
     ($($name:ident: $core:ty;)*) => {$(
         impl $name {
-            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
-            /// back is a defect of this client.
+            /// The core text form of the id without base64/SHA-256 re-decoding.
             pub(crate) fn to_text_form(&self) -> $core {
-                match <$core>::parse(&self.text) {
-                    Ok(core) => core,
-                    Err(error) => crate::link::defect(
-                        stringify!($name).to_owned(),
-                        format!("a valid id did not parse back: {error}"),
-                    ),
-                }
+                self.core.clone()
             }
         }
     )*};
@@ -110,11 +117,63 @@ opaque_id! {
     ChildProcessIncidentId: ChildProcessIncidentIdText;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
     ChangeToken: ChangeTokenText;
-    /// The cursor of the next page of a list.
-    PageCursor: PageCursorText;
     /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it
     /// back. It marks the place to resume from, one position per event.
     FeedPosition: FeedPositionText;
+}
+
+/// The cursor of the next page of a list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PageCursor {
+    // The canonical text form: a list call passes it to the core as `&str`, with no second encoding.
+    text: String,
+}
+
+impl PageCursor {
+    pub(crate) fn of_text_form(core: PageCursorText) -> PageCursor {
+        PageCursor {
+            text: crate::link::text_of(core.to_text()),
+        }
+    }
+
+    pub(crate) fn to_text_form(&self) -> PageCursorText {
+        match PageCursorText::parse(&self.text) {
+            Ok(core) => core,
+            Err(error) => crate::link::defect(
+                "PageCursor".to_owned(),
+                format!("a valid id did not parse back: {error}"),
+            ),
+        }
+    }
+}
+
+impl FromStr for PageCursor {
+    type Err = InvalidCall<ParseInvalid>;
+    fn from_str(text: &str) -> Result<PageCursor, InvalidCall<ParseInvalid>> {
+        match PageCursorText::parse(text) {
+            Ok(core) => Ok(PageCursor::of_text_form(core)),
+            Err(error) => Err(crate::link::invalid_parse_text(&error)),
+        }
+    }
+}
+
+impl fmt::Display for PageCursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl serde::Serialize for PageCursor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PageCursor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        text.parse::<PageCursor>().map_err(serde::de::Error::custom)
+    }
 }
 
 id_that_a_call_takes! {
@@ -123,7 +182,6 @@ id_that_a_call_takes! {
     QuarantineId: QuarantineIdText;
     WorkerId: WorkerIdText;
     ChangeToken: ChangeTokenText;
-    PageCursor: PageCursorText;
     FeedPosition: FeedPositionText;
 }
 
@@ -2144,6 +2202,64 @@ pub struct QueueState {
     pub claimed: u64,
 }
 
+/// Why each attempt of a task runs alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunsAloneCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
+    /// An operator decided it, with this reason. Only `share_again` ends it.
+    SetByOperator { reason: String },
+}
+
+/// Where the attempts of a task run (`tasks().state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskState {
+    /// On the seats of its declared execution.
+    SharesProcess,
+    /// The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone
+    /// without a crash; its other attempts share a process.
+    OnTest { runs_left: u32, since: Timestamp },
+    /// Each attempt runs alone. A task that the engine found shares a process again when `runs_without_crash` reaches
+    /// 100; for `SetByOperator` it is 0 and is not counted.
+    RunsAlone {
+        cause: RunsAloneCause,
+        since: Timestamp,
+        runs_without_crash: u32,
+    },
+}
+
+/// Where the attempts of a task run since a [`FeedEvent::TaskPlacementChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskPlacementCode {
+    /// Each attempt runs alone.
+    RunsAlone,
+    /// The attempts share a process again.
+    SharesProcess,
+}
+
+/// Why the placement of a task changed ([`FeedEvent::TaskPlacementChanged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPlacementCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
+    /// An operator decided it, with this reason.
+    SetByOperator { reason: String },
+    /// 100 attempts of the task in sequence ran alone and ended without a crash.
+    RanWithoutCrash,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunLimitState {
@@ -2359,47 +2475,65 @@ pub struct RegisteredWorkflow {
 /// Why a worker process exited.
 ///
 /// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
-/// `ModuleImportFailed` 6, `UsageInvalid` 64.
+/// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
     ConfigInvalid,
     WorkerConfigMissing,
     DeploymentProblem,
-    DatabaseUnreachable,
+    /// A cause that may clear, for example a database that cannot be reached, a deadlock or a serialization
+    /// conflict. The code in the line on stderr tells which.
+    TransientError,
     SelfStoppedByLiveness,
     ModuleImportFailed,
+    /// The deployment refused the worker for a cause that can pass with no change of the deployment, for example an
+    /// older worker that still runs or a start hook that failed. Start the worker again.
+    DeploymentProblemMayClear,
     UsageInvalid,
+    /// A defect ended the worker (`EX_SOFTWARE` of sysexits.h), for example repeated defects of a child process slot:
+    /// the `worker` command caught the panic of `serve`. The settings were accepted. Start the worker again; when it
+    /// ends the same way again, a restart does not repair it: read the log.
+    WorkerDefect,
 }
 
 impl WorkerExitCode {
     /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
-    /// `UsageInvalid` 64. The numbers are the same in the three clients.
+    /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70 (from the table of the core). The numbers are
+    /// the same in the three clients.
     pub const fn number(self) -> u8 {
         match self {
             Self::Stopped => 0,
             Self::ConfigInvalid => 1,
             Self::WorkerConfigMissing => 2,
             Self::DeploymentProblem => 3,
-            Self::DatabaseUnreachable => 4,
+            Self::TransientError => 4,
             Self::SelfStoppedByLiveness => 5,
             Self::ModuleImportFailed => 6,
+            Self::DeploymentProblemMayClear => 9,
             Self::UsageInvalid => 64,
+            Self::WorkerDefect => CoreWorkerExitCode::WorkerDefect.number(),
         }
     }
 
-    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `DatabaseUnreachable`, a
-    /// deploy refusal is `DeploymentProblem`, a missing worker setting is `WorkerConfigMissing`. The match names every
+    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `TransientError`, a
+    /// deploy refusal is `DeploymentProblem`, or `DeploymentProblemMayClear` when its cause can pass with no change of
+    /// the deployment, a missing worker setting is `WorkerConfigMissing`. The match names every
     /// reason and every code of `serve`, so a new one fails the build.
     pub fn of_serve_reason(reason: &ServeReason) -> WorkerExitCode {
         match reason {
             ServeReason::InvalidCall(invalid) => match invalid.code {
                 ServeInvalid::WorkerConfigMissing => WorkerExitCode::WorkerConfigMissing,
             },
-            ServeReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
-            ServeReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+            ServeReason::DeployError(refused) => {
+                match deploy_code_to_core(DeployCode::from(refused.code)).cause_passes() {
+                    DeployCausePasses::WithNoChange => WorkerExitCode::DeploymentProblemMayClear,
+                    DeployCausePasses::AfterAChange => WorkerExitCode::DeploymentProblem,
+                }
+            }
+            ServeReason::TransientError(_) => WorkerExitCode::TransientError,
         }
     }
 }
@@ -2570,6 +2704,12 @@ pub enum WakeUpEndCode {
     /// due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with
     /// this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+    /// its end.
+    NotHeldByWorker,
+    /// The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// wake-up is blamed.
+    MemoryLimitAloneInFreshChildProcess,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
@@ -2795,6 +2935,13 @@ pub enum FeedEvent {
         item: Option<u32>,
         code: HeldCallRefusalCode,
         refused_at: Timestamp,
+    },
+    /// The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    /// `ChildProcessIncident` before it names the suspects.
+    TaskPlacementChanged {
+        task: String,
+        placement: TaskPlacementCode,
+        cause: TaskPlacementCause,
     },
 }
 
@@ -3068,9 +3215,10 @@ mod worker_exit_code_tests {
             (WorkerExitCode::ConfigInvalid, 1),
             (WorkerExitCode::WorkerConfigMissing, 2),
             (WorkerExitCode::DeploymentProblem, 3),
-            (WorkerExitCode::DatabaseUnreachable, 4),
+            (WorkerExitCode::TransientError, 4),
             (WorkerExitCode::SelfStoppedByLiveness, 5),
             (WorkerExitCode::ModuleImportFailed, 6),
+            (WorkerExitCode::DeploymentProblemMayClear, 9),
             (WorkerExitCode::UsageInvalid, 64),
         ];
         for (code, number) in numbers {
@@ -3091,6 +3239,11 @@ mod worker_exit_code_tests {
             subject: subject(),
             detail: "refused".to_owned(),
         });
+        let may_clear = ServeReason::DeployError(DeployError {
+            code: ServeDeploy::ChildStartHookFailed,
+            subject: subject(),
+            detail: "the hook failed".to_owned(),
+        });
         let transient = ServeReason::TransientError(TransientError {
             code: ServeTransient::DatabaseUnreachable,
             subject: subject(),
@@ -3105,8 +3258,12 @@ mod worker_exit_code_tests {
             WorkerExitCode::DeploymentProblem
         );
         assert_eq!(
+            WorkerExitCode::of_serve_reason(&may_clear),
+            WorkerExitCode::DeploymentProblemMayClear
+        );
+        assert_eq!(
             WorkerExitCode::of_serve_reason(&transient),
-            WorkerExitCode::DatabaseUnreachable
+            WorkerExitCode::TransientError
         );
     }
 

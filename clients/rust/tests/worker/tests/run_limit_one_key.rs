@@ -1,4 +1,4 @@
-//! A run limit keyed by an input field on a live v0.9 worker: a sent run and a durable step of one key value share the
+//! A run limit keyed by an input field on a live worker: a sent run and a durable step of one key value share the
 //! one place of the key, `limits.list_runs` by the key value finds both, and the step starts when the holder ends.
 //! Before, a durable step hashed the text of the key under the field name "key": it took a key of its own, ran beside
 //! the holder, and the list by key did not see it.

@@ -19,6 +19,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   Schedule,
   SchedulePattern,
@@ -101,7 +102,7 @@ export const neg8 = defineDurableFunction({
   input: batchInput,
   output: receipt,
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   // @ts-expect-error NEG 8: an end hook task takes the RunEndHookInput of its own workflow.
   endHooks: [EndHook.task(notify, { startWithin: Duration.hours(1) })],
 });
@@ -137,7 +138,7 @@ export const neg24b = Queue("bad", { priority: 1, cap: 10 });
 // @ts-expect-error NEG 24c: cluster cap is a Cap, never a bare number.
 export const neg24c: Cluster = { clusterCap: 500 };
 
-// @ts-expect-error NEG 26: a durable function declares its deadline (`null`: none).
+// @ts-expect-error NEG 26: a durable function declares its deadline (`RunDeadline.NO_DEADLINE`: none).
 export const neg26 = defineDurableFunction({ name: "neg26", version: 1, input: orderInput, output: receipt, execution: "SHARED_ASYNC" });
 
 export const neg31 = defineGraph({
@@ -148,7 +149,7 @@ export const neg31 = defineGraph({
   // @ts-expect-error NEG 31: a graph declares no errors.
   errors: [Declined],
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
 });
 
 export const neg36 = Schedule({
@@ -389,3 +390,16 @@ export function runOfAnAttemptIsAnId(attempt: Attempt): unknown {
   // @ts-expect-error NEG 121: a raw id is `runId`; a field `run` is a run ref.
   return attempt.run;
 }
+
+export async function startTakesALength(app: Perennial): Promise<void> {
+  // @ts-expect-error NEG 122: a start takes a length, or no `deadline` for the one of the version.
+  void (await app.start(batch, { tenantId: "t", orderIds: [] }, { deadline: null }));
+  // @ts-expect-error NEG 123: only a definition says that its runs have no deadline.
+  void (await app.start(batch, { tenantId: "t", orderIds: [] }, { deadline: RunDeadline.NO_DEADLINE }));
+}
+
+// @ts-expect-error NEG 124: no deadline has a name, `RunDeadline.NO_DEADLINE`.
+export const neg124 = defineDurableFunction({ name: "neg124", version: 1, input: orderInput, output: receipt, execution: "SHARED_ASYNC", deadline: null });
+
+// @ts-expect-error NEG 125: a definition names the kind of its deadline.
+export const neg125 = defineDurableFunction({ name: "neg125", version: 1, input: orderInput, output: receipt, execution: "SHARED_ASYNC", deadline: Duration.hours(1) });

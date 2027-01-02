@@ -20,19 +20,25 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::check::InvalidConfig;
-use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
-use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::database::{database_failure, driver_error_failure};
-use crate::refusal::{
-    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
-    Refusal, RefusalCode, RefusalKind, RefusalOf, RefusalSubject, SubjectTarget,
-};
 use crate::test_runtime::{
-    ClockError, RunUntilIdleError, StepError, StepFailure, TestRuntimeError,
+    ClockError, GuardRefusal, RunUntilIdleError, StepError, StepFailure, TestRuntimeError,
 };
+use perennial_core_db::db::SessionLockFailure;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
+    Refusal, RefusalCode, RefusalKind, RefusalSubject, SubjectTarget,
+};
+use perennial_core_operations::client_calls::refusal_of::database::{
+    connect_error_failure, database_failure, driver_error_failure,
+};
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::commands::refusal_sets::{
+    command_refusals, INFRASTRUCTURE_CODES, SERVICE_CODES,
+};
+use perennial_core_operations::operations::dispatch::refusal_of_failure;
+use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 
 /// The codes that `create` may answer.
 pub const CREATE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
@@ -44,7 +50,8 @@ pub const ADVANCE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
 pub const SERVICE_REFUSALS: &[RefusalCode] = SERVICE_CODES;
 
 /// The codes that `run_until_idle` may answer.
-pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] = refusal_set!(SERVICE_CODES; ItemLimitReached);
+pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] =
+    command_refusals!(SERVICE_CODES; ItemLimitReached);
 
 /// The site of every test runtime statement: the clock and the schema work
 /// repeat safely, so a lost reply reads as a lost read.
@@ -115,22 +122,39 @@ impl TestRuntimeError {
     }
 }
 
+/// The failure of the guard of the test database. A runtime that holds the
+/// database goes, so its answer is transient; a database failure answers its own
+/// cause. Pure.
+fn guard_failure(refusal: &GuardRefusal, site: &CallSite) -> Failure {
+    let detail = refusal.to_string();
+    let transient = |code| Failure::refused(RefusalKind::Transient(code), &detail);
+    match refusal {
+        GuardRefusal::IsProduction => {
+            invalid_url(InvalidCallCode::TestDatabaseIsProduction, &detail)
+        }
+        GuardRefusal::InUse => transient(TransientCode::TestDatabaseInUse),
+        GuardRefusal::LockNotTaken(SessionLockFailure::Connect(error)) => {
+            connect_error_failure(error, site)
+        }
+        GuardRefusal::LockNotTaken(SessionLockFailure::Statement { error, .. })
+        | GuardRefusal::StateNotRead(error) => driver_error_failure(error, site, &detail),
+        GuardRefusal::LockNotTaken(SessionLockFailure::TimedOut { .. }) => {
+            transient(TransientCode::DatabaseStatementTimedOut)
+        }
+        GuardRefusal::LockNotTaken(SessionLockFailure::Answer(_))
+        | GuardRefusal::StateMalformed { .. } => step_defect(&detail),
+    }
+}
+
 impl RefusalOf for TestRuntimeError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
             TestRuntimeError::InvalidConfig(_) => step_defect(&detail),
-            TestRuntimeError::DatabaseIsProduction(_) => {
-                invalid_url(InvalidCallCode::TestDatabaseIsProduction, &detail)
-            }
-            TestRuntimeError::DatabaseInUse(_) => {
-                invalid_url(InvalidCallCode::TestDatabaseInUse, &detail)
-            }
+            TestRuntimeError::DatabaseIsProduction(refusal)
+            | TestRuntimeError::DatabaseInUse(refusal)
+            | TestRuntimeError::Guard(refusal) => guard_failure(&refusal, site),
             TestRuntimeError::Connection(refused) => connection_failure(&refused, &detail),
-            TestRuntimeError::Guard(_) => Failure::refused(
-                RefusalKind::Transient(TransientCode::DatabaseUnreachable),
-                &detail,
-            ),
             TestRuntimeError::SchemaInstall(error) => error.failure(site),
             TestRuntimeError::Server { error, .. } => driver_error_failure(&error, site, &detail),
             TestRuntimeError::Pools(error) => error.failure(site),

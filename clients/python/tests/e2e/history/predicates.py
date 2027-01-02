@@ -89,9 +89,12 @@ LOSS_END_CODES: Final[frozenset[str]] = frozenset({
     'ATTEMPT_LOST_SEAT_DEFECT',
     'ATTEMPT_LOST_SEAT_START_TIMED_OUT',
     'ATTEMPT_LOST_SEAT_START_FAILED',
+    'ATTEMPT_LOST_BEFORE_BODY_START',
+    'ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED',
     'NEIGHBOUR_BLOCKED_LOOP',
     'NEIGHBOUR_STUCK',
 })
+"""The codes of `PROCESS_LOSS_CODES`, as texts: the history form holds no member of the package."""
 
 TERMINAL_STEP_STATES: Final[frozenset[str]] = frozenset({
     'SUCCEEDED',

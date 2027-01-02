@@ -17,6 +17,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -108,7 +109,7 @@ export function program(): Program {
     input: label,
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -118,7 +119,7 @@ export function program(): Program {
     input: label,
     output: windowOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Nudge],
   });
@@ -129,7 +130,7 @@ export function program(): Program {
     input: label,
     output: windowOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Nudge],
   });
@@ -140,7 +141,7 @@ export function program(): Program {
     input: label,
     output: windowOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Nudge],
   });
@@ -151,7 +152,7 @@ export function program(): Program {
     input: h.object({ label: h.string(), timeoutMs: h.int() }),
     output: windowOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Nudge],
   });

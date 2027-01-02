@@ -34,8 +34,9 @@ pub struct Done {
 }
 
 fn kill_own_process() -> ! {
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     // SAFETY: `kill` reads its two integer arguments only; the process kills itself.
-    let result = unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    let result = unsafe { libc::kill(own, libc::SIGKILL) };
     panic!("kill_self: the process outlived its own SIGKILL (kill returned {result})");
 }
 

@@ -16,14 +16,14 @@ CHILD_QUEUE = perennial.Queue('child_priority_flows', priority=20)
 
 
 @perennial.durable_function(
-    'child_priority_child', version=1, execution=perennial.Execution.SHARED, queue=CHILD_QUEUE, deadline=HOUR, retention=WEEK
+    'child_priority_child', version=1, execution=perennial.Execution.SHARED, queue=CHILD_QUEUE, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def child(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
     return perennial.Ok(x)
 
 
 @perennial.durable_function(
-    'child_priority_parent', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'child_priority_parent', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def parent(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
     perennial.ignore(await ctx.run_child(child, x, priority=1))

@@ -1,0 +1,25 @@
+[package]
+name = "perennial-core-store-scans"
+version.workspace = true
+# Tests only. No crate depends on it, and it is not published.
+publish = false
+edition = "2021"
+description = "The scans of the source of the core that need its store"
+license = "MIT"
+repository = "https://github.com/suleymanozkeskin/perennial"
+
+[[test]]
+name = "store_scans"
+path = "../tests/store_scans.rs"
+
+[dev-dependencies]
+perennial-core-store = { version = "0.10.0", path = "../store", features = ["test-support"] }
+perennial-core-telemetry = { version = "0.10.0", path = "../telemetry" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-postgres = "=0.7.18"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", default-features = false }
+toml = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

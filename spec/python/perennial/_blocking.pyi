@@ -9,8 +9,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from ._app import (
-    AppDatabase, AsgiApp, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter, Scheduler, SendItem,
-    StartItem, StatementAnswer, Telemetry, ValueCodec, Worker, WorkerStopped,
+    AppDatabase, AsgiApp, CloseOutcome, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter,
+    Scheduler, SendItem, StartItem, StatementAnswer, Telemetry, ValueCodec, WebAccess, Worker, WorkerStopped,
 )
 from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
@@ -56,9 +56,9 @@ from ._outcomes import (
     ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome,
     ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome,
     ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome,
-    StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
-    TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome,
-    WorkflowRerunOutcome, WorkflowRunReadOutcome,
+    StepOutcome, StopRequested, TaskCancelOutcome, TaskCommandOutcome, TaskRerunOutcome, TaskStateReadOutcome,
+    TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome,
+    WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyCallAgain, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -109,12 +109,12 @@ class CallsNow:
     ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -153,12 +153,12 @@ class CallsAfterCommit:
     ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -252,22 +252,22 @@ class OutboxCallsAfterCommit:
     ) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -409,6 +409,17 @@ class Queues:
     def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
+class Tasks:
+    """Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone."""
+    def state(self, name: str) -> TaskStateReadOutcome:
+        """`SharesProcess`, `OnTest` or `RunsAlone`."""
+    def run_alone(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now go
+        on where they are."""
+    def share_again(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """The attempts of the task share a process again, and nothing is known against it. For use after a repair."""
+
+@final
 class Limits:
     def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
@@ -461,15 +472,16 @@ class Ops:
         handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
         call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
+        self, *, access: WebAccess, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        """The monitoring web UI as an ASGI app. `access` says who reaches it. `allow_commands=False`: read only, whatever
+        `access` grants. `trace_link` links the trace id in a
         task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 class NoWaitApp:
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
-    `Perennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The
-    bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
+    `Perennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The app
+    repeats a lost write within its `give_up_after`. A call of `attempt.app` is one try, and it commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
@@ -493,22 +505,22 @@ class NoWaitApp:
         """Sends 1 to 1,000 keyed items in one transaction."""
     @overload
     def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -694,15 +706,17 @@ class Perennial(NoWaitApp):
         Two bounds are defects (`PerennialDefect`), as the call has no refusal for them: a negative bound, and a bound above
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
-    def close(self) -> None:
+    def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
         after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-        has connections of its own: the calls of its running attempts go on."""
+        has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> Schedules: ...
     @property
     def queues(self) -> Queues: ...
+    @property
+    def tasks(self) -> Tasks: ...
     @property
     def limits(self) -> Limits: ...
     @property
@@ -727,22 +741,22 @@ class Perennial(NoWaitApp):
     ) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -1183,7 +1197,7 @@ class WorkflowContext:
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     def run_child[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildOutcome[T, E]:
@@ -1193,19 +1207,19 @@ class WorkflowContext:
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     def run_child[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, priority: int | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ..., priority: int | None = None,
         end_hooks: Sequence[EndHook] = (), among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildOutcome[T]: ...
     @overload
     def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta = ..., priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta = ..., priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
@@ -1221,22 +1235,22 @@ class WorkflowContext:
     ) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload

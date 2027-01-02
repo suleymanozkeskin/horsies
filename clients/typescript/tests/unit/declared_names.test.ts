@@ -14,10 +14,10 @@ import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
 import { declarationAt, declarationReader, type Declaration, type ReadSource } from "../../perennial/src/check/declared_names.ts";
 import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import { readSourceFile } from "../../perennial/src/engine/source_text.ts";
-import { check, defineDurableFunction, Definitions, defineTask, Duration, h, ignore, implement, ok } from "../../perennial/src/index.ts";
+import { check, defineDurableFunction, Definitions, defineTask, Duration, h, ignore, implement, ok, RunDeadline } from "../../perennial/src/index.ts";
 
 const COMMON = { input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) } as const;
-const FLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: null } as const;
+const FLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE } as const;
 
 // ---- one declaration in a text; `¦` stands at the position that the runtime gives
 
@@ -201,9 +201,9 @@ describe("the targets of a durable body", () => {
 
     writeFileSync(
       file,
-      `import{defineTask as s,defineDurableFunction as d,Definitions as D,implement as i,Duration as T,h as u,ok as k}from${JSON.stringify(perennial)};` +
+      `import{defineTask as s,defineDurableFunction as d,Definitions as D,implement as i,Duration as T,RunDeadline as R,h as u,ok as k}from${JSON.stringify(perennial)};` +
         `var r={${common},timeout:T.seconds(5)},c=s({name:"send_email",...r}),e=s({name:"send_email_v2",...r}),t={charge:s({name:"charge_card",...r})},` +
-        `p=d({name:"minified_flow",version:1,${common},deadline:null}),` +
+        `p=d({name:"minified_flow",version:1,${common},deadline:R.NO_DEADLINE}),` +
         `m=D({tasks:[c,e,t.charge].map((n)=>i(n,async(o,x)=>k(x))),workflows:[i(p,async(o,n)=>(await o.runStep(e,n),await o.runStep(t.charge,n),k(n)))]});` +
         `export{m as definitions};\n`,
     );

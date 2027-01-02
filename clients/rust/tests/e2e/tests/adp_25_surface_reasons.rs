@@ -2514,7 +2514,7 @@ async fn surface_02_every_held_call_text_parses_to_its_held_variant() {
 }
 
 /// Every call name. The match of [`listed`] fails the build when `CallName` gets a name that this list has not.
-const CALL_NAMES: [CallName; 65] = [
+const CALL_NAMES: [CallName; 68] = [
     CallName::Send,
     CallName::SendBatch,
     CallName::Start,
@@ -2560,6 +2560,9 @@ const CALL_NAMES: [CallName; 65] = [
     CallName::QueueState,
     CallName::PauseQueue,
     CallName::ResumeQueue,
+    CallName::TaskState,
+    CallName::RunTaskAlone,
+    CallName::ShareTaskAgain,
     CallName::SetMaxOpen,
     CallName::LimitState,
     CallName::LimitRuns,
@@ -2629,6 +2632,9 @@ fn listed(name: CallName) -> bool {
         | CallName::QueueState
         | CallName::PauseQueue
         | CallName::ResumeQueue
+        | CallName::TaskState
+        | CallName::RunTaskAlone
+        | CallName::ShareTaskAgain
         | CallName::SetMaxOpen
         | CallName::LimitState
         | CallName::LimitRuns
@@ -2707,7 +2713,7 @@ impl Task for RefusedRetry {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn surface_02_call_name_enum_and_live_subject_calls() {
-    assert_eq!(CALL_NAMES.iter().copied().collect::<HashSet<_>>().len(), 65);
+    assert_eq!(CALL_NAMES.iter().copied().collect::<HashSet<_>>().len(), 68);
     assert!(CALL_NAMES.iter().copied().all(listed));
 
     let (mut scenario, worker, app) = begin("surface02_call_names", Program::SurfaceReasons).await;

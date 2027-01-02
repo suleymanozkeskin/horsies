@@ -9,6 +9,7 @@ import {
   Definitions,
   Duration,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -38,7 +39,7 @@ const child = (name: string) =>
     input: h.none(),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     queue: QUEUE,
   });
 
@@ -84,7 +85,7 @@ const flow = defineDurableFunction({
   input: h.object({ form: h.string(), inTheList: h.bool() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   otherTargets: [byRoad, bySea, byAir, bookRoad, bookSea, bookAir, roadFlow, seaFlow, airFlow],
 });
@@ -95,7 +96,7 @@ const graph = defineGraph({
   input: h.bool(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   otherTargets: [byAir, airFlow],
 });

@@ -11,6 +11,7 @@ import pytest
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import IDLE_IN_TRANSACTION_SESSION_TIMEOUT, Workers
+from tests.e2e.scenarios.topology import transactions_through_the_pool
 
 
 @dataclass(frozen=True)
@@ -32,5 +33,7 @@ def scenario(tmp_path: pathlib.Path) -> Iterator[Scenario]:
     finally:
         problems = workers.close()
         print(workers.tails())
+        through_the_pool = transactions_through_the_pool(url)
         drop_temp_database(admin_url, name)
     assert problems == [], problems
+    assert through_the_pool is None or through_the_pool > 0, 'the pool carried no transaction of this scenario: its apps went around the pool'

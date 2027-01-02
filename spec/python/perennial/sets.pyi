@@ -3,6 +3,9 @@
 # the answers of held calls (`HeldSendAnswer`) and the codes of each reason (`SendDeploy`). A program names one of them to
 # type a value that it passes on. The classes that it matches (`Sent`, `NotSent`) are in the root.
 
+from ._app import (
+    CloseOutcome as CloseOutcome,
+)
 from ._codes import (
     ApplyRefusedDeploy as ApplyRefusedDeploy,
     ApplyRefusedInvalid as ApplyRefusedInvalid,
@@ -128,6 +131,7 @@ from ._codes import (
     RecordedSignalInvalid as RecordedSignalInvalid,
     RecordedSignalOrStartInvalid as RecordedSignalOrStartInvalid,
     RecordedValueInvalid as RecordedValueInvalid,
+    RecordedVersionMoveDeploy as RecordedVersionMoveDeploy,
     RecordedVersionMoveInvalid as RecordedVersionMoveInvalid,
     RepeatBatchSendDeploy as RepeatBatchSendDeploy,
     RepeatBatchSendInvalid as RepeatBatchSendInvalid,
@@ -206,12 +210,18 @@ from ._codes import (
     StepEndCancel as StepEndCancel,
     StepEndDeadline as StepEndDeadline,
     StepEndFailure as StepEndFailure,
+    TaskCommandDeploy as TaskCommandDeploy,
+    TaskCommandInvalid as TaskCommandInvalid,
+    TaskCommandTransient as TaskCommandTransient,
     TaskRerunDeploy as TaskRerunDeploy,
     TaskRerunInvalid as TaskRerunInvalid,
     TaskRerunTransient as TaskRerunTransient,
     TaskRunEndCancel as TaskRunEndCancel,
     TaskRunEndDeadline as TaskRunEndDeadline,
     TaskRunEndFailure as TaskRunEndFailure,
+    TaskStateReadDeploy as TaskStateReadDeploy,
+    TaskStateReadInvalid as TaskStateReadInvalid,
+    TaskStateReadTransient as TaskStateReadTransient,
     TestClockAdvanceDeploy as TestClockAdvanceDeploy,
     TestClockAdvanceInvalid as TestClockAdvanceInvalid,
     TestClockAdvanceTransient as TestClockAdvanceTransient,
@@ -400,7 +410,9 @@ from ._outcomes import (
     StateReadOutcome as StateReadOutcome,
     StepOutcome as StepOutcome,
     TaskCancelOutcome as TaskCancelOutcome,
+    TaskCommandOutcome as TaskCommandOutcome,
     TaskRerunOutcome as TaskRerunOutcome,
+    TaskStateReadOutcome as TaskStateReadOutcome,
     TaskWaitOutcome as TaskWaitOutcome,
     TokenChangeWaitOutcome as TokenChangeWaitOutcome,
     TokenPublishedWaitOutcome as TokenPublishedWaitOutcome,

@@ -10,6 +10,7 @@
 
 import {
   Retry,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineTask,
@@ -107,7 +108,7 @@ export function program(): Program {
     input: h.object({ members: h.int() }),
     output: h.object({ numbers: h.array(h.int()) }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

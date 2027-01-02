@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback, NotRunCause};
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
+use crate::values::js_bytes::JsBytes;
 
 /// One typed parameter sent to JS for a `CallerStatement`.
 #[napi(object)]
@@ -49,20 +50,22 @@ pub struct NativeCallerStatement {
 }
 
 /// One typed cell settled by JS for a `CallerRow`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeCallerCell {
     pub is_null: bool,
     pub bool_value: Option<bool>,
     pub int_value: Option<BigInt>,
     pub text_value: Option<String>,
-    pub bytes_value: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub bytes_value: Option<JsBytes>,
     pub int_array: Option<Vec<BigInt>>,
     pub text_array: Option<Vec<String>>,
-    pub bytes_array: Option<Vec<Uint8Array>>,
+    #[napi(ts_type = "Array<Uint8Array>")]
+    pub bytes_array: Option<Vec<JsBytes>>,
 }
 
 /// Answer settled by JS after executing one `CallerStatement`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeCallerAnswer {
     pub ok: bool,
     pub rows_affected: Option<BigInt>,
@@ -304,15 +307,11 @@ fn decode_caller_answer(
             };
             Ok(CallerResult::Affected(count))
         }
+        // The rule of the core: only the one row is read.
         RowShape::One => {
-            let mut rows = decode_rows(answer.rows.unwrap_or_default(), columns)?;
-            if rows.len() != 1 {
-                return Err(driver_err(&format!(
-                    "expected 1 row for RowShape::One, got {}",
-                    rows.len()
-                )));
-            }
-            Ok(CallerResult::One(rows.remove(0)))
+            CallerResult::of_one_row_statement(answer.rows.unwrap_or_default(), |row| {
+                decode_row(row, columns)
+            })
         }
         RowShape::AtMost(bound) => {
             let rows = decode_rows(answer.rows.unwrap_or_default(), columns)?;
@@ -329,20 +328,31 @@ fn decode_rows(
 ) -> Result<Vec<CallerRow>, JsDriverError> {
     let mut out = Vec::with_capacity(raw_rows.len());
     for raw_row in raw_rows {
-        if raw_row.len() != columns.len() {
-            return Err(driver_err(&format!(
-                "expected {} columns, got {}",
-                columns.len(),
-                raw_row.len()
-            )));
-        }
-        let mut values = Vec::with_capacity(columns.len());
-        for (cell, col) in raw_row.into_iter().zip(columns.iter()) {
-            values.push(decode_cell(cell, col.value_type)?);
-        }
-        out.push(CallerRow::new(values));
+        out.push(decode_row(raw_row, columns)?);
     }
     Ok(out)
+}
+
+/// One row of cells, read by the column types of `columns`.
+///
+/// Errors: a driver error for another count of cells than columns, and for a
+/// cell that its column type does not read.
+fn decode_row(
+    raw_row: Vec<NativeCallerCell>,
+    columns: &[perennial_core::client::CallerColumn],
+) -> Result<CallerRow, JsDriverError> {
+    if raw_row.len() != columns.len() {
+        return Err(driver_err(&format!(
+            "expected {} columns, got {}",
+            columns.len(),
+            raw_row.len()
+        )));
+    }
+    let mut values = Vec::with_capacity(columns.len());
+    for (cell, col) in raw_row.into_iter().zip(columns.iter()) {
+        values.push(decode_cell(cell, col.value_type)?);
+    }
+    Ok(CallerRow::new(values))
 }
 
 fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue, JsDriverError> {
@@ -374,7 +384,7 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
         CallerType::Bytea => Ok(StatementValue::Bytea(
             cell.bytes_value
                 .ok_or_else(|| driver_err("expected bytes_value for BYTEA column"))?
-                .to_vec(),
+                .into_vec(),
         )),
         CallerType::Uuid => {
             let text = cell
@@ -431,7 +441,7 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
                 .bytes_array
                 .ok_or_else(|| driver_err("expected bytes_array for BYTEA_ARRAY column"))?;
             Ok(StatementValue::ByteaArray(
-                raw.into_iter().map(|b| b.to_vec()).collect(),
+                raw.into_iter().map(JsBytes::into_vec).collect(),
             ))
         }
         CallerType::UuidArray => {
@@ -511,6 +521,58 @@ mod tests {
             cause: NotRunCause::EnvClosing,
         });
         assert_eq!(ended, SqlStateOf::ConnectionLost);
+    }
+
+    static TEXT_COLUMN: [perennial_core::client::CallerColumn; 1] =
+        [perennial_core::client::CallerColumn {
+            name: "t",
+            value_type: perennial_core::client::CallerType::Text,
+        }];
+
+    /// A settled answer with one row of one text cell for each of `texts`.
+    fn answer_with_rows(texts: &[&str]) -> NativeCallerAnswer {
+        let rows = texts
+            .iter()
+            .map(|text| {
+                vec![NativeCallerCell {
+                    is_null: false,
+                    bool_value: None,
+                    int_value: None,
+                    text_value: Some((*text).to_owned()),
+                    bytes_value: None,
+                    int_array: None,
+                    text_array: None,
+                    bytes_array: None,
+                }]
+            })
+            .collect();
+        NativeCallerAnswer {
+            ok: true,
+            rows_affected: None,
+            rows: Some(rows),
+            sqlstate: None,
+            lost_connection: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn an_answer_of_no_row_or_more_rows_to_a_one_row_statement_is_a_result_of_its_own() {
+        let decode = |texts: &[&str]| {
+            decode_caller_answer(answer_with_rows(texts), "s", RowShape::One, &TEXT_COLUMN)
+        };
+        assert!(matches!(
+            decode(&[]),
+            Ok(CallerResult::OneRowStatementGaveNoRow)
+        ));
+        assert!(matches!(
+            decode(&["a", "b"]),
+            Ok(CallerResult::OneRowStatementGaveRows { given: 2 })
+        ));
+        let Ok(CallerResult::One(row)) = decode(&["a"]) else {
+            panic!("one row is the result");
+        };
+        assert_eq!(row.values(), &[StatementValue::Text("a".to_owned())]);
     }
 
     #[test]

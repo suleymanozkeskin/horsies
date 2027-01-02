@@ -39,13 +39,13 @@ mod output;
 mod subscriber;
 
 use std::fmt;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use perennial_core::process_exit::EXIT_DRAIN_BOUND;
+use perennial_core::telemetry::logs::write_line;
 use perennial_core::telemetry::logs::{FieldForm, IdField};
 use pyo3::prelude::*;
 
@@ -410,10 +410,9 @@ impl LogSink {
             self.dropped_low.load(Ordering::Relaxed),
             self.spilled_high.load(Ordering::Relaxed),
         );
-        let _write_failure_ignored = writeln!(
-            std::io::stderr(),
-            "{}",
-            output::spill_text(record_output(), record, counts)
+        let _write_failure_ignored = write_line(
+            &mut std::io::stderr(),
+            output::spill_text(record_output(), record, counts),
         );
     }
 
@@ -472,9 +471,10 @@ impl LogBridge {
     }
 
     /// Push a record of the bridge itself, if Python would handle it.
-    pub fn push_bridge_record(&self, level: RecordLevel, message: String) {
+    pub fn push_bridge_record(&self, level: RecordLevel, message: std::fmt::Arguments<'_>) {
         if self.sink.enabled(LoggerName::Bridge, level) {
-            self.sink.push(CoreLogRecord::bridge(level, message));
+            self.sink
+                .push(CoreLogRecord::bridge(level, message.to_string()));
         }
     }
 

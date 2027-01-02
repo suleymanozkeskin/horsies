@@ -25,8 +25,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{sys, BigInt, Function, ToNapiValue};
-use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::bindgen_prelude::{BigInt, Function};
+use napi::threadsafe_function::{
+    ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
+};
 use napi::Status;
 use napi_derive::napi;
 use perennial_core::frame_protocol::LOOP_BLOCK_LIMIT;
@@ -59,8 +61,10 @@ const ANSWER_POLL: Duration = Duration::from_millis(50);
 pub const SINK_ANSWER_BOUND: Duration = LOOP_BLOCK_LIMIT;
 
 /// The threadsafe function of the sink: weak, never throws into Node-API.
+/// It queues a [`SinkBatch`] and calls the sink with its records
+/// ([`records_for_sink`]).
 type JsLogSink =
-    ThreadsafeFunction<SinkBatch, bool, SinkBatch, Status, false, true, SINK_QUEUE_BOUND>;
+    ThreadsafeFunction<SinkBatch, bool, Vec<LogRecordOut>, Status, false, true, SINK_QUEUE_BOUND>;
 
 /// The phase of one batch: the forwarder waits for the JavaScript thread,
 /// the sink holds it, or the forwarder abandoned it.
@@ -125,22 +129,40 @@ impl BatchState {
 /// One batch for the JavaScript sink, with its phase.
 #[derive(Clone)]
 pub struct SinkBatch {
-    records: Vec<LogRecordOut>,
+    records: Arc<Mutex<Option<Vec<LogRecordOut>>>>,
     state: Arc<BatchState>,
 }
 
-impl ToNapiValue for SinkBatch {
-    /// The array of records, or an empty array when the forwarder abandoned
-    /// the batch. Runs on the JavaScript thread, before the sink.
-    unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> napi::Result<sys::napi_value> {
-        let records = match batch.state.take_for_sink() {
-            SinkTake::Records => batch.records,
-            SinkTake::Empty => Vec::new(),
-        };
-        // SAFETY: `env` is the live environment of the JavaScript thread that
-        // calls `to_napi_value`, as `Vec::to_napi_value` requires.
-        unsafe { Vec::<LogRecordOut>::to_napi_value(env, records) }
+impl SinkBatch {
+    fn from_core(batch: &[CoreLogRecord]) -> Self {
+        Self {
+            records: Arc::new(Mutex::new(Some(
+                batch.iter().map(LogRecordOut::of).collect(),
+            ))),
+            state: Arc::new(BatchState::new()),
+        }
     }
+
+    /// Take the owned records once for the JavaScript thread, or return an empty
+    /// vector if the batch was abandoned.
+    fn take_records(&self) -> Vec<LogRecordOut> {
+        match self.state.take_for_sink() {
+            SinkTake::Records => self
+                .records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or_default(),
+            SinkTake::Empty => Vec::new(),
+        }
+    }
+}
+
+/// The records of the batch of `call`, or none when the forwarder abandoned
+/// the batch. Runs on the JavaScript thread, before the sink: from here on
+/// the batch is in the sink, and the forwarder no longer abandons it.
+fn records_for_sink(call: ThreadsafeCallContext<SinkBatch>) -> napi::Result<Vec<LogRecordOut>> {
+    Ok(call.value.take_records())
 }
 
 /// The sink in force.
@@ -253,14 +275,14 @@ fn field_value(value: &FieldValue) -> LogFieldValueOut {
     clippy::needless_pass_by_value,
     reason = "napi-rs passes the arguments of a JavaScript call by value"
 )]
-pub fn set_log_sink(sink: Function<SinkBatch, bool>) -> Envelope<()> {
+pub fn set_log_sink(sink: Function<Vec<LogRecordOut>, bool>) -> Envelope<()> {
     sync_call("set_log_sink", || {
         let built: napi::Result<JsLogSink> = sink
             .build_threadsafe_function::<SinkBatch>()
             .callee_handled::<false>()
             .weak::<true>()
             .max_queue_size::<SINK_QUEUE_BOUND>()
-            .build();
+            .build_callback(records_for_sink);
         match built {
             Ok(threadsafe) => {
                 *TARGET.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -359,10 +381,7 @@ pub fn hand_batch(log: &LogSink, batch: &[CoreLogRecord]) -> Handed {
         SinkTarget::Stderr => return Handed::NoJavaScriptSink,
         SinkTarget::JavaScript(sink) => Arc::clone(sink),
     };
-    let batch = SinkBatch {
-        records: batch.iter().map(LogRecordOut::of).collect(),
-        state: Arc::new(BatchState::new()),
-    };
+    let batch = SinkBatch::from_core(batch);
     let (sender, receiver) = std::sync::mpsc::sync_channel::<napi::Result<bool>>(1);
     for _attempt in 0..QUEUE_FULL_ATTEMPTS {
         let answer_sender = sender.clone();
@@ -595,5 +614,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn sink_batch_clone_makes_no_heap_allocation() {
+        let core_records: Vec<CoreLogRecord> = (0..100)
+            .map(|i| {
+                let mut record =
+                    CoreLogRecord::bridge(RecordLevel::Info, format!("log message number {i}"));
+                record.fields = vec![RecordField {
+                    name: "key",
+                    value: FieldValue::Text(format!("val_{i}")),
+                }];
+                record
+            })
+            .collect();
+        let batch = SinkBatch::from_core(&core_records);
+        let (cloned, counts) = crate::efficiency_alloc::measure_allocs(|| batch.clone());
+        assert_eq!(
+            counts.allocs, 0,
+            "expected 0 heap allocations cloning a 100-record SinkBatch for TSFN handoff, observed {} ({} bytes)",
+            counts.allocs, counts.bytes
+        );
+        let taken = cloned.take_records();
+        assert_eq!(taken.len(), 100);
+        assert!(batch.take_records().is_empty());
     }
 }

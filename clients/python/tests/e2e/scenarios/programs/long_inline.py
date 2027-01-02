@@ -92,7 +92,7 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('nap', key, facts_of(attempt))
         return perennial.Ok(Napped(key=value.key, label=value.label))
 
-    @perennial.durable_function('mod03_long_inline', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('mod03_long_inline', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def long_inline(ctx: perennial.AsyncWorkflowContext, value: LongIn) -> perennial.WorkflowResult[LongReport]:
         match await ctx.run_inline_step(nap, NapIn(key=value.key, label='warm', seconds=WARM_SECONDS)):
             case perennial.Completed(warm):

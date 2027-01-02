@@ -26,9 +26,9 @@ Write a range that takes each patch release and no other minor release:
 
 | Client | Where | Range |
 |--------|-------|-------|
-| Python | `pyproject.toml` or `requirements.txt` | `perennial-engine~=0.9.0` |
-| TypeScript | `package.json` | `"perennial-engine": "~0.9.0"` |
-| Rust | `Cargo.toml` | `perennial-engine = "~0.9.0"` |
+| Python | `pyproject.toml` or `requirements.txt` | `perennial-engine~=0.10.0` |
+| TypeScript | `package.json` | `"perennial-engine": "~0.10.0"` |
+| Rust | `Cargo.toml` | `perennial-engine = "~0.10.0"` |
 
 For the line 1.1, the ranges are `perennial-engine~=1.1.0`, `"~1.1.0"` and `"~1.1.0"`.
 
@@ -36,14 +36,14 @@ The range that an install command writes is wider:
 
 | Command | Range that it writes | It accepts |
 |---------|----------------------|------------|
-| `uv add perennial-engine` | `>=0.9.0` | Every later release. |
-| `npm install perennial-engine`, `bun add perennial-engine` | `^0.9.0` | Before 1.0, the line 0.9. From 1.0 on, every 1.x release. |
-| `cargo add perennial-engine` | `0.9.0` | Before 1.0, the line 0.9. From 1.0 on, every 1.x release. |
+| `uv add perennial-engine` | `>=0.10.0` | Every later release. |
+| `npm install perennial-engine`, `bun add perennial-engine` | `^0.10.0` | Before 1.0, the line 0.10. From 1.0 on, every 1.x release. |
+| `cargo add perennial-engine` | `0.10.0` | Before 1.0, the line 0.10. From 1.0 on, every 1.x release. |
 
 ## Where a Release Says What Breaks
 
 - The [changelog](/perennial/changelog/) marks each breaking change of a release: an entry that starts with **Breaking**, or a part "Breaking changes and their migration".
-- A minor release with breaking changes has a migration page, for example [Migrating to 0.9.0](/perennial/migrations/migration-to-0-9-0/).
+- A minor release with breaking changes has a migration page, for example [Migrating to 0.10.0](/perennial/migrations/migration-to-0-10-0/).
 - A release does not keep an old name beside the new one, and it has no compatibility layer. Do the steps of the migration page when you change the minor line.
 
 ## Update

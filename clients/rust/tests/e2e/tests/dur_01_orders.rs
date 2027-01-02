@@ -149,7 +149,6 @@ fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject:
                         "{subject}: {:?}",
                         ended.end
                     );
-                    // guarantee: D22p
                     assert_eq!(*ended_by, EndedBy::Recovery, "{subject}: {:?}", ended.end);
                 }
                 other => panic!("{subject}: {other:?}"),

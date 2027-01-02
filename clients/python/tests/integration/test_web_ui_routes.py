@@ -48,7 +48,7 @@ async def _fails(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskR
     'web_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -98,7 +98,7 @@ class Web:
             'path': root + path,
             'raw_path': (root + path).encode('ascii'),
             'query_string': query.encode('ascii'),
-            'headers': [(b'content-type', b'application/json'), *(headers or [])],
+            'headers': [(b'host', b'localhost'), (b'content-type', b'application/json'), *(headers or [])],
             'root_path': root,
         }
         await self._asgi(scope, receive, send)
@@ -139,7 +139,7 @@ async def _web(
 ) -> tuple[perennial.AsyncPerennial, Web]:
     created = perennial.AsyncPerennial.create(DEFS, database=perennial.Database(url=db_url), give_up_after=give_up_after)
     assert isinstance(created, perennial.Ok), created
-    return created.value, Web(created.value.ops.web_ui(allow_commands=allow_commands))
+    return created.value, Web(created.value.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=allow_commands))
 
 
 async def _open(db_url: str) -> perennial.TestRuntime:
@@ -173,7 +173,7 @@ async def test_a_database_with_no_schema_reports_it_absent_refuses_reads_and_com
         command_status, command = await web.command(
             '/api/workflows/01a28860-8888-70d4-974a-0493dde7e410/commands/pause', PAUSE_BODY
         )
-    assert meta_status == 200 and meta['schema'] == {'state': 'ABSENT', 'version': None, 'expected_version': 1}, meta
+    assert meta_status == 200 and meta['schema'] == {'state': 'ABSENT', 'version': None, 'expected_version': 2}, meta
     assert (meta['actions'], meta['actions_disabled_reason']) == ('DISABLED', 'SCHEMA_INCOMPATIBLE'), meta
     for status, answer in ((read_status, read), (command_status, command)):
         assert status == 409 and answer['code'] == 'DATABASE_SCHEMA_OBJECT_MISSING', answer
@@ -216,7 +216,7 @@ async def test_a_matching_schema_reports_its_version_enables_commands_and_a_read
             _, meta_read_only = await read_only.get_object('/api/meta')
             denied_status, denied = await read_only.command('/api/queues/default/pause', PAUSE_BODY)
             read_status, _ = await read_only.get_object('/api/tasks')
-    assert meta['schema'] == {'state': 'MATCH', 'version': 1, 'expected_version': 1}, meta
+    assert meta['schema'] == {'state': 'MATCH', 'version': 2, 'expected_version': 2}, meta
     assert (meta['actions'], meta['actions_disabled_reason'], meta['can_act']) == ('ENABLED', None, True), meta
     commands = json_list(meta['commands'])
     assert 'task_cancel' in commands and 'workflow_pause' in commands, meta
@@ -233,7 +233,8 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
 ) -> None:
     insert = (
         'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
-        "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, {minimum})"
+        "min_compatible_version) SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) "
+        'FROM perennial.perennial_migrations'
     )
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_double, Num(1))
@@ -241,11 +242,11 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             with psycopg.connect(db_url, autocommit=True) as connection:
-                connection.execute(insert.format(minimum=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+                connection.execute(insert)
             _, compatible = await web.get_object('/api/meta')
             compatible_cancel, _ = await web.command(f'/api/tasks/{_ids(db_url, "perennial_task_runs")[0]}/cancel', CANCEL_TASK_BODY)
             with psycopg.connect(db_url, autocommit=True) as connection:
-                connection.execute('UPDATE perennial.perennial_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+                connection.execute("UPDATE perennial.perennial_migrations SET min_compatible_version = version WHERE description = 'later'")
         later_app, later_web = await _web(db_url, allow_commands=True)  # a new handle reads the schema again
         async with later_app:
             _, newer = await later_web.get_object('/api/meta')
@@ -253,7 +254,7 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
             command_status, command = await later_web.command('/api/queues/default/pause', PAUSE_BODY)
     assert json_object(compatible['schema'])['state'] == 'MATCH' and compatible['actions'] == 'ENABLED', compatible
     assert compatible_cancel == 200
-    assert newer['schema'] == {'state': 'NEWER', 'version': 2, 'expected_version': 1}, newer
+    assert newer['schema'] == {'state': 'NEWER', 'version': 3, 'expected_version': 2}, newer
     assert (newer['actions'], newer['actions_disabled_reason']) == ('DISABLED', 'SCHEMA_INCOMPATIBLE'), newer
     for status, answer in ((read_status, read), (command_status, command)):
         assert status == 409 and answer['code'] == 'DATABASE_SCHEMA_NEWER_THAN_CLIENT', answer
@@ -356,6 +357,22 @@ async def test_the_empty_lists_of_schedules_queues_and_quarantines_answer_with_t
     assert health_status == 200 and {json_text(json_object(c)['name']) for c in json_list(health['checks'])} >= {'SCHEMA', 'TASK_BODY_MISSING'}
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_health_route_answers_503_with_its_checks_when_one_fails(db_url: str) -> None:
+    """A run waits and no worker serves it, so the check `UNSERVED_ROUTES` fails."""
+    async with await _open(db_url) as rt:
+        app, web = await _web(db_url, allow_commands=False)
+        async with app:
+            before_status, _ = await web.get_object('/api/health')
+            sent = await rt.app.send(_double, Num(1))
+            status, health = await web.get_object('/api/health')
+    assert isinstance(sent, perennial.Sent), sent
+    checks = [json_object(check) for check in json_list(health['checks'])]
+    assert (before_status, status) == (200, 503), health
+    assert [check['name'] for check in checks if check['status'] == 'FAILING'] == ['UNSERVED_ROUTES'], health
+
+
 # --- commands
 
 
@@ -456,7 +473,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
 ) -> None:
     async with await _open(db_url) as rt:
         app, _ = await _web(db_url, allow_commands=False)
-        asgi = app.ops.web_ui(allow_commands=False)
+        asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         async with app:
 
             async def stream(query: str) -> str:
@@ -478,7 +495,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
 
                 scope = {
                     'type': 'http', 'method': 'GET', 'path': '/api/events', 'raw_path': b'/api/events',
-                    'query_string': query.encode('ascii'), 'headers': [], 'root_path': '',
+                    'query_string': query.encode('ascii'), 'headers': [(b'host', b'localhost')], 'root_path': '',
                 }
                 await asgi(scope, receive, send)  # pyright: ignore[reportArgumentType]  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                 assert status == 200, status

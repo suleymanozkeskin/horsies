@@ -14,7 +14,7 @@ tags: [typescript, configuration, Perennial.create, Database, Worker, Queue, Run
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, type TaskResult } from "perennial-engine";
+import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, StoredValueLimit, type TaskResult } from "perennial-engine";
 
 // A queue with a priority and a cap on the attempts that run at once.
 export const REPORTS = Queue("reports", { priority: 20, cap: Cap.atMost(4) });
@@ -41,7 +41,7 @@ export const definitions = Definitions({
   tasks: [buildReportBody],
   defaultRetention: Retention.days(14),
   cluster: {
-    storedValueLimitBytes: 1_048_576,
+    storedValueLimit: StoredValueLimit.atMostBytes(1_048_576),
     repeatRecords: Duration.days(2),
     clusterCap: Cap.atMost(64),
   },
@@ -114,7 +114,7 @@ check passed: 1 definitions, 0 builders
 | Option | Meaning |
 |--------|---------|
 | `database` | The Perennial database. Required. |
-| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
+| `giveUpAfter` | How long a call of the app repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. A call of `attempt.app` is always one try. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/perennial/typescript/workers/worker-setup/). |
 | `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/perennial/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/). |
@@ -155,14 +155,30 @@ The check reads the source files that declare the definitions, and no database. 
 | Field | Meaning |
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. Perennial never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
-| `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
+| `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. Do not multiply it by the child processes of a worker: a child opens no connection of this pool for a task or a workflow. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquireTimeout` when that is longer. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
+| `closeIdleAfter` | When the pool closes a connection that no call takes: `IdleClose.after(duration)` or `IdleClose.NEVER`. The default is 10 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `perennial.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `perennial.sql` (`configureLogging`): see [Logs](/perennial/observability/logs/#the-lines-of-the-worker). |
 
 Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+
+### TLS
+
+The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text, also after a server certificate that the root certificate file does not sign, as in libpq. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`. With no `sslrootcert`, it reads `~/.postgresql/root.crt`, and `verify-ca` and `verify-full` are refused when that file does not exist.
+
+```typescript
+import { Definitions, Perennial } from "perennial-engine";
+
+const app = Perennial.create(Definitions({}), {
+  // DATABASE_URL=postgresql://perennial:<password>@db.example.com/perennial?sslmode=verify-full&sslrootcert=system
+  database: { url: process.env["DATABASE_URL"]! },
+});
+```
+
+`perennial check --live` and the start of a worker report a server that is not local and that neither `verify-full` nor `channel_binding=require` proves as `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. For each `sslmode`, `sslrootcert` and `channel_binding`, see [TLS](/perennial/configuration/database-tls-and-rights/#tls).
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
@@ -229,8 +245,8 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `storedValueLimitBytes` | 8,388,608 | The largest encoded size of one stored input, output, payload or published value (1 KiB to 256 MiB). |
-| `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept (whole days, 1 to 1,825). |
+| `storedValueLimit` | `StoredValueLimit.atMostBytes(8_388_608)` | The largest encoded size of one stored input, output, payload or published value (1 KiB to 255 MiB). `StoredValueLimit.LARGEST_STORABLE` is the largest value that Perennial can store. |
+| `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept, also the answers of operator commands such as a cancel (whole days, 1 to 1,825). |
 | `workerSnapshots` | 7 days | How long worker health snapshots are kept (whole days, 1 to 1,825). |
 | `incidentRecords` | 30 days | How long records of child process crashes are kept (whole days, 1 to 1,825). |
 | `batchesAtOnce` | 4 | The expected count of large batches at once. It sizes the lock-table live check (0 to 10,000). |
@@ -243,7 +259,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Value Codec
 
-A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
+A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. Do not return a view of a `SharedArrayBuffer`: Perennial refuses it, as an answer of another type, because another thread can write that memory while Perennial reads it. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
 
 - Every process of an app declares the same codec.
 - `decode` returns `undefined` for a destroyed key. A typed read then gives `VALUE_ERASED`.

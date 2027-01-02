@@ -16,6 +16,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type RetryableBuiltInCode,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -237,7 +238,7 @@ export function program(): Program {
     input: h.object({ claimId: h.string(), holdRecord: h.bool() }),
     output: h.object({ claimId: h.string(), documents: h.int(), score: h.int() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

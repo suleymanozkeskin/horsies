@@ -32,7 +32,7 @@ async def _other_task(attempt: perennial.AsyncAttempt, value: int) -> perennial.
     'list_other_durable',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(1),
     run_limit=_LIMIT,
 )
@@ -45,7 +45,7 @@ async def _other_durable(ctx: perennial.AsyncWorkflowContext, value: int) -> per
     'list_other_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     check_inputs=(1,),
     retention=perennial.Retention.days(1),
     run_limit=_LIMIT,

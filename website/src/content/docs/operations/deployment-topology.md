@@ -44,32 +44,33 @@ With no caller transaction, the send comes after the commit. If the process dies
 
 ## Connections
 
-The core of Perennial opens the connections of a process. The settings are on [Database Config](/perennial/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/perennial/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
+The core of Perennial opens the connections of a process. The settings are on [Database Config](/perennial/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/perennial/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/perennial/configuration/database-tls-and-rights/#rights-of-the-database-role).
 
-Each connection that keeps its session holds prepared statements in its server process: up to 8 MB for one connection. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/perennial/internals/performance/#prepared-statements-of-a-connection).
+Each connection that keeps its session costs memory in its server process: a session of a child process had about 9 MB of private memory on PostgreSQL 18, with 8 child processes and 96 open runs. Its prepared statements are a part of it. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/perennial/internals/performance/#prepared-statements-of-a-connection).
 
 ## Dedicated Instance and Durability
 
 - Run the Perennial database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/)).
 - With asynchronous replication, a failover can lose the commits that the standby had not received. `perennial check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby. For the effect on runs, see [After a Failover to an Asynchronous Standby](#after-a-failover-to-an-asynchronous-standby). For the setup that keeps each confirmed commit, see [Synchronous Standbys](#synchronous-standbys).
-- With synchronous replication, a commit whose wait for the standby was cancelled is applied on the primary only, and a failover can lose it. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
-- Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a Perennial transaction. `perennial check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
+- With synchronous replication, a commit whose wait for the standby ended early is applied on the primary only, and a failover can lose it. A cancel ends the wait, and so does a restart of the primary. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
+- When a failover moves the endpoint of the database (a proxy, a virtual IP, a DNS name), let the move close the connections to the old primary. It matters when the old primary is frozen: it answers nothing, and its connections stay open. Perennial never cancels a commit, so a call that waits there keeps its connection. While it waits, Perennial looks every 10 s at the server that the URL leads to, and gives the connection up when that is another server. Connections that the move closes are free at once. With a dead host or a cut network, `Database.tcp_user_timeout` ends them on Linux.
+- Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a Perennial transaction. `perennial check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. For the second problem, run it with the app of the worker: an app with no `Worker` has no time limit to compare with.
 - A worker that loses its database connection beats late and stops itself after `self_stop_after`. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## Synchronous Standbys
 
-With synchronous replication, each commit waits until a standby has it. The beat of a worker is a commit too. So a standby that does not answer also stops the workers:
+With synchronous replication, the commit of a send, of the begin and the end of an attempt, and of the beat of a worker waits until a standby has it (PostgreSQL: [`synchronous_commit`](https://www.postgresql.org/docs/18/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)). A claim does not wait. So a standby that does not answer also stops the workers:
 
 | `synchronous_standby_names` | One standby stops answering |
 |-----------------------------|-----------------------------|
-| One standby | A send waits 30 s and then answers `MaybeSent` (`MaybeKeyedSent` with a key). No beat is confirmed, so each worker stops itself after `self_stop_after` (120 s by default) with the exit code 5, and kills the bodies that run. |
+| One standby | A send waits 30 s (or `acquire_timeout`, when that is longer) and then answers `MaybeSent` (`MaybeKeyedSent` with a key). Each such send keeps its connection. When all connections of the pool wait, a later call fails with `DATABASE_POOL_WAIT_TIMED_OUT`. No beat is confirmed, so each worker stops itself after `self_stop_after` (120 s by default) with the exit code 5, and kills the bodies that run. |
 | Two standbys: `'ANY 1 (s1, s2)'` | Sends answer `Sent` without that wait, and the workers continue. |
 
 Use two standbys with `ANY 1`. `ANY 2` and `FIRST 2` need the answers of both, so one standby that does not answer stops every commit again. PostgreSQL describes both forms at [`synchronous_standby_names`](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-SYNCHRONOUS-STANDBY-NAMES).
 
 ### Promote the Standby That Has Every Commit
 
-With `ANY 1`, one of the two standbys can be behind. PostgreSQL also promotes that one, with no error: a standby does not compare itself with the others (background: [Standby Server Operation](https://www.postgresql.org/docs/18/warm-standby.html#STANDBY-SERVER-OPERATION)). Every run that was sent since it fell behind is then gone, although each send answered `Sent`. The same call with the same key makes the run again, and its body can run a second time. After such a promotion, restart every worker, as [after a failover to an asynchronous standby](#after-a-failover-to-an-asynchronous-standby).
+With `ANY 1`, one of the two standbys can be behind. PostgreSQL also promotes that one, with no error: a standby does not compare itself with the others (background: [Standby Server Operation](https://www.postgresql.org/docs/18/warm-standby.html#STANDBY-SERVER-OPERATION)). Every run that was sent since it fell behind is then gone, although each send answered `Sent`. The same call with the same key makes the run again, and its body can run a second time. After such a promotion, restart every worker and every long-lived client, as [after a failover to an asynchronous standby](#after-a-failover-to-an-asynchronous-standby).
 
 - While the primary runs, [`pg_stat_replication`](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW) on it shows which standbys can be candidates: those with the `state` `streaming`, and of these the one with the highest `flush_lsn`. A standby in this view can still be behind, also with the `sync_state` `quorum`. The view shows one moment, so run the query below before you promote, after the primary has stopped.
 - When the primary has stopped or is dead, run this query on each standby **before you restart one of them**:
@@ -107,20 +108,25 @@ Runs that had not begun at the cut:
 
 Work that ran at the cut and ended before the primary died:
 
-| Work | Retry policy | While the worker lives | After a restart of the worker |
-|------|--------------|------------------------|-------------------------------|
-| A task | None | Stays open | Ends with `ATTEMPT_LOST_WITH_WORKER` |
-| A task | `PROCESS_LOSS_CODES` | Stays open | The body runs a second time |
-| A durable function in `run_step` | None | Stays open: the step waits like a task | The step ends with `ATTEMPT_LOST_WITH_WORKER` |
-| A durable function in `run_inline_step` | None | The step ends with `ATTEMPT_LOST_WITH_WORKER`, and the function gets this failure | Not needed |
-| A durable function in `run_inline_step` | `PROCESS_LOSS_CODES` | The body of the step runs a second time, and the function continues | Not needed |
-| A durable function that slept or was in `run_database_step` | None | The lost part runs a second time, and the function continues | Not needed |
+| Work | Retry policy | After the worker connects to the new primary |
+|------|--------------|----------------------------------------------|
+| A task | None, or `PROCESS_LOSS_CODES` | Ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER` |
+| A task | Names `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | The body runs a second time |
+| A durable function in `run_step` | None, or `PROCESS_LOSS_CODES` | The step ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, and the function gets this failure |
+| A durable function in `run_inline_step` | None, or `PROCESS_LOSS_CODES` | The step ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, and the function gets this failure |
+| A durable function in `run_step` or `run_inline_step` | Names `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | The body of the step runs a second time, and the function continues |
+| A durable function that slept or was in `run_database_step` | None | The lost part runs a second time, and the function continues |
 
-- **Restart every worker after such a failover.** Before the restart, the timeout of a task that stays open does not end it, and a cancel does not end it. It also keeps its place under the cap of its queue. After the restart, recovery ends the lost attempts. For the time that this takes, see [The Reaper](/perennial/workers/heartbeats-recovery/#the-reaper).
+- **The workers find their lost attempts by themselves.** Each worker compares the attempts that the database gives to it with the attempts that it holds: after its listener connects again, once in each death span, and at its stop. It ends an attempt that two looks find and that it does not hold. It gives back a workflow wake-up that it does not hold in the same way.
+- **A worker whose registration was lost stops itself** at its next beat, with exit code 5, and its supervisor starts it again. The new primary can give its number to another worker, and the two then share the number until that beat.
+- **Restart every worker and every long-lived client after a failover that lost commits**: to an asynchronous standby, or to a standby that was built again. A process keeps the ids of the rows that it registered or read in memory. The new primary can give the id of a lost row to another row, so a published value can be stored under another name, an event can show another name, and a send can take the maximum number of attempts of the lost options, with no error. A retention class keeps its own id, so no run gets the retention of another class (only two periods above 16,000 days can share an id); a send that names a lost class is refused with `ID_RANGE_NOT_OPEN` until a worker registers the class again. Stop each process with a drain and start it again: the new process reads its ids again and registers again. After the promotion of a synchronous standby that has each commit, no restart is needed.
+- **When the worker is lost in the failover too**, the reaper ends its attempts with `ATTEMPT_LOST_WITH_WORKER`. See [The Reaper](/perennial/workers/heartbeats-recovery/#the-reaper).
+- `PROCESS_LOSS_CODES` does not hold `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, because the body has normally run to its end. Name the code in the retry policy only when a second run of finished work is right.
 - **A lost attempt can have done its work.** Its body can have ended with success before the failover. Before a function takes another way, for example a refund, let it ask the other system for the first effect, or give each effect a key.
 - A second run of a body can return another value than the one that a client had read.
 - Write only through `tx.connection` in a database step. Its body can run a second time, also with `Retry.none()`. A write through `tx.connection` is then stored once. An effect outside of that transaction happens twice.
-- To avoid these cases, use [synchronous standbys](#synchronous-standbys), and promote the one that has every commit.
+- To avoid these cases, use [synchronous standbys](#synchronous-standbys), and promote the one that has every commit. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
+- **A second run of a body can have the token of the first.** When the new primary does not have the begin of an attempt, it gives the same attempt number again. The first body can still run at that time. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
 
 ## Next Steps
 

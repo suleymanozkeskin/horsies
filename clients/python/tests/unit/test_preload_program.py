@@ -68,7 +68,8 @@ _CHILD_SCRIPT: Final = """
 import ctypes, gc, json, os, pathlib, signal, sys
 
 death_signal = ctypes.c_int()
-ctypes.CDLL(None).prctl(2, ctypes.byref(death_signal))
+unused = ctypes.c_ulong(0)
+ctypes.CDLL(None).prctl(ctypes.c_int(2), ctypes.byref(death_signal), unused, unused, unused)
 sockets = []
 for name in os.listdir('/proc/self/fd'):
     try:
@@ -231,7 +232,9 @@ class ForkedChildren:
 
 
 def _set_subreaper(enabled: bool) -> None:
-    assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, int(enabled), 0, 0, 0) == 0
+    unused = ctypes.c_ulong(0)
+    flag = ctypes.c_ulong(int(enabled))
+    assert ctypes.CDLL(None).prctl(ctypes.c_int(PR_SET_CHILD_SUBREAPER), flag, unused, unused, unused) == 0
 
 
 def _fork_one(worker_end: socket.socket) -> bytes:
@@ -324,8 +327,8 @@ def test_a_child_reaches_its_program_where_time_sleep_is_refused(tmp_path: pathl
 
 
 @linux_only
-def test_a_child_that_fails_before_its_program_ends_with_1_and_names_the_cause(tmp_path: pathlib.Path) -> None:
+def test_a_child_that_fails_before_its_program_is_a_failed_boot_and_names_the_cause(tmp_path: pathlib.Path) -> None:
     exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_CHILD_CANNOT_START)
-    assert exit_code == 1
+    assert exit_code == _core.protocol_numbers().boot_failed_exit_code
     assert 'OSError: the first step of the child failed' in errors
     assert not list(tmp_path.glob('*.json'))

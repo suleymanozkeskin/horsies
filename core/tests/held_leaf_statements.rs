@@ -11,9 +11,10 @@
 //! The scan reads the name at each place of the production code that gives one to a held
 //! statement:
 //!
-//! - the third argument of a call of `query_leaf_on`, `query_leaf_in` or `execute_leaf_in`;
-//! - the first argument of a call of a method `query_leaf` with five arguments. That is the
-//!   method of a connection and of a transaction. The method of a read connection of the
+//! - the third argument of a call of `query_leaf_on`, `read_leaf_on`, `query_leaf_in` or
+//!   `execute_leaf_in`;
+//! - the first argument of a call of a method `query_leaf` with five arguments (a
+//!   transaction) or six (a connection, which also takes what the commit shows). The method of a read connection of the
 //!   durable context has three, and its name is the field of its `LeafRead`;
 //! - the field `label` of a `LeafRead` of the durable context;
 //! - the field `statement` of a `WritesWithTheEnd`.
@@ -33,7 +34,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
 
-use crate::production_sources::{production_sources, without_test_items, ProductionSource};
+use crate::core_crates::production_sources_of_the_core;
+use crate::production_sources::{without_test_items, ProductionSource};
 
 /// The file of the list, below `src/`.
 const LIST_FILE: &str = "db/leaf_statements.rs";
@@ -43,14 +45,19 @@ const LIST: &str = "HELD_LEAF_STATEMENT_TEXTS";
 
 /// What a failed scan tells its reader.
 const RULE: &str = "A statement that a connection holds prepared for a leaf has one entry for \
-     each form of its text in HELD_LEAF_STATEMENT_TEXTS (core/src/db/leaf_statements.rs): the \
+     each form of its text in HELD_LEAF_STATEMENT_TEXTS (core/db/src/db/leaf_statements.rs): the \
      bound of the held statements of a connection is a multiple of the length of that list. \
      Give a new held statement its entries there, and take away the entries of a statement \
      that is gone. The test beside the list and the docs page internals/performance.md state \
      the numbers.";
 
 /// The functions that take the name of the statement as their third argument.
-const NAME_IS_THE_THIRD_ARGUMENT: [&str; 3] = ["execute_leaf_in", "query_leaf_in", "query_leaf_on"];
+const NAME_IS_THE_THIRD_ARGUMENT: [&str; 4] = [
+    "execute_leaf_in",
+    "query_leaf_in",
+    "query_leaf_on",
+    "read_leaf_on",
+];
 
 /// The method that holds a statement.
 const METHOD: &str = "query_leaf";
@@ -62,9 +69,12 @@ const PIPELINE_METHOD: &str = "begin_and_query_leaf";
 /// The arguments of [`PIPELINE_METHOD`]: isolation, name, query tuple, deadline.
 const ARGUMENTS_OF_PIPELINE_METHOD: usize = 4;
 
-/// The arguments of [`METHOD`] of a connection and of a transaction. The first one is the
-/// name.
-const ARGUMENTS_WITH_THE_NAME_FIRST: usize = 5;
+/// The arguments of [`METHOD`] of a transaction. The first one is the name.
+const ARGUMENTS_OF_A_TRANSACTION: usize = 5;
+
+/// The arguments of [`METHOD`] of a connection. The first one is the name, and the second
+/// one says what the commit of the run shows.
+const ARGUMENTS_OF_A_CONNECTION: usize = 6;
 
 /// The arguments of [`METHOD`] of a read connection of the durable context: a log, a
 /// `LeafRead` and a deadline. The name is the field of the `LeafRead`.
@@ -107,7 +117,7 @@ const NAME_FIELDS: [NameField; 2] = [
     NameField {
         of: "LeafRead",
         field: "label",
-        reach: Reach::Below("workflow_engine/durable"),
+        reach: Reach::Below("durable/"),
     },
     NameField {
         of: "WritesWithTheEnd",
@@ -117,14 +127,15 @@ const NAME_FIELDS: [NameField; 2] = [
 ];
 
 /// The functions that take the name from their caller, as `<file>::<function>`.
-const PASSES_A_NAME_ON: [&str; 7] = [
+const PASSES_A_NAME_ON: [&str; 8] = [
     "broker/core_rows.rs::execute_leaf_in",
     "broker/core_rows.rs::query_leaf_in",
     "broker/core_rows.rs::query_leaf_on",
+    "broker/core_rows.rs::read_leaf_on",
     "broker/terminalization.rs::end_direct_step_task_with_writes_in_tx",
     "db/transaction.rs::begin_and_query_leaf",
     "db/transaction.rs::query_leaf",
-    "workflow_engine/durable/context_database.rs::query_leaf",
+    "durable/context_database.rs::query_leaf",
 ];
 
 /// The string constants of one block, by their names.
@@ -256,7 +267,9 @@ fn call_place<'a>(
     if callee == METHOD && before_callee.is_some_and(|token| is_punct(token, '.')) {
         let arguments = parts_of(inner);
         return match arguments.len() {
-            ARGUMENTS_WITH_THE_NAME_FIRST => NamePlace::Gives(arguments[0]),
+            ARGUMENTS_OF_A_TRANSACTION | ARGUMENTS_OF_A_CONNECTION => {
+                NamePlace::Gives(arguments[0])
+            }
             ARGUMENTS_WITH_A_LEAF_READ => NamePlace::NoPlace,
             _ => NamePlace::NoName,
         };
@@ -539,8 +552,14 @@ fn source(relative: &str, text: &str) -> ProductionSource {
 
 #[test]
 fn each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let Scanned { reading, list } = scan(production_sources(&src));
+    let sources = production_sources_of_the_core();
+    for NameField { of, reach, .. } in NAME_FIELDS {
+        assert!(
+            sources.iter().any(|source| reach.holds(&source.relative)),
+            "no file is inside the reach of {of}: {reach:?}"
+        );
+    }
+    let Scanned { reading, list } = scan(sources);
     let ListOfTheBound::Entries(entries) = list else {
         panic!("the scan met no file {LIST_FILE}");
     };
@@ -594,18 +613,22 @@ fn the_scan_reads_the_name_at_each_kind_of_place() {
         }
         async fn method(tx: &mut Transaction<'_>) {
             tx.query_leaf("from_the_method", &sql, &[], &[], deadline).await;
+            conn.query_leaf("from_a_connection", shows, &sql, &[], &[], deadline).await;
+            read_leaf_on(conn, log, "from_a_read", &sql, &[], &[], deadline).await;
         }
     "#;
 
-    let scanned = scan(vec![source("workflow_engine/durable/example.rs", text)]);
+    let scanned = scan(vec![source("durable/example.rs", text)]);
 
     let names: Vec<&str> = scanned.reading.names.keys().map(String::as_str).collect();
     assert_eq!(
         names,
         [
+            "from_a_connection",
             "from_a_constant_of_the_file",
             "from_a_constant_of_the_function",
             "from_a_literal",
+            "from_a_read",
             "from_the_label_of_a_read",
             "from_the_method",
             "from_the_writes_with_an_end",

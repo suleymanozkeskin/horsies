@@ -54,14 +54,27 @@ class Cap:
 
 @final
 class OutputLimit:
-    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    """How much live output one attempt of a task stores: `OutputLimit.at_most_bytes(limit)` or `OutputLimit.UNLIMITED`.
     The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
     not stored: the output is cut there, and the body goes on."""
     UNLIMITED: Final[OutputLimit] = ...
     """No limit. The output of an attempt then ends only before chunk number 2,147,483,647."""
     @staticmethod
-    def at_most(limit: int) -> OutputLimit:
+    def at_most_bytes(limit: int) -> OutputLimit:
         """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
+
+@final
+class StoredValueLimit:
+    """The size limit of one stored value: an input, a result, a signal payload or a published value.
+    `StoredValueLimit.at_most_bytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+    `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`."""
+    LARGEST_STORABLE: Final[StoredValueLimit] = ...
+    """The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+    follows the release when a later one can store more. A large value costs memory: several copies of it exist at once in
+    the worker, in the child process and in PostgreSQL."""
+    @staticmethod
+    def at_most_bytes(limit: int) -> StoredValueLimit:
+        """At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value."""
 
 @final
 class Queue:
@@ -131,11 +144,13 @@ class Once:
     """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
     workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`AlreadySent`, `AlreadyStarted`) and
-    another request gives `KeyConflict`."""
+    another request gives `KeyConflict`.
+
+    The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
 
 class AnyPublishedValue:
     """Base of every published value declaration (for `published=` lists)."""
@@ -168,6 +183,16 @@ class PlaceReuseDelay:
     def from_take(delay: timedelta) -> PlaceReuseDelay: ...
     @staticmethod
     def from_end(delay: timedelta) -> PlaceReuseDelay: ...
+
+@final
+class RunDeadline:
+    """The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A
+    definition gives it. A start takes only a length, or nothing for the deadline of the version."""
+    NO_DEADLINE: Final[RunDeadline] = ...
+    """The runs have no deadline. A workflow with a `WhenFull.WAIT` run limit cannot have it."""
+    @staticmethod
+    def after(length: timedelta) -> RunDeadline:
+        """A run ends `DeadlinePassed` at this length after its due time."""
 
 @final
 class RunLimit:
@@ -381,13 +406,13 @@ class DurableFunctionDecorator:
     ) -> DurableFunction[In, T, E]: ...
 
 def durable_function(
-    name: str, *, version: int, execution: Execution, deadline: timedelta | None, queue: Queue = ...,
+    name: str, *, version: int, execution: Execution, deadline: RunDeadline, queue: Queue = ...,
     retention: Retention = ..., signals: tuple[type[AnySignal], ...] = (), published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None, patches: tuple[Patch, ...] = (),
     max_steps_per_segment: int = 1_000, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
-    """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
-    a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
+    """Declares a durable function (4 required arguments; `version` 1 to 32,767; a `WhenFull.WAIT` run limit
+    needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
 
     `other_targets` lists the definitions that the check cannot see at a call:
@@ -402,7 +427,7 @@ class GraphDecorator[In]:
     def __call__[T](self, builder: Callable[[GraphBuilder, In], GraphEnd[T]]) -> Graph[In, T]: ...
 
 def graph[In](
-    name: str, *, version: int, execution: Execution, deadline: timedelta | None, check_inputs: tuple[In, *tuple[In, ...]],
+    name: str, *, version: int, execution: Execution, deadline: RunDeadline, check_inputs: tuple[In, *tuple[In, ...]],
     queue: Queue = ..., retention: Retention = ..., signals: tuple[type[Signal[Never]], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (), end_hooks: tuple[EndHook, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
@@ -482,17 +507,29 @@ class ScheduleSet:
     (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`)."""
     def __init__(self, name: str, schedules: tuple[Schedule, ...]) -> None: ...
 
+class SuspectedTasks(Enum):
+    """What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+    the known cause."""
+
+    TEST_ALONE = 'TEST_ALONE'
+    """The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts in
+    sequence end without a crash, or until `app.tasks.share_again`."""
+    KEEP_SHARED = 'KEEP_SHARED'
+    """Only the retry of a suspected run runs alone. A new run of the same task shares a process."""
+
+
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    Defaults: `stored_value_limit` `StoredValueLimit.at_most_bytes(8_388_608)` (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    `suspected_tasks` `SuspectedTasks.TEST_ALONE`; `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
     def __init__(
-        self, *, stored_value_limit_bytes: int = 8_388_608, repeat_records: timedelta = ...,
+        self, *, stored_value_limit: StoredValueLimit = ..., repeat_records: timedelta = ...,
         worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
-        lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
+        lock_entries_for_other_apps: int = 1_000, suspected_tasks: SuspectedTasks = SuspectedTasks.TEST_ALONE,
+        cluster_cap: Cap = ...,
     ) -> None: ...
 
 @final

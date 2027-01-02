@@ -18,7 +18,7 @@
 //! A field whose name the record already uses gets [`TAKEN_NAME_PREFIX`]
 //! (see [`set_field_attributes`]).
 
-use std::io::Write;
+use std::borrow::Cow;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
@@ -35,6 +35,8 @@ use super::{
     RecordLevel, RecordOutput, RecordSource,
 };
 use crate::process_core::{background_task_panicked, take_panic_cause, PanicReport};
+use crate::thread_state::attach_once;
+use perennial_core::telemetry::logs::write_line;
 
 /// How often the forwarder reads Python's effective levels again.
 pub const LEVEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -155,8 +157,7 @@ fn receive(records: &Receiver<CoreLogRecord>, wait: Duration) -> Received {
         Err(RecvTimeoutError::Timeout) => return Received::RefreshDue,
         Err(RecvTimeoutError::Disconnected) => return Received::Closed,
     };
-    let mut batch = Vec::with_capacity(FORWARD_BATCH);
-    batch.push(first);
+    let mut batch = vec![first];
     while batch.len() < FORWARD_BATCH {
         match records.try_recv() {
             Ok(record) => batch.push(record),
@@ -177,7 +178,7 @@ fn hand_batch(
 ) -> Handed {
     match record_output() {
         RecordOutput::PythonLogging => {
-            match Python::try_attach(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
+            match attach_once(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
                 Some(()) => Handed::All,
                 None => Handed::InterpreterGone,
             }
@@ -187,7 +188,7 @@ fn hand_batch(
             if refresh_due {
                 // A gone interpreter keeps the levels read last; the lines
                 // still go to stderr.
-                let _attached = Python::try_attach(|py| {
+                let _attached = attach_once(|py| {
                     if let Err(error) = refresh_levels(py, loggers, sink) {
                         error.write_unraisable(py, None);
                     }
@@ -231,10 +232,10 @@ fn write_json_lines(sink: &LogSink, batch: &[CoreLogRecord]) {
     let process = std::process::id();
     let mut stderr = std::io::stderr().lock();
     for record in batch {
-        let _write_failure_ignored = writeln!(stderr, "{}", json_line(record, process));
+        let _write_failure_ignored = write_line(&mut stderr, json_line(record, process));
     }
     if let Some(report) = drop_report(sink) {
-        let _write_failure_ignored = writeln!(stderr, "{}", json_line(&report, process));
+        let _write_failure_ignored = write_line(&mut stderr, json_line(&report, process));
     }
 }
 
@@ -350,7 +351,7 @@ fn set_field_attributes<'py>(
             Ok(reserved || attributes.contains(name)?)
         };
         if let Some(name) = attribute_name(field.name, is_taken)? {
-            attributes.set_item(name, field_object(py, &field.value)?)?;
+            attributes.set_item(name.as_ref(), field_object(py, &field.value)?)?;
         }
     }
     Ok(())
@@ -359,17 +360,17 @@ fn set_field_attributes<'py>(
 /// The attribute name of the field `name`: `name` itself, or
 /// [`TAKEN_NAME_PREFIX`] and `name` when `is_taken` says `name` is taken.
 /// `None` when both are taken. Asks `is_taken` at most twice.
-fn attribute_name<E>(
-    name: &str,
+fn attribute_name<'a, E>(
+    name: &'a str,
     mut is_taken: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
+) -> Result<Option<Cow<'a, str>>, E> {
     if !is_taken(name)? {
-        return Ok(Some(name.to_owned()));
+        return Ok(Some(Cow::Borrowed(name)));
     }
     let prefixed = format!("{TAKEN_NAME_PREFIX}{name}");
     match is_taken(&prefixed)? {
         true => Ok(None),
-        false => Ok(Some(prefixed)),
+        false => Ok(Some(Cow::Owned(prefixed))),
     }
 }
 
@@ -392,11 +393,11 @@ fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usiz
     let mut stderr = std::io::stderr().lock();
     let mut written = 0;
     for record in batch {
-        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, record));
+        let _write_failure_ignored = write_line(&mut stderr, stderr_line(output, record));
         written += 1;
     }
     for record in std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY) {
-        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
+        let _write_failure_ignored = write_line(&mut stderr, stderr_line(output, &record));
         written += 1;
     }
     written
@@ -457,7 +458,7 @@ mod tests {
     fn a_free_name_is_the_attribute_name() {
         assert_eq!(
             attribute_name("read", taken_among(&["name"])),
-            Ok(Some("read".to_owned()))
+            Ok(Some(Cow::Borrowed("read")))
         );
     }
 
@@ -465,7 +466,7 @@ mod tests {
     fn a_taken_name_gets_the_prefix() {
         assert_eq!(
             attribute_name("name", taken_among(&["name"])),
-            Ok(Some("field_name".to_owned()))
+            Ok(Some(Cow::Owned("field_name".to_owned())))
         );
     }
 
@@ -581,7 +582,7 @@ mod tests {
     /// A push that arrives after the forwarder stops handling records and
     /// before the receiver drops must spill to stderr rather than stay
     /// stranded in the dropped channel. Runs in its own process so no Python
-    /// interpreter is initialized and `Python::try_attach` returns `None`.
+    /// interpreter is initialized and `attach_once` returns `None`.
     #[test]
     fn a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel() {
         const ENV: &str = "PERENNIAL_TEST_FORWARDER_SHUTDOWN_PUSH";
@@ -621,6 +622,37 @@ mod tests {
         assert!(
             stderr.contains("record pushed during shutdown"),
             "the record pushed during shutdown did not reach stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn attribute_name_allocates_zero_strings_for_uncontested_field() {
+        let (res, stats) = crate::efficiency_counts::measure_allocs(|| {
+            attribute_name("task_run_id", taken_among(&["name"]))
+        });
+        assert_eq!(res, Ok(Some(Cow::Borrowed("task_run_id"))));
+        assert_eq!(
+            stats.allocs, 0,
+            "attribute_name made {} heap allocation(s) ({} bytes) for uncontested static field name",
+            stats.allocs, stats.bytes
+        );
+    }
+
+    #[test]
+    fn receive_avoids_full_256_batch_alloc_for_single_record() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        tx.send(CoreLogRecord::bridge(
+            RecordLevel::Info,
+            "single".to_owned(),
+        ))
+        .expect("send single record");
+        let (got, stats) =
+            crate::efficiency_counts::measure_allocs(|| receive(&rx, Duration::from_millis(10)));
+        assert!(matches!(got, Received::Records(ref b) if b.len() == 1));
+        assert!(
+            stats.bytes < 4096,
+            "forwarder receive() allocated {} bytes (capacity 256 Vec) for 1 log record",
+            stats.bytes
         );
     }
 }

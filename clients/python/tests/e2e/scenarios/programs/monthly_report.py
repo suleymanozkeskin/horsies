@@ -133,7 +133,7 @@ def program(mode: Mode, build: int) -> Program:
     if build == BAD_INPUT_BUILD:
 
         @perennial.graph(
-            'ver04_monthly_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'ver04_monthly_report', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             check_inputs=(IntMonth(month=202611),), signals=(Approve,),
         )
         def bad_input_report(g: perennial.GraphBuilder, value: IntMonth) -> perennial.GraphEnd[Report]:
@@ -156,7 +156,7 @@ def program(mode: Mode, build: int) -> Program:
         )
 
     @perennial.graph(
-        'ver04_monthly_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'ver04_monthly_report', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Month(month='check'),), signals=(Approve,),
     )
     def monthly_report(g: perennial.GraphBuilder, value: Month) -> perennial.GraphEnd[Report]:

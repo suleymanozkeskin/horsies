@@ -9,6 +9,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   h,
@@ -23,7 +24,7 @@ const CLOCK = defineDurableFunction({
   input: h.none(),
   output: h.object({ first: h.instant() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

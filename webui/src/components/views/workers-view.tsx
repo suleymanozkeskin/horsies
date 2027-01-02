@@ -20,6 +20,7 @@ import { useFleet } from '@/hooks/use-fleet';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
+import { commandAccess } from '@/lib/command-access';
 import { formatMilliseconds, formatRelative } from '@/lib/format-duration';
 import { modesOfQueue } from '@/lib/queue-load';
 import { readClock, type ReadClock } from '@/lib/read-clock';
@@ -161,7 +162,7 @@ function EndedWorkers({ workers }: { workers: Worker[] }): ReactNode {
 export function WorkersView(): ReactNode {
   const nowMs = useNow(BEAT_AGE_TICK_MS);
   const { meta } = useMeta();
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
+  const access = commandAccess(meta);
   const query = useQuery({
     queryKey: ['workers', 'all'],
     queryFn: () => listWorkers({ dead: true }),
@@ -184,7 +185,7 @@ export function WorkersView(): ReactNode {
         </div>
       )}
       <div className="flex min-w-0 flex-col gap-6">
-        <QueuesPanel canAct={canAct} choice={{ selected, select }} servedBy={served} />
+        <QueuesPanel access={access} choice={{ selected, select }} servedBy={served} />
         <ChildDeaths />
         <EndedWorkers workers={workers} />
       </div>

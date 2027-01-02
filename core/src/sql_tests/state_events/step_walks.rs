@@ -14,7 +14,7 @@ use super::standing::RunningSteps;
 use super::step_table::{OwnerCode, OwnerCommand, StepEvent, StepWalk};
 use super::step_world::StepWorld;
 use super::walk::{walk, Share};
-use crate::catalog::CancelCause;
+use perennial_core_model::catalog::CancelCause;
 
 /// The walk of a step alone is divided over this many databases, which run at the
 /// same time.

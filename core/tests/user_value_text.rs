@@ -36,6 +36,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
+use crate::core_crates::{core_crates, repository};
+
 /// The deepest nesting of token trees that the walk enters.
 const MAX_TREE_DEPTH: usize = 256;
 /// The most module files that one crate may have.
@@ -146,13 +148,11 @@ struct Known {
     allowed: Allowed,
 }
 
-const CORE: &str = "core/src/";
-
-/// Every read into `Value` of the active production modules of `perennial-core`,
+/// Every read into `Value` of the active production modules of the core,
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "ObservedFactMeta",
         kind: SiteKind::DeserializeField,
         count: 7,
@@ -161,7 +161,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "RecordedReadMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -170,34 +170,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredChangeAnswer::decode_member_answer",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedRead::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedWaitAnswer::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "TaskStateMeta",
         kind: SiteKind::DeserializeField,
         count: 5,
@@ -206,7 +179,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "WorkflowEndMeta",
         kind: SiteKind::DeserializeField,
         count: 3,
@@ -215,7 +188,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -224,53 +197,44 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "decode_framed",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/core/config/broker.rs",
+        file: "core/model/src/core/config/broker.rs",
         item: "PostgresConfig::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the broker config"),
     },
     Known {
-        file: "core/src/core/config/broker.rs",
+        file: "core/model/src/core/config/broker.rs",
         item: "PostgresConfig::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the broker config"),
     },
     Known {
-        file: "core/src/core/config/retention.rs",
+        file: "core/model/src/core/config/retention.rs",
         item: "RetentionConfig::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/core/config/retention.rs",
+        file: "core/model/src/core/config/retention.rs",
         item: "RetentionConfig::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/core/history/enqueue.rs",
+        file: "core/store/src/history/enqueue.rs",
         item: "parse_optional_object",
-        kind: SiteKind::TypedLetParse,
+        kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue(
             "the task options; an integer outside the i64 and u64 range is refused before the parse",
         ),
     },
     Known {
-        file: "core/src/core/history/identity/key_text.rs",
+        file: "core/model/src/core/keys/key_text.rs",
         item: "canonical_key_text",
         kind: SiteKind::TypedLetParse,
         count: 1,
@@ -279,7 +243,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/history/rerun/input_envelope.rs",
+        file: "core/store/src/history/rerun/input_envelope.rs",
         item: "decode_input_envelope",
         kind: SiteKind::TypedLetParse,
         count: 1,
@@ -290,58 +254,49 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/task/error.rs",
+        file: "core/model/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/core/task/error.rs",
+        file: "core/model/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/worker/executor/protocol/metadata.rs",
-        item: "parse_metadata",
-        kind: SiteKind::TurbofishValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a frame; a result envelope travels in the body",
-        ),
-    },
-    Known {
-        file: "core/src/operations/caller/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/caller/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read_opt",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/wire/families/attempts/relayed.rs",
+        file: "core/operations/src/operations/wire/families/attempts/relayed.rs",
         item: "read_reply",
         kind: SiteKind::TypedLetParse,
         count: 2,
         allowed: Allowed::NotUserValue("the metadata document of the reply of an attempt call: a user value is a slot of the value area and is read from its bytes"),
     },
     Known {
-        file: "core/src/operations/wire/families/commands/schedules.rs",
+        file: "core/operations/src/operations/wire/families/commands/schedules.rs",
         item: "PatternDocument::read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the schedule pattern is a document of the core, decoded into its own `SchedulePattern`"),
     },
     Known {
-        file: "core/src/operations/wire/run.rs",
+        file: "core/operations/src/operations/wire/run.rs",
         item: "parse_meta",
         kind: SiteKind::TurbofishValue,
         count: 1,
@@ -507,8 +462,9 @@ fn is_single_colon(tokens: &[Token], index: usize) -> bool {
 // Attributes and items
 // ---------------------------------------------------------------------------
 
-/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)` or
-/// `cfg(all(test, ...))`.
+/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)`,
+/// `cfg(all(test, ...))`, or the gate `cfg(any(test, feature = "test-support"))` of a
+/// fixture that is open to the tests of another crate.
 fn is_test_cfg(tokens: &[Token]) -> bool {
     let (true, Some(predicate)) = (
         tokens.len() == 2 && is_ident(tokens.first(), "cfg"),
@@ -522,6 +478,14 @@ fn is_test_cfg(tokens: &[Token]) -> bool {
             delim: Delim::Paren,
             tokens: inner,
         }] if name == "all" => inner.iter().any(|token| is_ident(Some(token), "test")),
+        [Token::Ident(name), Token::Group {
+            delim: Delim::Paren,
+            tokens: inner,
+        }] if name == "any" => matches!(
+            inner.as_slice(),
+            [Token::Ident(test), Token::Punct { ch: ',', .. }, Token::Ident(feature), Token::Punct { ch: '=', .. }, Token::Literal(value)]
+                if test == "test" && feature == "feature" && value == "\"test-support\""
+        ),
         _ => false,
     }
 }
@@ -1233,12 +1197,16 @@ fn crate_files(root: &Path, src: &str, row_types: &mut RowTypes) -> Vec<ModuleFi
     files
 }
 
-/// The sites of every active production module of `perennial-core`, keyed from
+/// The sites of every active production module of each crate of the core, keyed from
 /// the repository root `root`: a first pass collects the module files and their
 /// row types, a second pass finds the sites.
 fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
     let mut row_types = RowTypes::default();
-    let files = crate_files(root, CORE.trim_end_matches('/'), &mut row_types);
+    let mut files = Vec::new();
+    for one in core_crates() {
+        let source = relative_text(root, &one.source());
+        files.extend(crate_files(root, &source, &mut row_types));
+    }
     let scanned_files: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
     let mut sites = BTreeMap::new();
     for file in &files {
@@ -1256,17 +1224,16 @@ fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
 
 #[test]
 fn every_read_into_value_of_active_core_modules_is_listed() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (scanned_files, found) = scan_crates(&root);
+    let (scanned_files, found) = scan_crates(&repository());
     assert!(
-        scanned_files.contains("core/src/core/value_codec.rs"),
-        "core/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
+        scanned_files.contains("core/model/src/core/value_codec.rs"),
+        "core/model/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
     );
     assert!(
         !found
             .keys()
-            .any(|k| k.file == "core/src/core/value_codec.rs"),
-        "core/src/core/value_codec.rs must never route user values through serde_json::Value"
+            .any(|k| k.file == "core/model/src/core/value_codec.rs"),
+        "core/model/src/core/value_codec.rs must never route user values through serde_json::Value"
     );
     let known: BTreeMap<SiteKey, usize> = KNOWN_SITES
         .iter()
@@ -1297,11 +1264,20 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 25);
+    let root = repository();
+    let sources: Vec<String> = core_crates()
+        .iter()
+        .map(|one| format!("{}/", relative_text(&root, &one.source())))
+        .collect();
+    assert_eq!(KNOWN_SITES.len(), 20);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
-        assert!(site.file.starts_with(CORE), "{}", site.file);
+        assert!(
+            sources.iter().any(|source| site.file.starts_with(source)),
+            "{}",
+            site.file
+        );
     }
 }
 

@@ -4,14 +4,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { AllOf, defineDurableFunction, defineGraph, defineTask, Definitions, Duration, h, implement, ok } from "../../perennial/src/index.ts";
+import { AllOf, defineDurableFunction, defineGraph, defineTask, Definitions, Duration, h, implement, ok, RunDeadline } from "../../perennial/src/index.ts";
 import type { GraphBody } from "../../perennial/src/index.ts";
 import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
 import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import { readSourceFile } from "../../perennial/src/engine/source_text.ts";
 
 const TASK = { input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) } as const;
-const WORKFLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: null } as const;
+const WORKFLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE } as const;
 
 const Small = defineTask({ name: "gnt_small", ...TASK });
 const Large = defineTask({ name: "gnt_large", ...TASK });

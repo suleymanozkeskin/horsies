@@ -46,7 +46,7 @@ async def _echo(attempt: perennial.AsyncAttempt, value: str) -> perennial.TaskRe
     'long_trace_sender',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(days=1),
+    deadline=perennial.RunDeadline.after(timedelta(days=1)),
     retention=WEEK,
 )
 async def _sender(ctx: perennial.AsyncWorkflowContext, value: str) -> perennial.WorkflowResult[str]:
@@ -61,7 +61,7 @@ async def _sender(ctx: perennial.AsyncWorkflowContext, value: str) -> perennial.
     'long_trace_leaf',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(days=1),
+    deadline=perennial.RunDeadline.after(timedelta(days=1)),
     retention=WEEK,
 )
 async def _leaf(ctx: perennial.AsyncWorkflowContext, value: str) -> perennial.WorkflowResult[str]:

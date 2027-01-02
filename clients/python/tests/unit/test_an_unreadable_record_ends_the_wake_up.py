@@ -25,7 +25,7 @@ _FALLBACK = 7
 
 
 @perennial.durable_function(
-    'ur_market', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK, published=(_PRICE,)
+    'ur_market', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK, published=(_PRICE,)
 )
 async def _market(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
     _ = (ctx, value)
@@ -102,7 +102,7 @@ def _assert_unreadable(end: BridgeDict) -> None:
 @pytest.mark.parametrize('way', _WAYS)
 def test_a_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_record(way: str) -> None:
     @perennial.durable_function(
-        'ur_reader', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+        'ur_reader', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
     )
     async def reader(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
@@ -115,7 +115,7 @@ def test_a_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_re
 
 def test_a_blocking_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_record() -> None:
     @perennial.durable_function(
-        'ur_blocking_reader', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+        'ur_blocking_reader', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
     )
     def reader(ctx: perennial.WorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
@@ -129,7 +129,7 @@ def test_a_blocking_body_that_goes_on_after_an_unreadable_record_ends_as_an_unre
 
 def test_a_later_call_after_an_unreadable_record_reaches_no_core_and_ends_the_body() -> None:
     @perennial.durable_function(
-        'ur_two_calls', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+        'ur_two_calls', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
     )
     async def reader(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value

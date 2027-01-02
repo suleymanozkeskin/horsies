@@ -72,7 +72,7 @@ def program(mode: Mode) -> Program:
             await asyncio.to_thread(silence_own_connections, control_port, os.getpid())
         return perennial.Ok(Answered(key=value.key, attempt=attempt.number))
 
-    @perennial.durable_function('mod07_write_in_silence', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('mod07_write_in_silence', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def write_in_silence(
         ctx: perennial.AsyncWorkflowContext, value: SilenceIn
     ) -> perennial.WorkflowResult[Answered]:

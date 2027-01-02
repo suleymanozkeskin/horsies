@@ -292,7 +292,7 @@ def program() -> Program:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_echo,)
+        'sr_send_missing', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(sr_echo,)
     )
     async def sr_send_missing(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -309,7 +309,7 @@ def program() -> Program:
         'sr_end_hook_missing',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(sr_echo,),
     )
     async def sr_end_hook_missing(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -327,7 +327,7 @@ def program() -> Program:
         'sr_step_deploy',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(sr_echo,),
     )
     async def sr_step_deploy(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -338,13 +338,13 @@ def program() -> Program:
             case perennial.NotSent() as refused:
                 raise AssertionError(f'the send with the unregistered retention answered {refused!r}')
 
-    @perennial.durable_function('sr_segmenter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sr_segmenter', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sr_segmenter_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_echo,)
+        'sr_segmenter', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(sr_echo,)
     )
     async def sr_segmenter_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -356,7 +356,7 @@ def program() -> Program:
                 raise AssertionError(f'ctx.new_segment answered the refusal {refused!r}')
 
     @perennial.durable_function(
-        'sr_wait_go', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'sr_wait_go', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def sr_wait_go(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
@@ -381,7 +381,7 @@ def program() -> Program:
                 raise AssertionError(f'member {position} of wait_first answered {other!r}')
 
     @perennial.durable_function(
-        'sr_wait_rank', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'sr_wait_rank', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def sr_wait_rank(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WaitSeen]:
         def go(index: int) -> perennial.SignalArrival[perennial.SignalReceived[Go]]:
@@ -423,7 +423,7 @@ def program() -> Program:
                 assert_never(ranked)
 
     @perennial.durable_function(
-        'sr_wait_timeout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'sr_wait_timeout', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def sr_wait_timeout(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WaitSeen]:
         arrived = await ctx.wait(Go.arrival(match_key=value.label), until=SHORT_WAIT)
@@ -438,7 +438,7 @@ def program() -> Program:
                 assert_never(arrived)
 
     @perennial.durable_function(
-        'sr_wait_end', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'sr_wait_end', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def sr_wait_end(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WaitSeen]:
         match await ctx.wait_first(
@@ -470,7 +470,7 @@ def program() -> Program:
         'sr_limited',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go,),
         run_limit=limit_one,
     )
@@ -486,7 +486,7 @@ def program() -> Program:
         'sr_limited',
         version=2,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go,),
         run_limit=limit_two,
     )
@@ -502,7 +502,7 @@ def program() -> Program:
         'sr_move_signal',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go, Extra),
     )
     async def sr_move_signal_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
@@ -517,7 +517,7 @@ def program() -> Program:
         'sr_move_signal',
         version=2,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go,),
     )
     async def sr_move_signal_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
@@ -532,7 +532,7 @@ def program() -> Program:
         'sr_keyed',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go,),
         other_targets=(sr_gated,),
     )
@@ -543,13 +543,13 @@ def program() -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('sr_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sr_child', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sr_child(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'sr_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_child,)
+        'sr_parent', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(sr_child,)
     )
     async def sr_parent(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_child(sr_child, Label(label=f'{value.label}:child')):
@@ -558,7 +558,7 @@ def program() -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('sr_return_declared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sr_return_declared', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sr_return_declared(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         # SAFETY: the value is no `WorkflowResult` on purpose: the live test checks how Perennial ends a body that returns one.
@@ -568,7 +568,7 @@ def program() -> Program:
         'sr_return_failed',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(sr_raise_task,),
     )
     async def sr_return_failed(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -582,7 +582,7 @@ def program() -> Program:
         'sr_return_nested',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(sr_return_failed,),
     )
     async def sr_return_nested(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -596,20 +596,20 @@ def program() -> Program:
         'sr_graph',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def sr_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         node = g.task('echo', sr_echo, value)
         return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @perennial.durable_function('sr_always_raise', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sr_always_raise', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sr_always_raise(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         raise RuntimeError(f'sr_always_raise {value.label}: deliberate fault')
 
     @perennial.durable_function(
-        'sr_pause_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_pause_kill,)
+        'sr_pause_poison', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(sr_pause_kill,)
     )
     async def sr_pause_poison(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_inline_step(sr_pause_kill, value):

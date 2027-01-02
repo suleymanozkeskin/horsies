@@ -103,7 +103,7 @@ async def _get_metrics(asgi: perennial.AsgiApp) -> str:
         'path': '/metrics',
         'raw_path': b'/metrics',
         'query_string': b'',
-        'headers': [],
+        'headers': [(b'host', b'localhost')],
         'root_path': '',
         'scheme': 'http',
         'server': ('test', 80),
@@ -127,7 +127,7 @@ async def _queue_names_of_the_fleet_series(db_url: str, definitions: perennial.D
     created = perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=db_url))
     assert isinstance(created, perennial.Ok), created
     async with created.value as app:
-        return _queues_of(await _get_metrics(app.ops.web_ui(allow_commands=False)))
+        return _queues_of(await _get_metrics(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)))
 
 
 @pytest.mark.integration

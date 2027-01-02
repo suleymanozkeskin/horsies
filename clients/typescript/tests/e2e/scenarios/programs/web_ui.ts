@@ -8,6 +8,7 @@ import {
   AllOf,
   Duration,
   Retry,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -106,7 +107,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -116,7 +117,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     runLimit: BAD_LIMIT,
   });
@@ -127,7 +128,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     maxStepsPerSegment: 4,
   });
@@ -139,7 +140,7 @@ export function program(): Program {
       input: workIn,
       output: workOut,
       execution,
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       retention: RETENTION,
       maxStepsPerSegment: 5,
     });
@@ -184,7 +185,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -208,7 +209,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -224,7 +225,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Go],
   });
@@ -235,7 +236,7 @@ export function program(): Program {
     input: workIn,
     output: workOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

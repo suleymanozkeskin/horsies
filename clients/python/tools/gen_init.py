@@ -1,8 +1,10 @@
 """Writes perennial/__init__.py: every public name of the spec stubs, imported from the module of the same name; and
 perennial/sets.py: the exact sets of the calls, which the root does not export.
 
-Usage: python tools/gen_init.py <stub directory> <package directory>
-Exit 0: the file is written. Exit 2: a public name of a stub is missing in its module of the package (listed).
+Usage: python tools/gen_init.py [--check] <stub directory> <package directory>
+`--check` compares the two files with the generated text and writes nothing.
+Exit 0: the files are written, or with --check they are current. Exit 1: with --check, a file differs from the generated
+text (listed). Exit 2: a usage error, or a public name of a stub is missing in its module of the package (listed).
 """
 
 from __future__ import annotations
@@ -77,11 +79,8 @@ def package_version() -> str:
     return tomllib.loads(PYPROJECT.read_text(encoding='utf-8'))['project']['version']
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print(__doc__)
-        return 2
-    stubs, package = Path(argv[1]), Path(argv[2])
+def init_module_text(stubs: Path, package: Path) -> tuple[str, list[str]]:
+    """The text of `__init__.py`, and each public name of a stub that its module of the package lacks. Reads files."""
     version = package_version()
     lines = [
         f'"""Perennial Python client public API ({version}).',
@@ -131,12 +130,33 @@ def main(argv: list[str]) -> int:
         ']',
         '',
     ]
-    (package / '__init__.py').write_text('\n'.join(lines))
-    (package / 'sets.py').write_text(sets_module_text(stubs))
+    return '\n'.join(lines), missing
+
+
+def main(argv: list[str]) -> int:
+    arguments = argv[1:]
+    check = arguments[:1] == ['--check']
+    if check:
+        arguments = arguments[1:]
+    if len(arguments) != 2:
+        print(__doc__)
+        return 2
+    stubs, package = Path(arguments[0]), Path(arguments[1])
+    init_text, missing = init_module_text(stubs, package)
+    files = {package / '__init__.py': init_text, package / 'sets.py': sets_module_text(stubs)}
+    stale: list[Path] = []
+    if check:
+        stale = [path for path, text in files.items() if not path.is_file() or path.read_text() != text]
+        for path in stale:
+            print(f'{path} differs from the generated text: run python3 clients/python/tools/gen_init.py '
+                  'spec/python/perennial clients/python/perennial', file=sys.stderr)
+    else:
+        for path, text in files.items():
+            path.write_text(text)
     if missing:
         print('missing in the package:', *missing, sep='\n  ', file=sys.stderr)
         return 2
-    return 0
+    return 1 if stale else 0
 
 
 if __name__ == '__main__':

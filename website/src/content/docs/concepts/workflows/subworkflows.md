@@ -144,7 +144,7 @@ async def summarize_pipeline(attempt: AsyncAttempt, input: SummaryInput) -> Task
     "square_all",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(SquareInput(numbers=(1, 2, 3)),),
 )
 def square_all(g: GraphBuilder, input: SquareInput) -> GraphEnd[int]:
@@ -156,7 +156,7 @@ def square_all(g: GraphBuilder, input: SquareInput) -> GraphEnd[int]:
 # --- A durable function that runs a graph as a child
 
 
-@perennial.durable_function("audit", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function("audit", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
 async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[str, AuditRejected]:
     match await ctx.run_step(audit_check, input.name):
         case Completed():
@@ -175,7 +175,7 @@ async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[
 # --- A durable parent: durable children in parallel, then a graph child
 
 
-@perennial.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=10))
+@perennial.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=10)))
 async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowResult[OnboardReport]:
     pending = [
         await ctx.start_child(
@@ -208,7 +208,7 @@ async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowRes
     "pipeline",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     check_inputs=(AuditInput(name="ok", numbers=(1, 2)),),
 )
 def pipeline(g: GraphBuilder, input: AuditInput) -> GraphEnd[str]:
@@ -383,6 +383,8 @@ A signal goes only to the run that it names. A parent forwards a signal to its o
 `g.child(node_id, workflow, input, waits_for=, deadline=, priority=, end_hooks=)` adds a node. The node has the same `waits_for` rules as a task node. Its `value()` and `outcome()` stand for the output and the outcome of the child: `audited.outcome()` has the type `NodeOutcome[str, AuditRejected]`.
 
 A graph child adds one outcome to a node: `NotCompleted(EndJoinNotMet)`, for a child graph whose end rule did not hold.
+
+A child node takes no key. To allow one open run per entity, give the child a run limit per key: `run_limit=RunLimit('per_basket', initial_max_open=1, when_full=WhenFull.WAIT).per_key(field='basket_id')`. The limit counts every open run of the definition: children of each graph, starts and schedule fires. With the wait form the node waits in line, and the child needs a finite deadline. With `WhenFull.REFUSE` the node ends failed with `RUN_LIMIT_FULL`, and a join that accepts an ended node (`node.ended()`) goes on. To join the run that is open and take its result, make the node a small durable function that starts the work with a key (`ctx.start_keyed`, then `ctx.wait(ChangeOf.end(run), until=...)`) and waits for its end.
 
 ## How a Child Ends
 

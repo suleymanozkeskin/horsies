@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import array
+import ctypes
 import dataclasses
+import errno as errno_module
 import logging
+import os
 import signal
 import socket
 import sys
@@ -210,13 +213,18 @@ def test_cli_check_live_exit_codes(
         pytest.param(Ok(WorkerStopped(cause=WorkerStopCause.STOP_SIGNAL, stopped_at=datetime(2026, 6, 1, tzinfo=timezone.utc))), cli_mod.EXIT_OK, id='worker_stopped_ok'),
         pytest.param(
             Err(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='down')),
-            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE],
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.TRANSIENT_ERROR],
             id='worker_transient',
         ),
         pytest.param(
             Err(DeployError(code=DeployCode.DATABASE_SCHEMA_NEWER_THAN_CLIENT, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='newer')),
             WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM],
             id='worker_deploy_problem',
+        ),
+        pytest.param(
+            Err(DeployError(code=DeployCode.CHILD_START_HOOK_FAILED, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='the hook failed')),
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR],
+            id='worker_deploy_problem_that_may_clear',
         ),
         pytest.param(
             Err(InvalidCall(code=InvalidCallCode.NAME_INVALID, field='worker', subject=ReasonSubject(call=CallName.SERVE, target=None), detail='bad name')),
@@ -305,48 +313,22 @@ def test_web_asgi_strip_root_path(path: str, root_path: str, expected: str) -> N
     assert web_mod._strip_root_path(path, root_path) == expected  # pyright: ignore[reportPrivateUsage]
 
 
-def test_web_asgi_extract_header_case_insensitive_and_missing() -> None:
-    """`_extract_header` matches header keys case-insensitively and returns `None` when absent."""
-    headers = [(b'Host', b'example.test'), (b'X-Perennial-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, web_mod._INTENT_HEADER_LOWER) == 'pause-queue'  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, web_mod._CONTENT_TYPE_LOWER) == 'application/json'  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, b'x-missing') is None  # pyright: ignore[reportPrivateUsage]
-
-
-@pytest.mark.parametrize(
-    ('allow_commands', 'need', 'exp_view', 'exp_act'),
-    [
-        pytest.param(False, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_readonly'),
-        pytest.param(True, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_writable'),
-        pytest.param(False, 'VIEW', 'ALLOWED', 'NOT_ASKED', id='view_readonly'),
-        pytest.param(False, 'VIEW_AND_ACT', 'ALLOWED', 'REFUSED', id='act_refused_when_readonly'),
-        pytest.param(True, 'VIEW_AND_ACT', 'ALLOWED', 'ALLOWED', id='act_allowed_when_enabled'),
-        pytest.param(False, 'VIEW_REPORT_ACT', 'ALLOWED', 'REFUSED', id='report_act_refused_when_readonly'),
-        pytest.param(True, 'VIEW_REPORT_ACT', 'ALLOWED', 'ALLOWED', id='report_act_allowed_when_enabled'),
-    ],
-)
-def test_web_asgi_build_grant_matrix(
-    allow_commands: bool, need: str, exp_view: str, exp_act: str
-) -> None:
-    """`AsgiWebUi._build_grant` maps route access need and `allow_commands` to exact `AccessGrant` values."""
-    ui = object.__new__(web_mod.AsgiWebUi)
-    # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
-    ui._allow_commands = allow_commands  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_build_grant`; no public name reaches it
-    grant = ui._build_grant(need)  # pyright: ignore[reportPrivateUsage]
-    assert grant.view == exp_view
-    assert grant.act == exp_act
+def test_web_asgi_joins_the_values_of_a_repeated_header_under_its_lower_case_name() -> None:
+    headers = [(b'Host', b'localhost'), (b'Cookie', b'a=1'), (b'cookie', b'b=2'), (b'HOST', b'other.example')]
+    # SAFETY: the test pins the private `_headers_by_name`; no public name reaches it
+    found = web_mod._headers_by_name(headers)  # pyright: ignore[reportPrivateUsage]
+    assert found == {'host': 'localhost, other.example', 'cookie': 'a=1; b=2'}
 
 
 @pytest.mark.asyncio
 async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
-    """`AsgiWebUi` handles lifespan startup/shutdown, rejects websocket scopes, and returns 413 past body limit."""
+    """`AsgiWebUi` handles lifespan startup/shutdown, closes a WebSocket, and returns 413 past body limit."""
 
     class _FakeHandler:
         max_request_body_bytes = 8
+
+        def headers_of_own_answers(self) -> list[tuple[str, str]]:
+            return [('cache-control', 'no-store')]
 
         def route_access(self, method: str, path: str) -> types.SimpleNamespace:
             _ = (method, path)
@@ -361,6 +343,8 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     ui._handler = _FakeHandler()  # type: ignore[assignment]
     # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
     ui._allow_commands = False  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_access`; the web shell is made with no core handler
+    ui._access = perennial.WebAccess.open_to_every_caller(hosts=['localhost'])  # pyright: ignore[reportPrivateUsage]
 
     # 1. Lifespan handshake.
     life_in: Iterator[_AsgiMessage] = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])
@@ -375,9 +359,20 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     await ui({'type': 'lifespan'}, _recv_life, _send_life)
     assert [m['type'] for m in life_out] == ['lifespan.startup.complete', 'lifespan.shutdown.complete']
 
-    # 2. Unsupported scope type raises ValueError.
+    # 2. A client can ask for a WebSocket, so it is closed before its accept. A scope type that ASGI does not have is a defect.
+    socket_in: Iterator[_AsgiMessage] = iter([{'type': 'websocket.connect'}])
+    socket_out: list[_AsgiMessage] = []
+
+    async def _recv_socket() -> _AsgiMessage:
+        return next(socket_in)
+
+    async def _send_socket(msg: _AsgiMessage) -> None:
+        socket_out.append(dict(msg))
+
+    await ui({'type': 'websocket', 'path': '/', 'headers': ()}, _recv_socket, _send_socket)
+    assert socket_out == [{'type': 'websocket.close', 'code': 1008}]
     with pytest.raises(PerennialDefect, match='unsupported scope type'):
-        await ui({'type': 'websocket'}, _recv_life, _send_life)
+        await ui({'type': 'smtp'}, _recv_life, _send_life)
 
     # 3. Oversized body returns 413 before reaching core handler.
     body_msgs: Iterator[_AsgiMessage] = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])
@@ -391,6 +386,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
 
     await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'headers': ()}, _recv_big, _send_http)
     assert http_out[0]['status'] == 413
+    assert (b'cache-control', b'no-store') in http_out[0]['headers']
 
     # 4. Normal chunked body passes through and returns 200.
     chunk_msgs: Iterator[_AsgiMessage] = iter([
@@ -596,6 +592,77 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     with pytest.raises(PerennialDefect, match='AsyncPerennial or Perennial'):
         child_main.extract_app_parts(object())
+
+
+class _RecordedPrctl:
+    """A C library whose `prctl` records its arguments and answers `answer`."""
+
+    def __init__(self, answer: int = 0) -> None:
+        self.calls: list[tuple[object, ...]] = []
+        self.answer = answer
+
+    def prctl(self, *arguments: object) -> int:
+        self.calls.append(arguments)
+        return self.answer
+
+
+def _bind_with_prctl_answer(monkeypatch: pytest.MonkeyPatch, answer: int) -> _RecordedPrctl:
+    """Runs `_bind_to_worker` of a child whose parent is the worker, with a `prctl` that answers `answer` and an errno of
+    EPERM after it."""
+    libc = _RecordedPrctl(answer)
+
+    def recorded_library(name: str | None, use_errno: bool) -> _RecordedPrctl:
+        assert (name, use_errno) == (None, True)
+        return libc
+
+    monkeypatch.setattr(ctypes, 'CDLL', recorded_library)
+    monkeypatch.setattr(ctypes, 'get_errno', lambda: errno_module.EPERM)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setattr(os, 'getppid', lambda: 4242)
+    preload_main._bind_to_worker(4242)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+    return libc
+
+
+def test_preload_main_a_refused_death_signal_ends_nothing_and_leaves_the_line_to_the_child_host(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A kernel or a sandbox can refuse the parent-death signal: the child does not end, so no child of such a host
+    crash-loops. The child host of the child sets the signal again and writes the one WARN line of the refusal, so this
+    step writes none."""
+    for answer in (-1, 0):
+        with caplog.at_level(logging.DEBUG, logger='perennial'):
+            libc = _bind_with_prctl_answer(monkeypatch, answer)
+
+        assert len(libc.calls) == 1, libc.calls
+        assert [record for record in caplog.records if record.name.startswith('perennial')] == [], caplog.records
+        caplog.clear()
+
+
+def test_preload_main_prctl_passes_the_four_values_that_the_c_library_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`prctl` is variadic, and the C library can read four `unsigned long` values after the option for every option:
+    both calls of the preload process pass the option as a C `int` and four values, none narrower than `unsigned long`."""
+    libc = _RecordedPrctl()
+
+    def recorded_library(name: str | None, use_errno: bool) -> _RecordedPrctl:
+        assert (name, use_errno) == (None, True)
+        return libc
+
+    monkeypatch.setattr(ctypes, 'CDLL', recorded_library)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    preload_main._set_process_name('perennial-fork')  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+    monkeypatch.setattr(os, 'getppid', lambda: 4242)
+    preload_main._bind_to_worker(4242)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+
+    assert len(libc.calls) == 2, libc.calls
+    for arguments in libc.calls:
+        assert len(arguments) == 5, arguments
+        option, value, *unused = arguments
+        assert isinstance(option, ctypes.c_int), arguments
+        assert isinstance(value, (ctypes.c_ulong, ctypes.c_char_p)), arguments
+        assert all(isinstance(each, ctypes.c_ulong) and each.value == 0 for each in unused), arguments
+    (_, name, *_), (_, death_signal, *_) = libc.calls
+    assert isinstance(name, ctypes.c_char_p) and name.value == b'perennial-fork', libc.calls
+    assert isinstance(death_signal, ctypes.c_ulong) and death_signal.value == signal.SIGKILL, libc.calls
 
 
 def test_preload_main_scm_rights_recv_spawn_request() -> None:

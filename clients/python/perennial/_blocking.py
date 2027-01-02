@@ -20,6 +20,7 @@ from perennial._blocking_calls import (
     OutboxCallsAfterCommit as OutboxCallsAfterCommit,
     OutboxTransaction as OutboxTransaction,
     Queues as Queues,
+    Tasks as Tasks,
     Schedules as Schedules,
 )
 from perennial._context_calls import (  # noqa: E402

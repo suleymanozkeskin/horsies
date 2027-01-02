@@ -2,8 +2,8 @@
 
 The clients read the members and pass the text on as it is, so none of them can make the text. The core test
 `recorded_answers.rs` reads each text and compares it with its members: a text with other facts fails there. The layout is
-the one of `DeferredCallRecord::to_text` (`core/src/broker/outbox.rs`) in the envelope of `encode_text_form`
-(`core/src/broker/repeat.rs`).
+the one of `DeferredCallRecord::to_text` (`core/store/src/broker/outbox.rs`) in the envelope of `encode_text_form`
+(`core/store/src/broker/repeat.rs`).
 """
 
 from __future__ import annotations

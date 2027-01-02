@@ -7,8 +7,7 @@ import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import wraps
-from typing import TYPE_CHECKING, Any, Concatenate, Final, Literal, Never, Protocol, assert_never, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_never, cast, overload
 
 import perennial._core as _core
 from perennial.core.bridge_dict import BridgeDict
@@ -79,6 +78,8 @@ from perennial._reasons import (
     ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    DeployCode,
+    DeployError,
     PerennialDefect,
     InvalidCall,
     InvalidCallCode,
@@ -129,9 +130,9 @@ from perennial.core.codec_failures import AboveStoredMaximum, DecodeFailure, Enc
 from perennial.core.codec_plan import decode_plan_bytes_in_pieces, plan_of
 from perennial.core.start_by import bounds_first_attempt_only
 from perennial.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
-from perennial.core.pieces import Pieces, at_once, in_turns
+from perennial.core.pieces import Pieces, at_once, in_later_turns, in_turns
 from perennial.core.read_back import error_difference_after_read_in_pieces
-from perennial.core.retry_wire import stored_step_options
+from perennial.core.retry_wire import stored_step_options_bytes
 from perennial.core.text_refusal import key_refusal, text_refusal
 from perennial.core.end_kind import run_end_kind_of
 from perennial.core.body_log import durable_body, log_raised
@@ -265,25 +266,59 @@ def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, s
     return RunLimitFull(limit=limit_name, max_open=max_open, subject=subject, detail='run limit full')
 
 
+@dataclass(frozen=True, slots=True)
+class _KeyedByInputField:
+    """A step target whose run limit is keyed by a field of its input: each step carries the key of its own input."""
+
+    run_limit: KeyedRunLimit
+
+
+@dataclass(frozen=True, slots=True)
+class _NoStepKey:
+    """A step target with no run limit, or with a limit of another scope: a step carries no key."""
+
+
+type _StepKeyRule = _KeyedByInputField | _NoStepKey
+
+_NO_STEP_KEY: Final[_NoStepKey] = _NoStepKey()
+
+
+def _step_key_rule(run_limit: RunLimit | KeyedRunLimit | None, subject: str) -> _StepKeyRule:
+    """Whether a step of a target with `run_limit` carries a key. It depends on the target only, so a call with many
+    items reads it once."""
+    from perennial._definitions import KeyedRunLimit
+
+    if not isinstance(run_limit, KeyedRunLimit):
+        return _NO_STEP_KEY
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return _NO_STEP_KEY
+        case 'INPUT_FIELD':
+            return _KeyedByInputField(run_limit)
+        case other:
+            raise PerennialDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+
+
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
+def _step_key_of(rule: _KeyedByInputField, input_val: object, subject: str) -> bytes:
+    """The plain canonical JSON of the key value of `input_val`, as a send of the same input carries it. A key value that
+    does not encode is a defect, as a step input that does not encode is."""
+    encoded = limit_key_json(rule.run_limit, input_val, subject)
+    if isinstance(encoded, Err):
+        raise PerennialDefect(subject, f'the run limit key cannot be encoded: {encoded.error.message}')
+    return encoded.value
+
+
 # SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: object, subject: str) -> bytes | None:
     """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
     input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
     not encode is a defect, as a step input that does not encode is."""
-    from perennial._definitions import KeyedRunLimit
-
-    if not isinstance(run_limit, KeyedRunLimit):
-        return None
-    match run_limit._scope:
-        case 'CREATING_RUN':
+    match _step_key_rule(run_limit, subject):
+        case _NoStepKey():
             return None
-        case 'INPUT_FIELD':
-            encoded = limit_key_json(run_limit, input_val, subject)
-            if isinstance(encoded, Err):
-                raise PerennialDefect(subject, f'the run limit key cannot be encoded: {encoded.error.message}')
-            return encoded.value
-        case other:
-            raise PerennialDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+        case _KeyedByInputField() as rule:
+            return _step_key_of(rule, input_val, subject)
 
 
 # SAFETY: `value` is a user value of any type and `declared` is a Python type expression (the type that the definition declares for it): the standard library has no type for it. `encode_as_declared` returns an `Err` for a value that does not fit, and the function turns it into a `PerennialDefect`.
@@ -747,10 +782,14 @@ def _seen_before(cm: _ChangeMember[Any]) -> _SeenBefore:
     if cm._after is None:
         return _NothingSeen()
     text = cm._after.to_text()
+    cached = cm._after._count
+    if cached is not None:
+        return _SeenUpTo(text, cached)
     try:
         _, _, count = _core.read_change_token(text)
     except ValueError:
         return _TokenNotReadable()
+    cm._after._count = count
     return _SeenUpTo(text, count)
 
 
@@ -965,7 +1004,10 @@ def _decode_change_answer(
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, call)
-        tok = ChangeToken._from_raw(_core.format_state_change_token(cm._run_uuid, fact.state_change_seq))
+        tok = ChangeToken._from_raw(
+            _core.format_state_change_token(cm._run_uuid, fact.state_change_seq),
+            count=fact.state_change_seq,
+        )
         return Seen(st, tok, _skipped_before(seen, fact.state_change_seq))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
         root: CodecRoot = WorkflowRunId._from_uuid(fact.codec_root)
@@ -1036,7 +1078,7 @@ def _decode_published_fact(
         'the published value of a run does not decode into its declared type',
     )
     token = _core.format_published_change_token(cm._run_uuid, fact.value_name_id, fact.publish_count)
-    return Seen(value, ChangeToken._from_raw(token), _skipped_before(seen, fact.publish_count))
+    return Seen(value, ChangeToken._from_raw(token, count=fact.publish_count), _skipped_before(seen, fact.publish_count))
 
 
 def _stored_or_erased(
@@ -1487,18 +1529,18 @@ def _names_of(
 
 def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
     """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunInlineStepReqConfigRetryNoRetry()
-    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options)
 
 
 def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunDatabaseStepReqConfigRetry:
     """The retry of a database step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunDatabaseStepReqConfigRetryNoRetry()
-    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options)
 
 
 type _MemberCame = (
@@ -1513,21 +1555,29 @@ def _time_reached(ans: wc.CtxWaitFirstAnsTimeReached) -> TimeReached:
     return TimeReached(reached_at=ans.reached_at)
 
 
-def _keeps_refusal[**Arguments, Made](
-    method: Callable[Concatenate[DurableContextEngine, Arguments], Made],
-) -> Callable[Concatenate[DurableContextEngine, Arguments], Made]:
-    """`method`, a part of a call that runs before the core gets the call: a defect that it raises is the end of the
-    wake-up (`DurableContextEngine.keep_refusal`)."""
+def _refusal_of(call: str, raised: Exception) -> PerennialDefect:
+    """The defect of `call`, a `ctx` call that `raised` ended. It names the call: a shared encoder names itself or another
+    call, and a value of another type raises an exception of Python. Pure."""
+    if not isinstance(raised, PerennialDefect):
+        return PerennialDefect(call, f'{type(raised).__name__}: {exception_message(raised)}')
+    # The subject of an item of a list goes on after the call: `ctx.start_steps, item 3`.
+    if raised.subject == call or raised.subject.startswith(f'{call},'):
+        return raised
+    return PerennialDefect(call, raised.cause if raised.subject.startswith('ctx.') else str(raised))
 
-    @wraps(method)
-    def kept(engine: DurableContextEngine, /, *args: Arguments.args, **kwargs: Arguments.kwargs) -> Made:
-        try:
-            return method(engine, *args, **kwargs)
-        except PerennialDefect as refused:
-            engine.keep_refusal(refused)
-            raise
 
-    return kept
+def refused_call(engine: DurableContextEngine, call: str, raised: Exception) -> PerennialDefect:
+    """The defect with which the `ctx` call `call` leaves when `raised` ended it: the end of the wake-up, also when the body
+    catches it, so the run ends as if the body had not caught it. It names the call. When the wake-up had ended before,
+    `raised` is the first error, and it stays as it is. Effects: the engine keeps the defect.
+
+    `tools/gen_context_calls.py` puts the body of each method of a workflow context inside a `try` that raises this, so no part
+    of a call can go around it. The suspend and an unreadable record are no `Exception`, and they pass."""
+    if raised is engine.ended_by and isinstance(raised, PerennialDefect):
+        return raised
+    refused = _refusal_of(call, raised)
+    engine.keep_refusal(refused)
+    return refused
 
 
 class DurableContextEngine:
@@ -1541,8 +1591,8 @@ class DurableContextEngine:
     __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_ended_by')
     _core: _core.CoreDurableContext
     _wf_name: str
-    _origin: Origin
-    _root_origin: Origin
+    _origin: Origin | None
+    _root_origin: Origin | None
     _value_codec: ValueCodec | None
     _ended_by: _UnreadableRecord | PerennialDefect | None
 
@@ -1555,17 +1605,29 @@ class DurableContextEngine:
     ) -> None:
         self._core = core_ctx
         self._wf_name = wf_name
-        self._origin = decode_origin_dict(core_ctx.origin)
-        self._root_origin = decode_origin_dict(core_ctx.root_origin)
+        self._origin = None
+        self._root_origin = None
         self._value_codec = value_codec
         self._ended_by = None
+
+    @property
+    def origin(self) -> Origin:
+        if self._origin is None:
+            self._origin = decode_origin_dict(self._core.origin)
+        return self._origin
+
+    @property
+    def root_origin(self) -> Origin:
+        if self._root_origin is None:
+            self._root_origin = decode_origin_dict(self._core.root_origin)
+        return self._root_origin
 
     @property
     def ended_by(self) -> _UnreadableRecord | PerennialDefect | None:
         """What ended this wake-up first: a record that did not read, or the refusal of a call. `None` while neither came."""
         return self._ended_by
 
-    def _require_open_wake_up(self) -> None:
+    def require_open_wake_up(self) -> None:
         """The first step of each call. After the end of the wake-up, no call reaches the core."""
         if self._ended_by is not None:
             raise self._ended_by
@@ -1575,20 +1637,22 @@ class DurableContextEngine:
         try:
             return read()
         except _UnreadableRecord as unreadable:
-            self._ended_by = self._ended_by or unreadable
+            self._keep_unreadable(unreadable)
             raise
+
+    def _keep_unreadable(self, unreadable: _UnreadableRecord) -> None:
+        """Keeps the first record that the body could not read, when nothing ended the wake-up before it."""
+        self._ended_by = self._ended_by or unreadable
 
     def keep_refusal(self, refused: PerennialDefect) -> None:
         """Keeps the defect of a call that the core did not get, when nothing ended the wake-up before it."""
         self._ended_by = self._ended_by or refused
 
-    @_keeps_refusal
     # SAFETY: `value` is the caller's value of any type; `encoded_or_defect` refuses one that does not fit the declared type of `published`.
     def published_value(self, published: PublishedValue[Any], value: object) -> bytes:
         """The wire bytes of a value that the run publishes."""
         return encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
 
-    @_keeps_refusal
     # SAFETY: `value` is the caller's value of any type; `encode_reply_value` refuses one that does not fit the reply type of the signal.
     def reply_value(self, received: SignalReceived[Any], value: object) -> bytes:
         """The wire bytes of a reply to `received`."""
@@ -1606,7 +1670,7 @@ class DurableContextEngine:
     ) -> Answer:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1620,7 +1684,7 @@ class DurableContextEngine:
         invalid_as: Callable[[InvalidCall], AnyOutcome] | None = None,
         named_as: str | None = None,
     ) -> Answer:
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1638,7 +1702,13 @@ class DurableContextEngine:
         its own; the reason of a refusal keeps `call`."""
         tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(self.reading(lambda: decode_fn(ans_meta, ans_values)), tracked_name)
+            # The decode runs here and not through `reading`: no closure is made for each answer.
+            try:
+                decoded = decode_fn(ans_meta, ans_values)
+            except _UnreadableRecord as unreadable:
+                self._keep_unreadable(unreadable)
+                raise
+            return track_if_failed(decoded, tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
             raise PerennialDefect(
@@ -1647,7 +1717,6 @@ class DurableContextEngine:
         # SAFETY: the call's `invalid_as` gives the outcome of the same call whose answer `Answer` is; the core refuses only the InvalidCall of that call.
         return cast('Answer', track_if_failed(invalid_as(refused), tracked_name))
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_step(
         self,
@@ -1676,7 +1745,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_step(
         self,
@@ -1706,18 +1774,23 @@ class DurableContextEngine:
         return wc.encode_ctx_start_step(req)
 
     # SAFETY: the items hold inputs of any type; `encoded_or_defect` refuses one that does not fit the input type of `task`.
-    @_keeps_refusal
     def encode_start_steps(
         self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]], among: Sequence[Task[Any, Any, Any]] | None
     ) -> list[tuple[bytes, bytes]]:
         """The calls that start `items` in their order, each with at most `BATCH_ITEM_MAXIMUM` of them. Every item is encoded
         here, before the first call: one that does not encode is a defect that starts no step. A list that the core refuses
         (empty, or too long) goes to it as it is."""
+        # The key rule of the task, once for all items: an item makes the text of its key only when it has a key.
+        key_rule = _step_key_rule(task._run_limit, 'ctx.start_steps')
         encoded = [
             wc.CtxStartStepsReqItemsItem(
                 plain_input=encoded_step_input(item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type),
                 priority_override=item._priority,
-                limit_key=_step_limit_key(task._run_limit, item._input, f'ctx.start_steps, item {index}'),
+                limit_key=(
+                    _step_key_of(key_rule, item._input, f'ctx.start_steps, item {index}')
+                    if isinstance(key_rule, _KeyedByInputField)
+                    else None
+                ),
                 end_hooks=_encode_hooks_for(
                     item._end_hooks,
                     wc.CtxRunStepReqEndHooksItemTask,
@@ -1729,6 +1802,7 @@ class DurableContextEngine:
             )
             for index, item in enumerate(items)
         ]
+        among_names = _names_of(among)
         starts = range(0, len(encoded), BATCH_ITEM_MAXIMUM) or range(1)
         return [
             wc.encode_ctx_start_steps(
@@ -1736,13 +1810,12 @@ class DurableContextEngine:
                     task_name=task.name,
                     items=encoded[start : start + BATCH_ITEM_MAXIMUM],
                     items_after=max(0, len(encoded) - start - BATCH_ITEM_MAXIMUM),
-                    among=_names_of(among),
+                    among=among_names,
                 )
             )
             for start in starts
         ]
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_inline_step(
         self,
@@ -1769,7 +1842,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_inline_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_database_step(
         self,
@@ -1796,7 +1868,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_database_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_child(
         self,
@@ -1831,7 +1902,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_child(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_child(
         self,
@@ -1867,7 +1937,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_start_child(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_send(
         self,
@@ -1987,19 +2056,18 @@ class DurableContextEngine:
                         return KeyConflict(ref_of(eid))
                     case wc.CtxSendAnsRefusedRefusalRunLimitFull(max_open=max_open):
                         return NotSent(_run_limit_full(task._run_limit, max_open, _subject(CallName.SEND)))
-                    case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
-                        invalid = _make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c)
+                    case wc.CtxSendAnsRefusedRefusalInvalidCall(code=code, field=field, cause=c):
+                        invalid = _make_invalid(CallName.SEND, code, field, c)
                         if keyed:
-                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
+                            # SAFETY: the core's refused-argument answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
                             return NotSent(cast('InvalidCall[RecordedKeyedSendInvalid]', invalid))
-                        # SAFETY: the core's input-refused answer of an unkeyed send carries a code of `RecordedSendInvalid`.
+                        # SAFETY: the core's refused-argument answer of an unkeyed send carries a code of `RecordedSendInvalid`.
                         return NotSent(cast('InvalidCall[RecordedSendInvalid]', invalid))
                     case _:
                         assert_never(ref)
             case _:
                 assert_never(ans)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start(
         self,
@@ -2088,8 +2156,8 @@ class DurableContextEngine:
                         return NotStarted(
                             _run_limit_full(workflow._run_limit, max_open, _subject(CallName.START))
                         )
-                    case wc.CtxStartAnsRefusedRefusalInputRefused(cause=c):
-                        return NotStarted(_make_invalid(CallName.START, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
+                    case wc.CtxStartAnsRefusedRefusalInvalidCall(code=code, field=field, cause=c):
+                        return NotStarted(_make_invalid(CallName.START, code, field, c))
                     case _:
                         assert_never(ref)
             case _:
@@ -2140,7 +2208,6 @@ class DurableContextEngine:
             dedup=dk,
         )
 
-    @_keeps_refusal
     def encode_signal(
         self,
         run: AnyWorkflowRunRef,
@@ -2182,7 +2249,6 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_signal_or_start(
         self,
@@ -2628,13 +2694,12 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def segment_steps_left(self) -> int:
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.segment_steps_left()
         if not answered:
             _handle_unanswered(ans_meta, ans_values, call=CallName.START)
         return wc.decode_ctx_segment_steps_left_answer(ans_meta, ans_values)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
@@ -2650,7 +2715,7 @@ class DurableContextEngine:
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
@@ -2698,6 +2763,9 @@ class _SentReceiverMeta(Protocol):
     @property
     def retention(self) -> object: ...
 
+    @property
+    def retention_class_id(self) -> int: ...
+
 
 class _SentMeta(Protocol):
     """The `sent` metadata that each signal answer of the core carries."""
@@ -2720,11 +2788,12 @@ def _signal_sent_of(
 ) -> SignalSent | SignalAwaitingReply[Any]:
     """The `SignalSent` of a signal, or its `SignalAwaitingReply` when the signal declares a reply type."""
     retention = decode_ctx_retention(sent_meta.receiver.retention)
+    class_id = sent_meta.receiver.retention_class_id
     dedup = sent_meta.dedup_digest
     buffered = buffered_count_of(delivery, waiting_in_buffer)
     if is_never_type(reply_tp):
-        return SignalSent(run, delivery, buffered, signal_seq, 1, dedup, retention=retention)
-    return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, 1, dedup, retention=retention)
+        return SignalSent(run, delivery, buffered, signal_seq, class_id, dedup, retention=retention)
+    return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, class_id, dedup, retention=retention)
 
 
 def _name_kind_of_run(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> NameKind:
@@ -2837,10 +2906,8 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             match st:
                 case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(max_open=max_open):
                     return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, max_open, subj))
-                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(cause=cause):
-                    return NotSignaledOrStarted(
-                        _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', cause)
-                    )
+                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall(code=code, field=field, cause=cause):
+                    return NotSignaledOrStarted(_make_invalid(CallName.SIGNAL_OR_START, code, field, cause))
                 case _:
                     assert_never(st)
         case _:
@@ -2866,7 +2933,7 @@ def _decode_ctx_cmd_wf_refusal(
     ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal,
     subj: ReasonSubject,
     target_run: WorkflowRunId | None = None,
-) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
+) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | DeployError[DeployCode] | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
     """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
@@ -2888,7 +2955,7 @@ def _decode_ctx_cmd_wf_refusal(
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(found=found):
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(version=v):
-            return _make_invalid(subj.call, InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'version', f'version {v} not registered')
+            return DeployError(code=DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, subject=subj, detail=f'version {v} is not registered: start a worker that has it, then make the same call')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit():
             return VersionMoveChangesRunLimit(subject=subj, detail='version move changes run limit')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(signal=sig):
@@ -3110,7 +3177,7 @@ def wrap_async_durable_body(
             res = await wf._body(ctx, decoded_in)
             if ok_plan is None:
                 ok_plan = plan_of(wf._ok_type)
-            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
+            end: BridgeDict = await in_later_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _PerennialSuspend:

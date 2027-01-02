@@ -153,19 +153,19 @@ def program(mode: Mode) -> Program:
 
     check_inputs = (ChildIn(name='check'),)
 
-    @perennial.graph('cmp03_ok_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    @perennial.graph('cmp03_ok_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check_inputs)
     def ok_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         work = g.task('work', ok_work, value)
         return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @perennial.graph('cmp03_join_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    @perennial.graph('cmp03_join_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check_inputs)
     def join_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         bad = g.task('bad', bad_work, value)
         seal = g.task('seal', ok_work, value, waits_for=perennial.AllOf(bad))
         return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
     @perennial.graph(
-        'cmp03_hold_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs,
+        'cmp03_hold_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check_inputs,
         signals=(Hold,),
     )
     def hold_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
@@ -173,13 +173,13 @@ def program(mode: Mode) -> Program:
         finish = g.task('finish', ok_work, value, waits_for=perennial.AllOf(hold))
         return g.end(output=finish, completes_when=perennial.AllOf(finish))
 
-    @perennial.graph('cmp03_nap_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    @perennial.graph('cmp03_nap_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check_inputs)
     def nap_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         nap = g.sleep('nap', NAP)
         finish = g.task('finish', ok_work, value, waits_for=perennial.AllOf(nap))
         return g.end(output=finish, completes_when=perennial.AllOf(finish))
 
-    @perennial.durable_function('cmp03_fail_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp03_fail_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def fail_durable(ctx: perennial.AsyncWorkflowContext, value: ChildIn) -> perennial.WorkflowResult[WorkDone]:
         match await ctx.run_step(explode, value):
             case perennial.Completed(done):
@@ -188,7 +188,7 @@ def program(mode: Mode) -> Program:
                 return failure
 
     @perennial.durable_function(
-        'cmp03_hold_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
+        'cmp03_hold_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Hold,)
     )
     async def hold_durable(ctx: perennial.AsyncWorkflowContext, value: ChildIn) -> perennial.WorkflowResult[WorkDone]:
         match await ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
@@ -198,7 +198,7 @@ def program(mode: Mode) -> Program:
                 return perennial.Ok(WorkDone(name=f'{value.name} expired'))
 
     @perennial.graph(
-        'cmp03_audit_suppliers', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp03_audit_suppliers', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(AuditIn(audit_id='check'),),
     )
     def audit_suppliers(g: perennial.GraphBuilder, value: AuditIn) -> perennial.GraphEnd[Tally]:

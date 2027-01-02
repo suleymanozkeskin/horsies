@@ -9,6 +9,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "perennial-engine";
 
 const workQueue = Queue("showcase_work", { priority: 50 });
@@ -36,7 +37,7 @@ export const showcaseWorkflow = defineDurableFunction({
   output: h.object({ echoed: h.string() }),
   execution: "SHARED_ASYNC",
   queue: workflowQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
 });
 

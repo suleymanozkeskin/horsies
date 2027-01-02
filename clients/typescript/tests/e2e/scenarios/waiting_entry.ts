@@ -9,7 +9,7 @@ import { taskRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 import type { AnyTaskRunRef } from "./invariants.ts";
 import type { Micros } from "./time.ts";
 
-/** The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/baseline/0001_schema.sql). */
+/** The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/store/baseline/0001_schema.sql). */
 const WAITING = 1;
 
 /** The due time of the queue entry of `run` while its attempt `attempt` waits for a claim; `undefined` while it does not

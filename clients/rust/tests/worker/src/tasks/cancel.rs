@@ -1,4 +1,4 @@
-//! Running-cancel task definitions per execution mode & body kind (v0.9.0).
+//! Running-cancel task definitions per execution mode & body kind.
 
 use std::time::Duration;
 

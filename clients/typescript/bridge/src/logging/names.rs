@@ -15,6 +15,7 @@
 //! statement, with its name and SQL text, never its bound values.
 
 use napi_derive::napi;
+use perennial_core::telemetry::logs::logger_name;
 
 /// A logger of the `perennial` namespace.
 #[napi(string_enum)]
@@ -121,77 +122,20 @@ impl LoggerName {
     }
 }
 
-/// Target prefixes and their loggers. A prefix matches a target that equals
-/// it or continues with `::`. The first match wins, so a longer prefix comes
-/// before a shorter one of the same module.
-const TARGET_ROUTES: [(&str, LoggerName); 21] = [
-    (
-        "perennial_core::broker::process_listener",
-        LoggerName::Listener,
-    ),
-    ("perennial_core::broker::listener", LoggerName::Listener),
-    ("perennial_core::broker", LoggerName::Broker),
-    ("perennial_core::core::lifecycle", LoggerName::Lifecycle),
-    ("perennial_core::core::codec", LoggerName::Codec),
-    ("perennial_core::core::config", LoggerName::App),
-    ("perennial_core::monitoring", LoggerName::Monitoring),
-    ("perennial_core::web", LoggerName::Web),
-    (
-        "perennial_core::worker::scheduler::state",
-        LoggerName::SchedulerState,
-    ),
-    ("perennial_core::worker::scheduler", LoggerName::Scheduler),
-    ("perennial_core::worker::cli", LoggerName::Cli),
-    ("perennial_core::worker", LoggerName::Worker),
-    (
-        "perennial_core::workflow_engine::recovery",
-        LoggerName::WorkflowRecovery,
-    ),
-    (
-        "perennial_core::workflow_engine::recovery_limit",
-        LoggerName::WorkflowRecovery,
-    ),
-    (
-        "perennial_core::workflow_engine::phase2_recovery",
-        LoggerName::WorkflowRecovery,
-    ),
-    (
-        "perennial_core::workflow_engine::query",
-        LoggerName::WorkflowHandle,
-    ),
-    (
-        "perennial_core::workflow_engine",
-        LoggerName::WorkflowEngine,
-    ),
-    // The explicit targets of the core: the claim pass of the worker, and
-    // the listener of the statement layer (`perennial_core::db`).
-    ("perennial::claim", LoggerName::Worker),
-    ("perennial.listener", LoggerName::Listener),
-    // The module paths of this addon.
-    ("perennial_native", LoggerName::Bridge),
-    ("perennial_core", LoggerName::Core),
-];
+/// The name of the crate of this addon, with which the target of its own events begins.
+const OWN_CRATE: &str = "perennial_native";
 
-/// The logger of a target, or `None` for a target of another crate. A
-/// target that is the dotted name of a logger goes to that logger; any other
-/// target goes through the prefix routes. Pure.
+/// The logger of a target, or `None` for a target of another crate. The core
+/// has the one table of the targets and their loggers ([`logger_name`]); this
+/// addon adds only its own modules. Pure.
 pub fn route(target: &str) -> Option<LoggerName> {
+    if target.split("::").next() == Some(OWN_CRATE) {
+        return Some(LoggerName::Bridge);
+    }
+    let name = logger_name(target)?;
     LoggerName::ALL
         .into_iter()
-        .find(|logger| logger.dotted_name() == target)
-        .or_else(|| {
-            TARGET_ROUTES
-                .iter()
-                .find(|(prefix, _)| prefix_matches(prefix, target))
-                .map(|(_, logger)| *logger)
-        })
-}
-
-fn prefix_matches(prefix: &str, target: &str) -> bool {
-    match target.strip_prefix(prefix) {
-        Some(rest) => rest.is_empty() || rest.starts_with("::"),
-        None => false,
-    }
+        .find(|logger| logger.dotted_name() == name)
 }
 
 #[cfg(test)]
@@ -247,6 +191,34 @@ mod tests {
                 "perennial_core::monitoring::queries",
                 LoggerName::Monitoring,
             ),
+        ];
+        for (target, logger) in cases {
+            assert_eq!(route(target), Some(logger), "{target}");
+        }
+    }
+
+    /// The core is several crates, and a module keeps its logger in each of them.
+    #[test]
+    fn a_module_in_another_crate_of_the_core_keeps_its_logger() {
+        let cases = [
+            (
+                "perennial_core_worker::worker::claim_pass",
+                LoggerName::Worker,
+            ),
+            (
+                "perennial_core_worker::worker::scheduler::state",
+                LoggerName::SchedulerState,
+            ),
+            ("perennial_core_store::broker::claims", LoggerName::Broker),
+            (
+                "perennial_core_durable::durable::frontier",
+                LoggerName::WorkflowEngine,
+            ),
+            (
+                "perennial_core_model::core::config::payload",
+                LoggerName::App,
+            ),
+            ("perennial_core_db::process_runtime", LoggerName::Core),
         ];
         for (target, logger) in cases {
             assert_eq!(route(target), Some(logger), "{target}");

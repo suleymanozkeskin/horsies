@@ -518,8 +518,8 @@ BEGIN
         RETURN 'fenced: nothing written';
     END IF;
     INSERT INTO perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-        started_at, ended_at, ended_rank, span_id, wake_up_span_id)
-    VALUES (p_run, p_step, 9, 4, 3, 1, perennial_now(), perennial_now(), p_step + 1, perennial_mint_span_id(), perennial_mint_span_id());
+        started_at, ended_at, ended_rank, span_id, wake_up_span_id, envelope)
+    VALUES (p_run, p_step, 9, 4, 3, 1, perennial_now(), perennial_now(), p_step + 1, perennial_mint_span_id(), perennial_mint_span_id(), '\x03');
     PERFORM pg_sleep(p_hold);
     RETURN 'frontier committed step ' || p_step;
 END $$;
@@ -696,9 +696,9 @@ BEGIN
 INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('perennial_feed_pending_seq'), count(*)::smallint, string_agg(perennial_feed_event(8::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;  -- cause 16
     END IF;
     INSERT INTO perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-        started_at, ended_at, ended_rank, target_workflow_run_id, span_id, wake_up_span_id)
+        started_at, ended_at, ended_rank, target_workflow_run_id, span_id, wake_up_span_id, outcome_error_code_id, envelope)
     VALUES (p_issuer, p_step, 7, CASE WHEN v_n = 1 THEN 4 ELSE 5 END, 3, 1, perennial_now(), perennial_now(), p_step + 1,
-            p_target, perennial_mint_span_id(), perennial_mint_span_id());
+            p_target, perennial_mint_span_id(), perennial_mint_span_id(), CASE WHEN v_n = 1 THEN NULL ELSE 19 END, '\x03');
     PERFORM pg_sleep(p_hold);
     RETURN CASE WHEN v_n = 1 THEN 'cancel applied (cause 16 CANCELLED_BY_RUN)' ELSE 'refused: compare-and-swap found another state' END;
 END $$;

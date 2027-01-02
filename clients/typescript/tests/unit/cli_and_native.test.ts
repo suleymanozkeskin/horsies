@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,11 +9,16 @@ import { fileURLToPath } from "node:url";
 
 import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
 import { checkChildMode } from "../../perennial/src/engine/child_host.ts";
+import { WORKER_DEFECT_EXIT_STATUS } from "../../perennial/src/tools/worker-exit.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
 const BIN_PATH = path.join(TS_ROOT, "perennial/src/tools/bin.ts");
 const PERENNIAL_INDEX_URL = path.join(TS_ROOT, "perennial/src/index.ts");
+const LAUNCHER_PATH = path.join(TS_ROOT, "perennial/src/engine/child_launcher.ts");
+
+/** The child exit code of the core for arguments that a child cannot use (`BAD_ARGUMENTS_EXIT_CODE`). */
+const BAD_ARGUMENTS_EXIT_CODE = 73;
 
 function runCli(args: readonly string[]): {
   readonly status: number | null;
@@ -36,7 +42,7 @@ describe("checkChildMode argv classification", () => {
   it("returns WORKER when --perennial-child flag is absent", () => {
     const res = checkChildMode(["node", "app.ts", "--port", "8080"]);
 
-    assert.deepEqual(res, { mode: "WORKER" });
+    assert.deepEqual(res, { mode: "WORKER", badArgumentsExitCode: BAD_ARGUMENTS_EXIT_CODE });
   });
 
   it("returns CHILD with socketFd and workerPid for valid --perennial-child argv", () => {
@@ -177,12 +183,69 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
         });
 
         assert.equal(res.status, expected, `${args.join(" ")}: ${res.stderr}`);
-        assert.match(res.stderr, /Usage:/);
+
+        if (expected === 0) {
+          assert.match(res.stdout, /usage: perennial/);
+          assert.equal(res.stderr, "");
+        } else {
+          assert.match(res.stderr, /Usage:/);
+        }
+
         assert.doesNotMatch(res.stderr, /native addon load forbidden/);
       }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  // An end by the signal itself has no exit status here. The kernel drops a signal with no listener for the first process of
+  // a container, so the command needs a status of its own.
+  for (const command of ["worker", "check"]) {
+    it(`exits 143 at a SIGTERM while ${command} loads the module`, async () => {
+      const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-stop-"));
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(module, 'process.stdout.write("the import runs\\n");\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\n');
+
+      const child = spawn(process.execPath, [BIN_PATH, command, module], { cwd: TS_ROOT, stdio: ["ignore", "pipe", "ignore"] });
+
+      try {
+        await once(child.stdout, "data");
+
+        const ended = once(child, "exit");
+
+        child.kill("SIGTERM");
+
+        assert.deepEqual(await ended, [143, null]);
+      } finally {
+        child.kill("SIGKILL");
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const marker of [["--perennial-child"], ["--perennial-child", "3"], ["--perennial-child", "3", "no-pid"]]) {
+    it(`exits 73 (BAD_ARGUMENTS) on the child marker ${marker.join(" ")}, and imports no module`, () => {
+      const ended = runCli(["worker", "./no-such-module.ts", ...marker]);
+
+      assert.equal(ended.status, BAD_ARGUMENTS_EXIT_CODE, ended.stderr);
+      assert.match(ended.stderr, /^Perennial child process: the arguments are refused: /mu);
+    });
+  }
+
+  it("exits 73 (BAD_ARGUMENTS) when a child start has no module path", () => {
+    const preloadFlag = typeof Bun !== "undefined" ? "--preload" : "--import";
+
+    // The launcher takes the marker of this parent out of the arguments, as in a child of a worker. Descriptor 3 is open.
+    const ended = spawnSync(process.execPath, [preloadFlag, LAUNCHER_PATH, BIN_PATH, "worker", "--perennial-child", "3", String(process.pid)], {
+      cwd: TS_ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+      timeout: 15_000,
+    });
+
+    assert.equal(ended.status, BAD_ARGUMENTS_EXIT_CODE, ended.stderr);
+    assert.match(ended.stderr, /missing module path/u);
   });
 
   it("exits 64 (USAGE_INVALID, EX_USAGE of sysexits.h) when the module path is missing", () => {
@@ -214,6 +277,35 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
 
       assert.equal(ended.status, 70, ended.stderr);
       assert.match(ended.stderr, /planned end of a service loop/u);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("exits 70 (CHECK_CRASHED) when check --live throws and close also throws, and writes both errors", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-live-check-error-"));
+
+    try {
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(
+        module,
+        [
+          `import { Definitions, Perennial } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `const created = Perennial.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
+          `if (created.kind !== "OK") { throw new Error("create"); }`,
+          `export const app = created.value;`,
+          `Object.defineProperty(app.ops, "checkLive", { value: async () => { throw new Error("live check boom"); } });`,
+          `Object.defineProperty(app, "close", { value: async () => { throw new Error("close boom"); } });`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const ended = runCli(["check", "--live", module]);
+
+      assert.equal(ended.status, 70, ended.stderr);
+      assert.match(ended.stderr, /^perennial check --live: close also failed: Error: close boom$/mu);
+      assert.match(ended.stderr, /^CHECK_CRASHED: Error: live check boom$/mu);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -356,6 +448,11 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
       assert.match(worker.stderr, /crash\.ts/u);
       assert.match(worker.stderr, /^WORKER_DEFECT: Error: planned$/mu);
       assert.equal(unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed("CHECK_CRASHED")), 70);
+
+      // The crash handler keeps its own constant; the table of the core is its source.
+      const ofTheCore = unwrapSync("workerExitCodeNamed", () => getAddon().workerExitCodeNamed("WORKER_DEFECT"));
+
+      assert.deepEqual([worker.status, WORKER_DEFECT_EXIT_STATUS], [ofTheCore, ofTheCore]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -21,8 +21,10 @@ use super::step_table::{
 };
 use super::step_world::{StepSubject, StepWorld};
 use super::task_table::Stop;
-use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, RunEndKind, WorkflowRunState};
-use crate::core::lifecycle::AttemptQueueState;
+use perennial_core_model::catalog::{
+    AttemptEndedBy, EndingTaskPolicy, RunEndKind, WorkflowRunState,
+};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 /// The event numbers come from a sequence: no quarantine has this one.
 const QUARANTINE_OF_NO_RUN: i64 = i64::MAX;

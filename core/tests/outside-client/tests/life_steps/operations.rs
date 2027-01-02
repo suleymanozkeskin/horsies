@@ -51,9 +51,10 @@ const END_WAIT: Duration = Duration::from_secs(60);
 
 /// The refusals that a call answers while the worker installs the schema,
 /// registers the definitions and opens the id ranges: the call is repeated.
-const NOT_READY_CODES: [RefusalCode; 6] = [
+const NOT_READY_CODES: [RefusalCode; 7] = [
     RefusalCode::DatabaseSchemaObjectMissing,
     RefusalCode::DatabaseSchemaNotOwnChain,
+    RefusalCode::DatabaseSchemaHasNoUpgradePath,
     RefusalCode::TaskNotRegistered,
     RefusalCode::RetentionClassNotRegistered,
     RefusalCode::QueueNotRegistered,

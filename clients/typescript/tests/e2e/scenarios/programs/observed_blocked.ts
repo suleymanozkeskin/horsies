@@ -6,6 +6,7 @@
 
 import {
   Duration,
+  RunDeadline,
   RunLimit,
   Schedule,
   ScheduleSet,
@@ -70,7 +71,7 @@ export function program(): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: RETENTION,
   });
 

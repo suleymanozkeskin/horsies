@@ -6,6 +6,7 @@ The program owns:
 - each code list of the page and the number of codes that the page names: the three coded reasons, the family of
   `CallerTransactionFailed`, the codes of a configuration problem (from the unions of
   clients/typescript/perennial/src/api/types.ts) and `PROCESS_LOSS_CODES` (from its catalog);
+- the retry condition of each reason, from spec/model/reasons.toml;
 - the meaning of each reason: the text of spec/model/reasons.toml, or the TypeScript words of `TYPESCRIPT_MEANING`.
 
 The meanings in the other tables are written by hand; `--check` compares the codes of each table with its union, so a
@@ -74,6 +75,10 @@ CONFIG_COUNT: Final[re.Pattern[str]] = re.compile(r'The codes of `CheckProblemCo
 RETRY_PAGE: Final[str] = '/perennial/typescript/tasks/retry-policy/'
 REASONS_HEADING: Final[str] = '## Reasons of Calls'
 
+# A reason of the model whose retry condition depends on the call, and the conditions that the page names for it.
+RETRY_BY_CALL: Final[str] = 'BY_CALL'
+RETRIES_BY_CALL: Final[str] = '`SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE`'
+
 # A meaning of the model can end with a design note after a marker word; the page shows the meaning only.
 DESIGN_NOTE: Final[re.Pattern[str]] = re.compile(r'\s+v\d+ decision:.*', re.DOTALL)
 
@@ -90,12 +95,12 @@ TYPESCRIPT_MEANING: Final[dict[str, tuple[str, str]]] = {
         'The database could not serve the call within giveUpAfter, and no try can have written.',
     ),
     'LostReply': (
-        'The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule create and a schedule fire.',
-        'The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire.',
+        'The outcome of a write is unknown after every repeat inside give_up_after: its reply was lost, or Perennial ended its work on the call before it had the answer. The write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule create and a schedule fire.',
+        'The outcome of a write is unknown after every repeat inside giveUpAfter: its reply was lost, or Perennial ended its work on the call before it had the answer. The write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire.',
     ),
     'OutcomeUnknowable': (
-        'Only from app.repeat and app.held_answer: retention removed the record of the first call, so no call can tell whether it committed.',
-        'No call can tell whether the call committed. From `app.repeat` and `app.heldAnswer`: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): the reply of the `COMMIT` was lost. Reconcile by `runIds`.',
+        'Retention removed the record of the first call, so no call can tell whether it committed. From app.repeat, app.held_answer and a repeated command. run_ids is empty for a command that names no run: read the state of its target.',
+        'No call can tell whether the call committed. From `app.repeat`, `app.heldAnswer` and a repeated command: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): no answer to the `COMMIT` came. Reconcile by `runIds`. They are empty for a command that names no run: read the state of its target.',
     ),
     'RunLimitFull': (
         'The limit key of the run has no free place, and the limit uses WhenFull.REFUSE. Nothing was written.',
@@ -140,6 +145,14 @@ TYPESCRIPT_MEANING: Final[dict[str, tuple[str, str]]] = {
     'BuiltInFailure': (
         'The run failed with a Perennial cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned.',
         'The run failed with a Perennial cause.',
+    ),
+    'ItemLimitReached': (
+        'Test runtime: run_until_idle ran max_items items and work is still due.',
+        'Test runtime: runUntilIdle ran maxItems items and work is still due.',
+    ),
+    'NodeSkipped': (
+        'Graph node: the node never ran because its waits_for join could no longer hold.',
+        'Graph node: the node never ran because its waitsFor join could no longer hold.',
     ),
     'EndJoinNotMet': (
         'Graph run: every node ended and completes_when did not hold.',
@@ -234,6 +247,17 @@ def meanings_of(model: str) -> dict[str, str]:
     return {name: DESIGN_NOTE.sub('', str(body['meaning'])) for name, body in reasons.items()}
 
 
+def retries_of(model: str) -> dict[str, str]:
+    """The cell with the retry condition of each reason of the model."""
+    retries: dict[str, str] = {}
+    for name, body in tomllib.loads(model)['reason'].items():
+        retry = body.get('retry')
+        if not isinstance(retry, str):
+            raise CannotRun(f'the reason `{name}` of the model has no retry condition')
+        retries[name] = RETRIES_BY_CALL if retry == RETRY_BY_CALL else f'`{retry}`'
+    return retries
+
+
 def changed_meanings(meanings: dict[str, str]) -> list[str]:
     """One line for each meaning of the model that is another one than the TypeScript words were written for."""
     differences: list[str] = []
@@ -244,8 +268,8 @@ def changed_meanings(meanings: dict[str, str]) -> list[str]:
     return differences
 
 
-def with_meanings(page: str, meanings: dict[str, str]) -> str:
-    """The page with the meaning of each reason in its table. The table has a row for each reason of the model but those of
+def with_reasons(page: str, meanings: dict[str, str], retries: dict[str, str]) -> str:
+    """The page with the retry condition and the meaning of each reason in its table. The table has a row for each reason of the model but those of
     `WITHOUT_A_ROW`, and no other row."""
     start, end = section(page, REASONS_HEADING)
     lines = page[start:end].split('\n')
@@ -260,14 +284,14 @@ def with_meanings(page: str, meanings: dict[str, str]) -> str:
             raise CannotRun(f'the row of `{name}` is no row of a reason of the model with four cells')
         seen.append(name)
         meaning = TYPESCRIPT_MEANING[name][1] if name in TYPESCRIPT_MEANING else meanings[name]
-        lines[index] = '|'.join([*cells[:4], f' {meaning} ', ''])
+        lines[index] = '|'.join([*cells[:3], f' {retries[name]} ', f' {meaning} ', ''])
     expected = {name for name in meanings if name not in WITHOUT_A_ROW}
     if set(seen) != expected or len(seen) != len(expected):
         raise CannotRun(f'the rows of the reasons are not those of the model: {sorted(expected.symmetric_difference(seen))}')
     return page[:start] + '\n'.join(lines) + page[end:]
 
 
-def generate(page: str, types: str, catalog: str, meanings: dict[str, str]) -> str:
+def generate(page: str, types: str, catalog: str, meanings: dict[str, str], retries: dict[str, str]) -> str:
     """The page with every text that the program owns."""
     for label, union, retry in REASONS:
         codes = union_codes(types, union)
@@ -275,7 +299,7 @@ def generate(page: str, types: str, catalog: str, meanings: dict[str, str]) -> s
     family = union_codes(types, CALLER_TRANSACTION_UNION)
     page = with_line(page, CALLER_TRANSACTION_LABEL, f'- `{CALLER_TRANSACTION_LABEL}` carries one more family: {listed(family)}.')
     page = with_process_loss_codes(page, types, catalog)
-    page = with_meanings(page, meanings)
+    page = with_reasons(page, meanings, retries)
     return with_configuration_codes(page, union_codes(types, CONFIG_UNION))
 
 
@@ -308,8 +332,9 @@ def main() -> int:
     try:
         types = arguments.types.read_text()
         page = arguments.page.read_text()
-        meanings = meanings_of(arguments.reasons.read_text())
-        written = generate(page, types, arguments.catalog.read_text(), meanings)
+        model = arguments.reasons.read_text()
+        meanings = meanings_of(model)
+        written = generate(page, types, arguments.catalog.read_text(), meanings, retries_of(model))
         differences = table_differences(page, types) + changed_meanings(meanings)
     except (CannotRun, OSError, tomllib.TOMLDecodeError) as problem:
         print(f'errors_reference_typescript: {problem}', file=sys.stderr)

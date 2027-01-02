@@ -11,6 +11,7 @@ import {
   Duration,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -52,7 +53,7 @@ const childGraph = defineGraph({
   input: h.object({}),
   output: h.object({}),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -62,7 +63,7 @@ const parent = defineDurableFunction({
   input: h.object({}),
   output: h.object({ reasonKind: h.string(), code: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [childGraph],
 });

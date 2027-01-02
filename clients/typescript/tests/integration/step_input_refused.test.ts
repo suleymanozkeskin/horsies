@@ -10,6 +10,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -17,6 +18,7 @@ import {
   h,
   implement,
   ok,
+  StoredValueLimit,
 } from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -67,7 +69,7 @@ const childTakesTexts = defineDurableFunction({
   input: h.array(h.string()),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
 });
 
@@ -77,7 +79,7 @@ const givesLargeInputs = defineDurableFunction({
   input: h.object({ call: h.enumOf(CALLS), size: h.enumOf(SIZES), texts: h.array(h.string()) }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   otherTargets: [takesTexts, databaseStepTakesTexts, childTakesTexts],
 });
@@ -178,7 +180,7 @@ const DEFINITIONS = Definitions({
       }
     }),
   ],
-  cluster: { storedValueLimitBytes: LIMIT_BYTES },
+  cluster: { storedValueLimit: StoredValueLimit.atMostBytes(LIMIT_BYTES) },
 });
 
 describe("an input that is too large to store", () => {

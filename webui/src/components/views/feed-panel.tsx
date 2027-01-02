@@ -29,6 +29,7 @@ const KIND_WORDS: Record<FeedEventKind, string> = {
   CHILD_PROCESS_INCIDENT: 'child process died',
   SCHEDULE_FIRE_REFUSED: 'fire refused',
   HELD_CALL_REFUSED: 'held call refused',
+  TASK_PLACEMENT_CHANGED: 'task placement changed',
 };
 
 const COLUMNS = 'grid grid-cols-[9rem_minmax(0,1fr)_4rem] items-end gap-x-4';

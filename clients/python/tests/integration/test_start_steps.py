@@ -39,7 +39,7 @@ def _text_of(outcome: perennial.sets.StepOutcome[int, FlowError]) -> str:
 
 
 @perennial.durable_function(
-    'start_steps_fan_out', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(halve,)
+    'start_steps_fan_out', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(halve,)
 )
 async def fan_out(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[list[str]]:
     """Halves the numbers below `count`; the last one gets a deadline that passed long ago."""
@@ -50,7 +50,7 @@ async def fan_out(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.
 
 
 @perennial.durable_function(
-    'start_steps_count', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK,
+    'start_steps_count', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK,
     max_steps_per_segment=2_000,
 )
 async def start_and_count(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[int]:
@@ -59,7 +59,7 @@ async def start_and_count(ctx: perennial.AsyncWorkflowContext, count: int) -> pe
 
 
 @perennial.durable_function(
-    'start_steps_bad_item', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'start_steps_bad_item', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def with_a_bad_item(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
     _ = value

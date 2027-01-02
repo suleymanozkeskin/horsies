@@ -22,16 +22,18 @@ use uuid::Uuid;
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{limited_item, sent, take_entry, LIMIT};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::SendLimitDisposition;
-use crate::broker::run_limits::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::SendLimitDisposition;
+use perennial_core_store::broker::run_limits::{
     run_grow_pass, set_max_open, GrowPassReport, SetMaxOpenOutcome, SetMaxOpenRequest,
     DEFAULT_GROW_BATCH,
 };
-use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::core::lifecycle::AttemptFence;
-use crate::db::IsolationLevel;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The waiters behind the holder in each race.
 const WAITERS: usize = 3;
@@ -142,7 +144,7 @@ async fn gate_on_key_lock(fx: &TaskSendFixture) -> Holder {
 async fn a_raise_that_commits_while_an_arrival_waits_for_the_key_lock_gives_the_new_places_to_the_oldest_waiters(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let line = holder_and_waiters(&fx).await;
     let raise = set_to(&fx, 3).await;
     let gate = gate_on_key_lock(&fx).await;
@@ -172,7 +174,7 @@ async fn a_raise_that_commits_while_an_arrival_waits_for_the_key_lock_gives_the_
 async fn a_raise_after_an_arrival_joined_the_line_gives_the_new_places_to_the_oldest_waiters_by_the_grow_pass(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let line = holder_and_waiters(&fx).await;
     let (arrived, waits) = sent(&fx, &limited_item(&fx, "arrival")).await;
     assert!(
@@ -235,7 +237,7 @@ async fn grow_pass_beside_a_held_end(
 async fn a_grow_pass_that_waits_for_a_held_end_of_a_holder_keeps_the_places_at_max_open_and_the_line_in_order(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let line = holder_and_waiters(&fx).await;
     let fence = take_entry(&fx, &observer, line.holder, 3).await;
     let changed = set_max_open(&fx.core, StatementLog::Off, &set_to(&fx, 2).await)
@@ -267,7 +269,7 @@ async fn gate_on_new_entries(fx: &TaskSendFixture) -> Holder {
 #[tokio::test]
 async fn an_arrival_that_read_the_old_maximum_and_commits_after_the_raise_gets_a_new_place() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     assert!(
         matches!(holds, SendLimitDisposition::HoldsPlace { .. }),

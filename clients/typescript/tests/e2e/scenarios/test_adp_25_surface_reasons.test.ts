@@ -1825,6 +1825,7 @@ const CALL_NAMES = [
   "SET_MAX_OPEN", "LIMIT_STATE", "LIMIT_RUNS", "REGISTER_FEED_READER", "UNREGISTER_FEED_READER", "READ_FEED",
   "FEED_POSITION", "LIST_RUNS", "HEALTH", "DRAIN_WORKER", "REGISTERED_WORKFLOW", "DATABASE_TIME", "CHECK_LIVE",
   "REPLAY_TEST", "INSTALL_OUTBOX", "SERVE", "CREATE", "CHECK", "PARSE", "TEST_RUNTIME",
+  "TASK_STATE", "RUN_TASK_ALONE", "SHARE_TASK_AGAIN",
 ] as const satisfies readonly H.CallName[];
 
 // `CallName` is a type in TypeScript: the typecheck fails when the union has a name that the list has not.
@@ -1848,7 +1849,7 @@ function called(outcome: object, expected: H.CallName): void {
 
 test("surface_02_call_name_enum_and_live_subject_calls", async () => {
   assert.ok(EVERY_CALL_NAME_LISTED);
-  assert.equal(new Set(CALL_NAMES).size, 65);
+  assert.equal(new Set(CALL_NAMES).size, 68);
 
   await harness.withScenario("surface02_call_names", async ({ url, workers }) => {
     const prog = program();

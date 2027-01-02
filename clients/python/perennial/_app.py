@@ -3,17 +3,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, LiteralString, Protocol, cast, final
 from uuid import UUID
 
 import perennial._core as _core
 from perennial._catalog import defaults as _defaults
 from perennial._catalog import wire_ops as wo
 from perennial._definitions import (
+    _NOT_SET,
+    _NotSetType,
     AnyTask,
     AnyWorkflow,
     StartBy,
@@ -65,6 +67,7 @@ from perennial._sites import SourceSite, caller_site
 from perennial.core.outcome_map import reason_of
 from perennial.core.refusals import decode_refusal
 from perennial.core.wire_fields import required_field
+from perennial.core.wire_sends import start_deadline
 
 if TYPE_CHECKING:
     from perennial._codes import ServeDeploy, ServeInvalid, ServeTransient
@@ -76,9 +79,38 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 
 @final
+class IdleClose:
+    """When a pool closes a connection that no call takes: `IdleClose.NEVER` or `IdleClose.after(wait)`."""
+
+    __slots__ = ('_wait',)
+    _wait: timedelta | None
+    NEVER: ClassVar[IdleClose]
+
+    def __init__(self, _wait: timedelta | None) -> None:
+        self._wait = _wait
+
+    @staticmethod
+    def after(wait: timedelta) -> IdleClose:
+        """Close a pooled connection that waited this long for a call."""
+        return IdleClose(wait)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, IdleClose) and self._wait == other._wait
+
+    def __hash__(self) -> int:
+        return hash(('IdleClose', self._wait))
+
+    def __repr__(self) -> str:
+        return 'IdleClose.NEVER' if self._wait is None else f'IdleClose.after({self._wait!r})'
+
+
+IdleClose.NEVER = IdleClose(None)
+
+
+@final
 class Database:
     """The Perennial PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-    30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
+    30 min; `close_idle_after` 10 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `perennial.sql`
     logger.
     """
@@ -88,6 +120,7 @@ class Database:
         '_pool_size',
         '_acquire_timeout',
         '_recycle_after',
+        '_close_idle_after',
         '_tcp_user_timeout',
         '_pooler_session_url',
         '_log_statements',
@@ -97,6 +130,7 @@ class Database:
     _pool_size: int
     _acquire_timeout: timedelta
     _recycle_after: timedelta
+    _close_idle_after: IdleClose
     _tcp_user_timeout: timedelta
     _pooler_session_url: str | None
     _log_statements: bool
@@ -109,6 +143,7 @@ class Database:
         pool_size: int = _defaults.DATABASE_POOL_SIZE,
         acquire_timeout: timedelta = _defaults.DATABASE_ACQUIRE_TIMEOUT,
         recycle_after: timedelta = _defaults.DATABASE_RECYCLE_AFTER,
+        close_idle_after: IdleClose = IdleClose.after(_defaults.DATABASE_CLOSE_IDLE_AFTER),
         tcp_user_timeout: timedelta = _defaults.DATABASE_TCP_USER_TIMEOUT,
         pooler_session_url: str | None = None,
         log_statements: bool = False,
@@ -117,6 +152,7 @@ class Database:
         self._pool_size = pool_size
         self._acquire_timeout = acquire_timeout
         self._recycle_after = recycle_after
+        self._close_idle_after = close_idle_after
         self._tcp_user_timeout = tcp_user_timeout
         self._pooler_session_url = pooler_session_url
         self._log_statements = log_statements
@@ -370,7 +406,7 @@ class Worker:
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
     claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
-    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 25 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
     (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
     (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`).
@@ -853,14 +889,14 @@ class StartItem[In]:
         self,
         input: In,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._input = input
         self._key = None
-        self._deadline = deadline
+        self._deadline = start_deadline('StartItem', deadline)
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -883,14 +919,14 @@ class KeyedStartItem[In]:
         input: In,
         *,
         key: Once,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._input = input
         self._key = key
-        self._deadline = deadline
+        self._deadline = start_deadline('KeyedStartItem', deadline)
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -1074,6 +1110,91 @@ class AsgiApp(Protocol):
     ) -> None: ...
 
 
+class WebAccessLevel(Enum):
+    """What one caller of the web UI may do."""
+
+    NO_ACCESS = 'NO_ACCESS'
+    """The answer is 403, and it tells nothing about the database."""
+    VIEW = 'VIEW'
+    """The caller reads the runs and their values, and gives no command."""
+    VIEW_AND_COMMAND = 'VIEW_AND_COMMAND'
+    """The caller also gives commands, when the web UI was made with `allow_commands=True`."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AccessRuleFailed:
+    """The rule of `WebAccess.checked_by` could not decide, for example because a session store is down. The caller gets
+    503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never."""
+
+    cause: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class WebAccessRequest:
+    """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
+    `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
+    request gives more than once are joined."""
+
+    method: str
+    path: str
+    headers: Mapping[str, str]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _CheckedByRule:
+    rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _OpenToEveryCaller:
+    hosts: tuple[str, ...]
+
+
+def _rule_of(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]:
+    """`rule`, from an app that a type checker may not have read. A value that cannot be called is a defect."""
+    if not callable(rule):
+        raise PerennialDefect('WebAccess.checked_by', f'rule is {rule!r}; it is an async function of one WebAccessRequest')
+    return rule
+
+
+def _host_list(hosts: Sequence[str]) -> tuple[str, ...]:
+    """A text is a sequence of its letters, each one a possible host name, so the type checker lets it pass."""
+    if isinstance(hosts, str):
+        raise PerennialDefect('WebAccess.open_to_every_caller', f'hosts is a list of names, such as [{hosts!r}], not a text')
+    return tuple(hosts)
+
+
+@final
+class WebAccess:
+    """Who reaches the web UI: `WebAccess.checked_by(rule)` or `WebAccess.open_to_every_caller(hosts=[...])`. The page
+    itself holds no fact of a run, so each caller gets it; the rule decides about every read and every command."""
+
+    __slots__ = ('_callers',)
+    _callers: _CheckedByRule | _OpenToEveryCaller
+
+    def __init__(self, callers: _CheckedByRule | _OpenToEveryCaller) -> None:
+        self._callers = callers
+
+    @staticmethod
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> WebAccess:
+        """`rule` answers for each read and each command: `Ok(level)`, or `Err(AccessRuleFailed(cause))` when it cannot
+        decide. The caller of a failed rule gets 503 and no fact of a run. An error that the rule raises is a defect: it goes
+        to the server, and the caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+        `headers['host']`, as `open_to_every_caller` does."""
+        return WebAccess(_CheckedByRule(_rule_of(rule)))
+
+    @staticmethod
+    def open_to_every_caller(*, hosts: Sequence[str]) -> WebAccess:
+        """Each caller that reaches the server reads every run, and gives commands with `allow_commands=True`: for a
+        server that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the
+        page is served, such as `localhost`, with no port; a request to another host gets 421."""
+        return WebAccess(_OpenToEveryCaller(_host_list(hosts)))
+
+
 @final
 @dataclass(frozen=True, slots=True)
 class ReplayQuarantineGroup:
@@ -1167,6 +1288,52 @@ class WorkerStopped:
     stopped_at: datetime
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+
+    unfinished: int
+
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
+
+
+def decode_close_outcome(raw: tuple[str, int | None]) -> CloseOutcome:
+    """The answer of the native close: its kind, and the count of the unfinished writes for the last kind."""
+    match raw:
+        case ('NEVER_CONNECTED', None):
+            return NeverConnected()
+        case ('ALREADY_CLOSED', None):
+            return AlreadyClosed()
+        case ('CLOSED', None):
+            return Closed()
+        case ('CLOSED_WITH_WRITES_UNFINISHED', int(unfinished)):
+            return ClosedWithWritesUnfinished(unfinished=unfinished)
+        case _:
+            raise PerennialDefect('app.close', f'core fact broken: the core answered the close with {raw!r}')
+
+
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.
 def decode_serve_outcome(
     raw: dict[str, object],
@@ -1204,5 +1371,6 @@ from perennial._app_calls import (  # noqa: E402
     AsyncOutboxCallsAfterCommit as AsyncOutboxCallsAfterCommit,
     AsyncOutboxTransaction as AsyncOutboxTransaction,
     AsyncQueues as AsyncQueues,
+    AsyncTasks as AsyncTasks,
     AsyncSchedules as AsyncSchedules,
 )

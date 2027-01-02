@@ -143,6 +143,7 @@ export default defineConfig({
 							label: 'Configuration',
 							items: [
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
+								{ label: 'Database TLS and Rights', slug: 'configuration/database-tls-and-rights' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},
@@ -179,6 +180,8 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Deploy Checklist', slug: 'operations/deploy-checklist' },
+								{ label: 'Rolling Deploys', slug: 'operations/rolling-deploys' },
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
 								{ label: 'Versions and Breaking Changes', slug: 'operations/versions-and-breaking-changes' },
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
@@ -468,6 +471,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
 						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
 						{ label: 'Migrating to 0.9.0', slug: 'migrations/migration-to-0-9-0' },
+						{ label: 'Migrating to 0.10.0', slug: 'migrations/migration-to-0-10-0' },
 					],
 				},
 				{

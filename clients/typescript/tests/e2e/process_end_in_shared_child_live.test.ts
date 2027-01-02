@@ -19,6 +19,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { RunRefOf } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
@@ -55,7 +56,7 @@ const flow = defineDurableFunction({
   input: WHERE,
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -72,14 +73,14 @@ function engineModule(file: string): string {
  */
 const WORKER_SOURCE = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { Definitions, Duration, Perennial, Retention, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, defineTask, h, implement, ok, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 import { getAddon } from ${engineModule("bridge.ts")};
 
 const WHERE = h.object({ directory: h.string() });
 const parts = { input: WHERE, output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retention: Retention.days(1) };
 const holds = defineTask({ name: "process_end_holds", ...parts });
 const exits = defineTask({ name: "process_end_exits", ...parts });
-const flow = defineDurableFunction({ name: "process_end_flow", version: 1, input: WHERE, output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
+const flow = defineDurableFunction({ name: "process_end_flow", version: 1, input: WHERE, output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const startsIn = (directory) => (existsSync(directory + "/starts") ? readFileSync(directory + "/starts", "utf8").length : 0);

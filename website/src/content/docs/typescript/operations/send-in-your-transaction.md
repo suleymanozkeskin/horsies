@@ -13,9 +13,9 @@ Two questions choose the form:
 |------|------|------|------|
 | Yes | `send`, `start`, `sendBatch`, `startBatch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.afterCommit` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
-| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](/perennial/operations/send-in-your-transaction/#failover-of-an-app-database). |
 
-`app.inTransaction(connection, body)` runs your application SQL and Perennial calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. Perennial applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. Perennial sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and Perennial calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. Perennial applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. Perennial sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -133,7 +133,9 @@ export { definitions };
 export const app = created.value;
 ```
 
-`app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`.
+`app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`. An object of your own with a `query` method must send each statement to one connection too. Perennial cannot see a `Pool` of `pg` behind it, and statements that run together would then commit on their own, also when the body fails. A pool of postgres.js refuses the `BEGIN` of the call, but the connection of the pool that ran it stays in an open transaction: give a connection of `await sql.reserve()` in place of the pool.
+
+The connection must have no open transaction. Do not send `BEGIN` before the call: put those statements in the body. A connection with an open transaction is a `PerennialDefect`, the body does not run, and your transaction stays open. A `pg` client reports its transaction status. For a driver that reports none, each call first asks the server, which is two more round trips.
 
 ## The Outcome of the Transaction
 
@@ -203,7 +205,7 @@ if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. Perennial has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send, or `ALREADY_SENT` when the key named the run of an earlier, equal send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
+| The answer of the verb | For example `SENT` for a keyed send, or `ALREADY_SENT` when the key named the run of an earlier, equal send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` (`MAYBE_KEYED_SENT` for a keyed call) with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
 | `NOT_READ` | The read failed. `reason` says why. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
@@ -211,6 +213,8 @@ A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait 
 A delay, a relative start bound and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose start bound or deadline passed while it waited is refused with the code `DEADLINE_NOT_AFTER_DUE_TIME`, or its run ends by the deadline.
 
 When the apply refuses a held call, Perennial writes a `HELD_CALL_REFUSED_EVENT` in the transaction that writes the answer. The [feed](/perennial/typescript/monitoring/event-handlers/) holds it, and an `onNotice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
+
+The answer comes after your commit, so a request that has answered its user does not see it. `ALREADY_SENT` and `ALREADY_STARTED` are no refusals: they write no event, also when the run of the key has failed. Only `app.heldAnswer` gives them, for `repeatRecords` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as [Sending Tasks](/perennial/typescript/tasks/sending-tasks/) says.
 
 `call.id` is the id of a held call. It is a UUID text, it is read-only, and a call that `HeldCall.parse` read back has the same id. The event of a refusal has it as `callId`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
@@ -246,7 +250,7 @@ Keep the wait shorter than the retention of the run. After that time retention c
 
 ### Name the Type of an Outcome
 
-A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `perennial-engine/sets`. The entry `perennial` does not export these names.
+A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `perennial-engine/sets`. The entry `perennial-engine` does not export these names.
 
 <!-- ts-check: skip partial -- shows the imports of a larger program -->
 ```ts
@@ -257,11 +261,13 @@ Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`,
 
 ## Isolation Level
 
-The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
+The calls run in your transaction, so they take its isolation level. Perennial sends a `BEGIN` that names no level, so the transaction takes the default level of the session. Keep that default at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
 
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then answers that your transaction failed. Roll back and run the whole transaction again.
 
 `perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
+Behind a pooler in transaction mode, change a setting with `SET LOCAL` only. A session-level `SET`, for example of `synchronous_commit`, stays on the server session and holds for the next client, which can be a worker of Perennial. See [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection).
 
 ## A Separate Application Database
 

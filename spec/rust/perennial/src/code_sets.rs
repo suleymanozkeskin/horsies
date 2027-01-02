@@ -86,6 +86,7 @@ pub enum ReasonCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -109,6 +110,7 @@ pub enum ReasonCode {
     DatabaseSchemaOlderThanClient,
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -155,7 +157,6 @@ pub enum ReasonCode {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -172,13 +173,13 @@ pub enum ReasonCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     InputRefused,
     PayloadRefused,
@@ -200,7 +201,6 @@ pub enum ReasonCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -249,14 +249,20 @@ pub enum ReasonCode {
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
     AttemptCrashedItsChildProcess,
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded,
+    AttemptLostAfterBodyReturned,
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -269,6 +275,7 @@ pub enum ReasonCode {
     WorkerResolutionError,
     ResultRefusedByValueCodec,
     ResultRefusedByDatabase,
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -292,6 +299,8 @@ pub enum ReasonCode {
     WorkflowRunDeadlinePassedWaitingForLimitPlace,
     WorkflowRunDeadlinePassedWhileQueuePaused,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_text!(ReasonCode);
@@ -316,14 +325,20 @@ pub enum FailureCause {
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
     AttemptCrashedItsChildProcess,
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded,
+    AttemptLostAfterBodyReturned,
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -337,6 +352,7 @@ pub enum FailureCause {
     WorkerResolutionError,
     ResultRefusedByValueCodec,
     ResultRefusedByDatabase,
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -351,6 +367,8 @@ code_text!(FailureCause);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerTransactionCode {
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_text!(CallerTransactionCode);
@@ -373,6 +391,7 @@ pub enum CallerStatementCause {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -396,6 +415,7 @@ pub enum CallerStatementCause {
     DatabaseSchemaOlderThanClient,
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -442,7 +462,6 @@ pub enum CallerStatementCause {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -459,15 +478,17 @@ pub enum CallerStatementCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_text!(CallerStatementCause);
@@ -489,12 +510,15 @@ code_parts!(BuiltInCode => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
     ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
-    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
-    SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
-    ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptPassedChildMemoryLimit,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed, AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded, AttemptLostAfterBodyReturned, AttemptLostClientDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut,
+    UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
+    ResultRefusedByValueCodec, ResultRefusedByDatabase, ResultEncodeRaised, TaskCancelled, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -503,7 +527,7 @@ code_parts!(TransientCode => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable,
+    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable, TestDatabaseInUse,
     DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
     DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
     DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
@@ -513,28 +537,28 @@ code_parts!(TransientCode => CallerStatementCause {
 code_parts!(DeployCode => CallerStatementCause {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, WorkflowVersionNotRegistered,
-    NameNeverRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ScheduleNotRegistered,
-    ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable,
-    RunErrorCodeUnknown, ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable,
-    RunLimitDefinitionConflict, TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict,
-    VersionDefinitionConflict, ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid,
-    RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore,
-    WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused,
-    ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit,
-    AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    TaskNotRegistered, WorkflowVersionNotRegistered, NameNeverRegistered, QueueNotRegistered, QueueNotServedForTaskMode,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer,
+    ScheduleNotRegistered, ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase,
+    AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, EndHookTargetMaximumReached,
+    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
+    WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
+    WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
+    ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
-    WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
-    TransactionAlreadyAborted,
+    TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -548,6 +572,7 @@ pub enum ApplyRefusedDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     TaskNotRegistered,
@@ -573,17 +598,19 @@ pub enum ApplyRefusedDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
 }
 
 code_set!(ApplyRefusedDeploy => DeployCode {
     DatabaseAuthenticationRefused, DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, TaskNotRegistered,
-    WorkflowVersionNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, TaskNotRegistered, WorkflowVersionNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `apply_refused`.
@@ -615,6 +642,7 @@ pub enum BatchSendDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -647,21 +675,23 @@ pub enum BatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(BatchSendDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_send`.
@@ -745,6 +775,7 @@ pub enum BatchStartDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -774,21 +805,22 @@ pub enum BatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(BatchStartDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_start`.
@@ -871,6 +903,7 @@ pub enum ChangeWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -891,18 +924,20 @@ pub enum ChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ChangeWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `change_wait`.
@@ -1020,6 +1055,7 @@ pub enum CommandDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1039,18 +1075,20 @@ pub enum CommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(CommandDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -1075,6 +1113,7 @@ pub enum CommandRequestEndDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1098,19 +1137,21 @@ pub enum CommandRequestEndDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(CommandRequestEndDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClusterSettingsNotRegistered,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    ClusterSettingsNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -1224,6 +1265,7 @@ pub enum DurableStepEndHooksReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -1244,18 +1286,20 @@ pub enum DurableStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(DurableStepEndHooksReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_end_hooks_read`.
@@ -1326,6 +1370,7 @@ pub enum DurableStepReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -1346,18 +1391,20 @@ pub enum DurableStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(DurableStepReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_read`.
@@ -1428,6 +1475,7 @@ pub enum FeedReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1446,18 +1494,20 @@ pub enum FeedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(FeedReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -1526,6 +1576,7 @@ pub enum FeedRegisterDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1544,18 +1595,20 @@ pub enum FeedRegisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(FeedRegisterDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -1626,6 +1679,7 @@ pub enum FeedUnregisterDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -1644,18 +1698,20 @@ pub enum FeedUnregisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(FeedUnregisterDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -1743,6 +1799,7 @@ pub enum GraphStepEndHooksReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -1763,18 +1820,20 @@ pub enum GraphStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(GraphStepEndHooksReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_end_hooks_read`.
@@ -1845,6 +1904,7 @@ pub enum GraphStepReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -1865,18 +1925,20 @@ pub enum GraphStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(GraphStepReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_read`.
@@ -1947,6 +2009,7 @@ pub enum HeldAnswerDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -1968,19 +2031,20 @@ pub enum HeldAnswerDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(HeldAnswerDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `held_answer`.
@@ -2049,6 +2113,7 @@ pub enum InputReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -2069,18 +2134,20 @@ pub enum InputReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(InputReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `input_read`.
@@ -2147,6 +2214,7 @@ pub enum KeyedBatchSendDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2180,14 +2248,15 @@ pub enum KeyedBatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedBatchSendDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
@@ -2195,7 +2264,7 @@ code_set!(KeyedBatchSendDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_send`.
@@ -2281,6 +2350,7 @@ pub enum KeyedBatchStartDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2311,21 +2381,22 @@ pub enum KeyedBatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedBatchStartDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_start`.
@@ -2411,6 +2482,7 @@ pub enum KeyedSendDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2443,21 +2515,23 @@ pub enum KeyedSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedSendDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_send`.
@@ -2539,6 +2613,7 @@ pub enum KeyedStartDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2569,21 +2644,22 @@ pub enum KeyedStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedStartDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_start`.
@@ -2665,6 +2741,7 @@ pub enum KeyedTaskRerunDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2696,21 +2773,22 @@ pub enum KeyedTaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedTaskRerunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_task_rerun`.
@@ -2783,6 +2861,7 @@ pub enum KeyedWorkflowRerunDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -2812,21 +2891,22 @@ pub enum KeyedWorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(KeyedWorkflowRerunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_workflow_rerun`.
@@ -2897,6 +2977,7 @@ pub enum LimitReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -2915,17 +2996,19 @@ pub enum LimitReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(LimitReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -2993,6 +3076,7 @@ pub enum LimitRunsReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3011,17 +3095,19 @@ pub enum LimitRunsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(LimitRunsReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -3098,6 +3184,7 @@ pub enum LimitSetMaxOpenDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -3118,19 +3205,20 @@ pub enum LimitSetMaxOpenDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(LimitSetMaxOpenDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered,
+    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_set_max_open`.
@@ -3198,6 +3286,7 @@ pub enum ListRunsDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3215,17 +3304,19 @@ pub enum ListRunsDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ListRunsDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -3350,14 +3441,20 @@ pub enum NodeEndFailure {
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
     AttemptCrashedItsChildProcess,
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded,
+    AttemptLostAfterBodyReturned,
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -3370,6 +3467,7 @@ pub enum NodeEndFailure {
     WorkerResolutionError,
     ResultRefusedByValueCodec,
     ResultRefusedByDatabase,
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -3381,13 +3479,15 @@ code_set!(NodeEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
     ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
-    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
-    SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
-    ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator,
-    FailedByRun,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptPassedChildMemoryLimit,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed, AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded, AttemptLostAfterBodyReturned, AttemptLostClientDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
+    ResultRefusedByDatabase, ResultEncodeRaised, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -3400,6 +3500,7 @@ pub enum OpsReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3417,17 +3518,19 @@ pub enum OpsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(OpsReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -3484,6 +3587,7 @@ pub enum OpsRegisteredWorkflowDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3503,18 +3607,20 @@ pub enum OpsRegisteredWorkflowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, WorkflowVersionNotRegistered, NameNeverRegistered, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, NameNeverRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -3617,6 +3723,8 @@ pub enum OutboxCallCallerCause {
     DatabaseSchemaMissing,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(OutboxCallCallerCause => CallerStatementCause {
@@ -3631,7 +3739,7 @@ code_set!(OutboxCallCallerCause => CallerStatementCause {
     DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseReadOnly, DatabaseConfigurationLimitReached,
     DatabaseDropped, AppDatabaseReadRefused, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_call`.
@@ -3696,6 +3804,7 @@ pub enum OutboxInstallDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -3718,19 +3827,21 @@ pub enum OutboxInstallDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(OutboxInstallDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
-    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
-    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `outbox_install`.
@@ -3798,6 +3909,7 @@ pub enum OutputWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3818,18 +3930,20 @@ pub enum OutputWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(OutputWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `output_wait`.
@@ -3939,6 +4053,7 @@ pub enum PublishedReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -3959,18 +4074,20 @@ pub enum PublishedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(PublishedReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_read`.
@@ -4038,6 +4155,7 @@ pub enum PublishedWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -4058,18 +4176,20 @@ pub enum PublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(PublishedWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_wait`.
@@ -4141,6 +4261,7 @@ pub enum QueueCommandDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -4161,19 +4282,20 @@ pub enum QueueCommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(QueueCommandDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, ClientClockSkewTooLarge,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -4240,6 +4362,7 @@ pub enum QueueReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -4258,17 +4381,19 @@ pub enum QueueReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(QueueReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -4336,6 +4461,7 @@ pub enum ReadByIdDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -4353,17 +4479,19 @@ pub enum ReadByIdDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ReadByIdDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -4420,6 +4548,7 @@ pub enum ReadPagesDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -4440,18 +4569,20 @@ pub enum ReadPagesDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ReadPagesDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -4535,18 +4666,20 @@ pub enum RecordedKeyedSendInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    QueueNameInvalid,
     InputNotJson,
     TextHasNul,
 }
 
 code_set!(RecordedKeyedSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
+    DurationOutOfRange, TimeZoneMissing, NameInvalid, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, QueueNameInvalid, InputNotJson, TextHasNul,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_published_read`.
@@ -4597,18 +4730,20 @@ pub enum RecordedSendInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    QueueNameInvalid,
     InputNotJson,
     TextHasNul,
 }
 
 code_set!(RecordedSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
-    InputNotJson, TextHasNul,
+    TimeZoneMissing, NameInvalid, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, QueueNameInvalid, InputNotJson, TextHasNul,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal`.
@@ -4642,6 +4777,7 @@ pub enum RecordedSignalOrStartInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     SignalNotDeclared,
     DurationOverMaximum,
     TimeBeforeMinimum,
@@ -4656,9 +4792,9 @@ pub enum RecordedSignalOrStartInvalid {
 
 code_set!(RecordedSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, TextHasNul,
-    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
+    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_value`.
@@ -4669,6 +4805,16 @@ pub enum RecordedValueInvalid {
 
 code_set!(RecordedValueInvalid => InvalidCallCode {
     ValueTooLarge,
+});
+
+/// The `DeployError` codes of the calls of profile `recorded_version_move`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordedVersionMoveDeploy {
+    WorkflowVersionNotRegistered,
+}
+
+code_set!(RecordedVersionMoveDeploy => DeployCode {
+    WorkflowVersionNotRegistered,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_version_move`.
@@ -5124,6 +5270,7 @@ pub enum ReplayTestDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -5141,17 +5288,19 @@ pub enum ReplayTestDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ReplayTestDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -5218,6 +5367,7 @@ pub enum ReplyWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -5238,18 +5388,20 @@ pub enum ReplyWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ReplyWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `reply_wait`.
@@ -5317,6 +5469,7 @@ pub enum RunForKeyDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -5337,18 +5490,20 @@ pub enum RunForKeyDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(RunForKeyDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -5416,6 +5571,7 @@ pub enum RunWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -5436,18 +5592,20 @@ pub enum RunWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(RunWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_wait`.
@@ -5517,6 +5675,7 @@ pub enum ScheduleChangeDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -5543,19 +5702,21 @@ pub enum ScheduleChangeDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ScheduleChangeDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    ScheduleNotRegistered, ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode,
+    RetentionClassNotRegistered, ScheduleNotRegistered, ScheduleTargetNotRegistered, ClusterSettingsNotRegistered,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -5633,6 +5794,7 @@ pub enum ScheduleCreateDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -5658,20 +5820,21 @@ pub enum ScheduleCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ScheduleCreateDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode,
+    RetentionClassNotRegistered, ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_create`.
@@ -5748,6 +5911,7 @@ pub enum ScheduleFireDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -5773,20 +5937,21 @@ pub enum ScheduleFireDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ScheduleFireDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    ScheduleNotRegistered, ScheduleTargetNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode,
+    RetentionClassNotRegistered, ScheduleNotRegistered, ScheduleTargetNotRegistered, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fire`.
@@ -5863,6 +6028,7 @@ pub enum ScheduleFiresDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -5882,18 +6048,20 @@ pub enum ScheduleFiresDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ScheduleFiresDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -5969,6 +6137,7 @@ pub enum SchedulePauseDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -5990,18 +6159,20 @@ pub enum SchedulePauseDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(SchedulePauseDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered,
+    ScheduleTargetNotRegistered, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -6069,6 +6240,7 @@ pub enum ScheduleReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -6088,18 +6260,20 @@ pub enum ScheduleReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ScheduleReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -6166,6 +6340,7 @@ pub enum SendDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -6197,21 +6372,22 @@ pub enum SendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(SendDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -6293,12 +6469,14 @@ pub enum ServeDeploy {
     DatabaseSchemaOlderThanClient,
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     QueueNotRegistered,
+    ValueOverRegisteredLimit,
     EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
@@ -6319,7 +6497,6 @@ pub enum ServeDeploy {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -6336,31 +6513,32 @@ pub enum ServeDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(ServeDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, EndHookTargetMaximumReached,
-    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
-    RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
-    WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
-    WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState,
-    AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    QueueNotRegistered, ValueOverRegisteredLimit, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable,
+    RunLimitDefinitionConflict, TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict,
+    VersionDefinitionConflict, ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid,
+    RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore,
+    WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused,
+    ChildStartHookFailed, ChildBootAttemptsExhausted, ChildBaselineOverLimit, AppPreloadRefused,
+    SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -6426,6 +6604,7 @@ pub enum SignalDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -6449,19 +6628,21 @@ pub enum SignalDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(SignalDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, ClusterSettingsNotRegistered,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -6493,6 +6674,7 @@ pub enum SignalOrStartDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -6522,21 +6704,22 @@ pub enum SignalOrStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal_or_start`.
@@ -6688,6 +6871,7 @@ pub enum StartDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -6717,21 +6901,22 @@ pub enum StartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(StartDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -6811,6 +6996,7 @@ pub enum StateReadDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -6831,18 +7017,20 @@ pub enum StateReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(StateReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `state_read`.
@@ -6945,14 +7133,20 @@ pub enum StepEndFailure {
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
     AttemptCrashedItsChildProcess,
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded,
+    AttemptLostAfterBodyReturned,
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -6963,6 +7157,7 @@ pub enum StepEndFailure {
     WorkerResolutionError,
     ResultRefusedByValueCodec,
     ResultRefusedByDatabase,
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -6972,12 +7167,115 @@ code_set!(StepEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
     ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
-    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptPassedChildMemoryLimit,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed, AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded, AttemptLostAfterBodyReturned, AttemptLostClientDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, ResultEncodeRaised, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
+});
+
+/// The `DeployError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskCommandDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandInvalid {
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskCommandInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskCommandTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `task_rerun`.
@@ -6990,6 +7288,7 @@ pub enum TaskRerunDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -7021,21 +7320,22 @@ pub enum TaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TaskRerunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_rerun`.
@@ -7140,14 +7440,20 @@ pub enum TaskRunEndFailure {
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
     AttemptCrashedItsChildProcess,
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded,
+    AttemptLostAfterBodyReturned,
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -7156,6 +7462,7 @@ pub enum TaskRunEndFailure {
     WorkerResolutionError,
     ResultRefusedByValueCodec,
     ResultRefusedByDatabase,
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -7165,12 +7472,113 @@ code_set!(TaskRunEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
     ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
-    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptPassedChildMemoryLimit,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed, AttemptLostBeforeBodyStart,
+    AttemptLostAsChildProcessEnded, AttemptLostAfterBodyReturned, AttemptLostClientDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
+    ResultRefusedByValueCodec, ResultRefusedByDatabase, ResultEncodeRaised, TaskCancelled, ValueTooLargeToRecord,
     ValueTooLargeToPublish,
+});
+
+/// The `DeployError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskStateReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadInvalid {
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskStateReadInvalid => InvalidCallCode {
+    NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskStateReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -7183,6 +7591,7 @@ pub enum TestClockAdvanceDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -7201,18 +7610,20 @@ pub enum TestClockAdvanceDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TestClockAdvanceDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -7279,6 +7690,7 @@ pub enum TestClockNowDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -7296,17 +7708,19 @@ pub enum TestClockNowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TestClockNowDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 });
 
@@ -7364,11 +7778,13 @@ pub enum TestCreateDeploy {
     DatabaseSchemaOlderThanClient,
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
+    ValueOverRegisteredLimit,
     EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
@@ -7392,21 +7808,23 @@ pub enum TestCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TestCreateDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
-    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
-    RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    ScheduleNameOwnedByOtherSet, RegistryIdRangeExhausted, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    ValueOverRegisteredLimit, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable,
+    RunLimitDefinitionConflict, TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict,
+    VersionDefinitionConflict, ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, RegistryIdRangeExhausted,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -7414,11 +7832,10 @@ code_set!(TestCreateDeploy => DeployCode {
 pub enum TestCreateInvalid {
     CountOutOfRange,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
 }
 
 code_set!(TestCreateInvalid => InvalidCallCode {
-    CountOutOfRange, TestDatabaseIsProduction, TestDatabaseInUse,
+    CountOutOfRange, TestDatabaseIsProduction,
 });
 
 /// The `TransientError` codes of the calls of profile `test_create`.
@@ -7435,6 +7852,7 @@ pub enum TestCreateTransient {
     DatabaseLockWaitTimedOut,
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -7456,11 +7874,11 @@ code_set!(TestCreateTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
-    DatabaseStorageFailed,
+    TestDatabaseInUse, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_run`.
@@ -7473,6 +7891,7 @@ pub enum TestRunDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -7491,18 +7910,20 @@ pub enum TestRunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TestRunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -7557,6 +7978,7 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -7575,18 +7997,20 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TestRunUntilIdleDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -7651,6 +8075,7 @@ pub enum TokenChangeWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -7671,18 +8096,20 @@ pub enum TokenChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TokenChangeWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_change_wait`.
@@ -7753,6 +8180,7 @@ pub enum TokenPublishedWaitDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseConfigurationLimitReached,
@@ -7773,18 +8201,20 @@ pub enum TokenPublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(TokenPublishedWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_published_wait`.
@@ -7885,6 +8315,7 @@ pub enum TxBatchSendCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -7903,8 +8334,11 @@ pub enum TxBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxBatchSendCallerCause => CallerStatementCause {
@@ -7917,13 +8351,14 @@ code_set!(TxBatchSendCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_send`.
@@ -8017,6 +8452,7 @@ pub enum TxBatchStartCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8035,8 +8471,11 @@ pub enum TxBatchStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxBatchStartCallerCause => CallerStatementCause {
@@ -8049,13 +8488,14 @@ code_set!(TxBatchStartCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_start`.
@@ -8148,6 +8588,7 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8166,8 +8607,11 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
@@ -8180,13 +8624,14 @@ code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
@@ -8283,6 +8728,7 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8301,8 +8747,11 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
@@ -8315,13 +8764,14 @@ code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
@@ -8395,6 +8845,7 @@ pub enum TxKeyedSendCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8413,8 +8864,11 @@ pub enum TxKeyedSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedSendCallerCause => CallerStatementCause {
@@ -8427,13 +8881,14 @@ code_set!(TxKeyedSendCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_send`.
@@ -8525,6 +8980,7 @@ pub enum TxKeyedStartCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8543,8 +8999,11 @@ pub enum TxKeyedStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedStartCallerCause => CallerStatementCause {
@@ -8557,13 +9016,14 @@ code_set!(TxKeyedStartCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_start`.
@@ -8652,6 +9112,7 @@ pub enum TxRerunCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8670,8 +9131,11 @@ pub enum TxRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxRerunCallerCause => CallerStatementCause {
@@ -8684,13 +9148,14 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -8760,6 +9225,7 @@ pub enum TxSendCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8778,8 +9244,11 @@ pub enum TxSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSendCallerCause => CallerStatementCause {
@@ -8792,13 +9261,14 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -8887,6 +9357,7 @@ pub enum TxSignalCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -8905,8 +9376,11 @@ pub enum TxSignalCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSignalCallerCause => CallerStatementCause {
@@ -8919,13 +9393,14 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -9000,6 +9475,7 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -9018,8 +9494,11 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
@@ -9032,13 +9511,14 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -9132,6 +9612,7 @@ pub enum TxStartCallerCause {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -9150,8 +9631,11 @@ pub enum TxStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxStartCallerCause => CallerStatementCause {
@@ -9164,13 +9648,14 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -9229,6 +9714,7 @@ pub enum VersionMoveDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -9249,19 +9735,20 @@ pub enum VersionMoveDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(VersionMoveDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `version_move`.
@@ -9330,6 +9817,7 @@ pub enum WorkerDrainDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -9349,18 +9837,20 @@ pub enum WorkerDrainDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(WorkerDrainDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
-    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `worker_drain`.
@@ -9426,6 +9916,7 @@ pub enum WorkflowRerunDeploy {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -9455,21 +9946,22 @@ pub enum WorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
 code_set!(WorkflowRerunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `workflow_rerun`.
@@ -11895,6 +12387,7 @@ pub enum RecordedVersionMoveReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedVersionMoveInvalid>),
+    DeployError(DeployError<RecordedVersionMoveDeploy>),
 }
 
 reason_set!(RecordedVersionMoveReason {
@@ -11908,7 +12401,8 @@ reason_set!(RecordedVersionMoveReason {
     RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
-    InvalidCall
+    InvalidCall,
+    DeployError
 });
 
 /// The reasons of `schedules.create:ScheduleNotCreated`.
@@ -12054,6 +12548,34 @@ pub enum QueueCommandReason {
 }
 
 reason_set!(QueueCommandReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `tasks.state:NotRead`.
+#[derive(Debug, Clone)]
+pub enum TaskStateReadReason {
+    InvalidCall(InvalidCall<TaskStateReadInvalid>),
+    DeployError(DeployError<TaskStateReadDeploy>),
+    TransientError(TransientError<TaskStateReadTransient>),
+}
+
+reason_set!(TaskStateReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `tasks.run_alone:NotApplied`, `tasks.share_again:NotApplied`.
+#[derive(Debug, Clone)]
+pub enum TaskCommandReason {
+    InvalidCall(InvalidCall<TaskCommandInvalid>),
+    DeployError(DeployError<TaskCommandDeploy>),
+    TransientError(TransientError<TaskCommandTransient>),
+}
+
+reason_set!(TaskCommandReason {
     InvalidCall,
     DeployError,
     TransientError
@@ -12960,38 +13482,41 @@ pub mod in_sets {
         RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
         RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
         RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
-        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveInvalid,
-        RecordedVersionMoveReason, RecordedWorkflowCommandReason, RegisteredWorkflowReason,
-        RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatBatchSendReason,
-        RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason,
-        RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid, RepeatKeyedBatchSendReason,
-        RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid, RepeatKeyedBatchStartReason,
-        RepeatKeyedSendDeploy, RepeatKeyedSendInvalid, RepeatKeyedSendReason,
-        RepeatKeyedStartDeploy, RepeatKeyedStartInvalid, RepeatKeyedStartReason,
-        RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason, RepeatKeyedWorkflowRerunDeploy,
-        RepeatKeyedWorkflowRerunReason, RepeatSendDeploy, RepeatSendInvalid, RepeatSendReason,
-        RepeatSignalDeploy, RepeatSignalInvalid, RepeatSignalOrStartDeploy,
-        RepeatSignalOrStartInvalid, RepeatSignalOrStartReason, RepeatSignalReason,
-        RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason, RepeatTaskRerunDeploy,
-        RepeatTaskRerunReason, RepeatWorkflowRerunDeploy, RepeatWorkflowRerunReason,
-        ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason, ReplayTestTransient,
-        ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason, ReplyWaitTransient, RequestEndReason,
-        RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason, RunForKeyTransient, RunUntilIdleReason,
-        RunWaitDeploy, RunWaitInvalid, RunWaitTransient, ScheduleChangeDeploy,
-        ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient, ScheduleCreateDeploy,
-        ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient, ScheduleFireDeploy,
-        ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient, ScheduleFiresDeploy,
-        ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient, SchedulePauseDeploy,
-        SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient, ScheduleReadDeploy,
-        ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient, ScheduleRemoveReason,
-        SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy, ServeInvalid, ServeReason,
-        ServeTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid,
-        SignalOrStartReason, SignalOrStartTransient, SignalReason, SignalTransient,
-        SignalWaitEndCancel, SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid,
-        StartReason, StartTransient, StateReadDeploy, StateReadInvalid, StateReadTransient,
-        StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
-        TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel,
-        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy,
+        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveDeploy,
+        RecordedVersionMoveInvalid, RecordedVersionMoveReason, RecordedWorkflowCommandReason,
+        RegisteredWorkflowReason, RepeatBatchSendDeploy, RepeatBatchSendInvalid,
+        RepeatBatchSendReason, RepeatBatchStartDeploy, RepeatBatchStartInvalid,
+        RepeatBatchStartReason, RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid,
+        RepeatKeyedBatchSendReason, RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid,
+        RepeatKeyedBatchStartReason, RepeatKeyedSendDeploy, RepeatKeyedSendInvalid,
+        RepeatKeyedSendReason, RepeatKeyedStartDeploy, RepeatKeyedStartInvalid,
+        RepeatKeyedStartReason, RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason,
+        RepeatKeyedWorkflowRerunDeploy, RepeatKeyedWorkflowRerunReason, RepeatSendDeploy,
+        RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid,
+        RepeatSignalOrStartDeploy, RepeatSignalOrStartInvalid, RepeatSignalOrStartReason,
+        RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
+        RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
+        RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason,
+        ReplayTestTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason,
+        ReplyWaitTransient, RequestEndReason, RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason,
+        RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid, RunWaitTransient,
+        ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient,
+        ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient,
+        ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient,
+        ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient,
+        SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient,
+        ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient,
+        ScheduleRemoveReason, SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy,
+        ServeInvalid, ServeReason, ServeTransient, SignalDeploy, SignalInvalid,
+        SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartReason, SignalOrStartTransient,
+        SignalReason, SignalTransient, SignalWaitEndCancel, SignalWaitEndFailure,
+        SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient,
+        StateReadDeploy, StateReadInvalid, StateReadTransient, StepEndCancel, StepEndDeadline,
+        StepEndFailure, StepEndReason, TaskCancelReason, TaskCommandDeploy, TaskCommandInvalid,
+        TaskCommandReason, TaskCommandTransient, TaskRerunDeploy, TaskRerunInvalid,
+        TaskRerunReason, TaskRerunTransient, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure, TaskRunEndReason, TaskStateReadDeploy, TaskStateReadInvalid,
+        TaskStateReadReason, TaskStateReadTransient, TestClockAdvanceDeploy,
         TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy,
         TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
         TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid,

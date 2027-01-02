@@ -21,16 +21,17 @@
 
 use std::sync::Arc;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{
+use perennial_core_durable::durable_test_support::purge_runs::{
+    assert_other_paths_go_on, members_of, purge_until_idle, purged_counts, rows_of, BlockedPurge,
+    PinnedLeaf,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_ID_RANGE, LOCK_NS_WORKFLOW_RUN};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use crate::core::defaults::{LOCK_NS_ID_RANGE, LOCK_NS_WORKFLOW_RUN};
-use crate::core::history::purge::test_fixture::{
-    assert_other_paths_go_on, finishes_without_waiting, members_of, purge_until_idle,
-    purged_counts, range_id_of, rows_of, BlockedPurge, PinnedLeaf,
-};
-use crate::core::history::purge::{PurgeOptions, RangePurgeOutcome};
+use perennial_core_store::history::purge::{PurgeOptions, RangePurgeOutcome};
+use perennial_core_store::test_support::purge_ranges::{finishes_without_waiting, range_id_of};
 
 /// An open run whose wake-up holds its run lock does not slow the purge: the
 /// purge never names an open tree, and takes no lock on it. The promise is
@@ -41,7 +42,7 @@ use crate::core::history::purge::{PurgeOptions, RangePurgeOutcome};
 async fn the_wake_up_lock_of_an_open_tree_does_not_make_the_purge_wait() {
     let leaf = PinnedLeaf::new(2).await;
     leaf.seal_and_index().await;
-    let holder = crate::test_support::connect(leaf.h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
@@ -82,7 +83,7 @@ async fn an_operator_command_on_an_ended_tree_is_skipped_and_the_tree_goes_at_th
     let held_members = members_of(client, held).await;
     let sibling_members = members_of(client, sibling).await;
 
-    let holder = crate::test_support::connect(leaf.h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
@@ -173,7 +174,7 @@ async fn a_signal_holding_the_run_lock_of_an_ended_tree_makes_the_purge_skip_it(
     let held = leaf.ended[0];
     let held_members = members_of(client, held).await;
 
-    let holder = crate::test_support::connect(leaf.h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
@@ -209,7 +210,7 @@ async fn a_close_holding_the_range_lock_keeps_the_seal_out_and_the_next_pass_pur
     let client = leaf.client();
     let range_id = range_id_of(client, leaf.pinning, leaf.h.workflow_class_id).await;
 
-    let holder = crate::test_support::connect(leaf.h.db.url()).await;
+    let holder = perennial_core_store::test_support::connect(leaf.h.db.url()).await;
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
@@ -220,11 +221,11 @@ async fn a_close_holding_the_range_lock_keeps_the_seal_out_and_the_next_pass_pur
         .expect("hold the id range lock");
 
     let report = finishes_without_waiting("the purge pass", async {
-        crate::core::history::purge::run_purge_pass(
+        perennial_core_store::history::purge::run_purge_pass(
             &leaf.pool,
             StatementLog::Off,
             &PurgeOptions::default(),
-            &mut crate::core::history::purge::PurgePlaces::default(),
+            &mut perennial_core_store::history::purge::PurgePlaces::default(),
         )
         .await
         .expect("a pass")

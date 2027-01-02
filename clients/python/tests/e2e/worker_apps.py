@@ -99,7 +99,7 @@ _REPAIR_FIXED: bool = environment.repair_fixed()
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
 )
 async def repair_live_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -351,7 +351,7 @@ async def e2e_db_step_task(tx: perennial.AsyncCallerTransaction, x: int) -> pere
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def e2e_db_step_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[dict[str, object]]:

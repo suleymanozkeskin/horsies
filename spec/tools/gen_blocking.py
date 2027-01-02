@@ -25,6 +25,7 @@ CLASSES = (
     ("_app.pyi", "AsyncOutboxTransaction", "OutboxTransaction"),
     ("_app.pyi", "AsyncSchedules", "Schedules"),
     ("_app.pyi", "AsyncQueues", "Queues"),
+    ("_app.pyi", "AsyncTasks", "Tasks"),
     ("_app.pyi", "AsyncLimits", "Limits"),
     ("_app.pyi", "AsyncFeed", "Feed"),
     ("_app.pyi", "AsyncOps", "Ops"),

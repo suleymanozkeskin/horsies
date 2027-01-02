@@ -16,6 +16,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   RunFilter,
   RunLimit,
   TestRuntime,
@@ -32,7 +33,7 @@ const DURABLE = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   runLimit: LIMIT,
 });
@@ -43,7 +44,7 @@ const GRAPH = defineGraph({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   runLimit: LIMIT,
 });

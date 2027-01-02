@@ -11,18 +11,19 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use perennial_core::catalog::BuiltInCode as CoreBuiltInCode;
 use perennial_core::check::CheckText;
 use perennial_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, ClientEnd, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
-    EndPathRefused, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, HostWork,
-    HostWorkRefused, NamedChildStartHook, QuarantineDetail, RawTaskResult, RegisteredTask,
-    ResultBlocks, ReturnFault, ReturnedFailedOutcome, RunHandleRefused, StoredValueTypeCheck,
-    TaskError, TaskMetadata, TypeMismatch, UnreadableRecord, current_run, enter_end_path,
-    in_end_path,
+    EndPathRefused, EndPathWork, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd,
+    HostWork, HostWorkRefused, NamedChildStartHook, QuarantineDetail, RawTaskResult,
+    RegisteredTask, ResultBlocks, ReturnFault, ReturnedFailedOutcome, RunHandleRefused,
+    StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch, UnreadableRecord, current_run,
+    enter_end_path, in_end_path,
 };
 use perennial_core::refusal::BoundedText;
 use perennial_core::values::{
@@ -183,24 +184,79 @@ fn first_event_of_run() -> FirstEvent {
     }
 }
 
-/// The result of a task body that returned `returned`.
+/// The longest text that the bodies of one registered task wrote in this process.
 ///
-/// The encode is the work of Perennial, not of the body: the timeout of the run or of the inline step does not count it,
-/// and it holds back no other run of the process. After a timeout or a stop nothing is encoded: `StopRequested` leaves
-/// the end of the run to that stop. A body that answered a stop request itself keeps its answer, and the core reads it
-/// against the stop.
+/// It is a hint for the thread of the next encode, and for nothing else. Nobody knows the length of a text before its
+/// encode, but the outputs of one task have one type. A wrong hint changes no result: a long encode then holds one thread
+/// of the runtime for its time, as the body did that made the value, or a short one leaves the runtime for nothing.
+#[derive(Debug, Default)]
+struct LongestEncodeSeen {
+    /// 0: no text yet. Each text has a byte or more.
+    bytes: AtomicUsize,
+}
+
+impl LongestEncodeSeen {
+    /// Before the first text nobody knows anything. So when many bodies of a task end at once, each with its first large
+    /// output, their encodes do not hold all threads of the runtime.
+    fn next_work(&self) -> EndPathWork {
+        match self.bytes.load(Ordering::Relaxed) {
+            0 => EndPathWork::MayBeLong,
+            longest => EndPathWork::on_bytes(longest),
+        }
+    }
+
+    /// Takes in the encode of `returned`, which gave `result`.
+    fn wrote<T, E>(&self, returned: &Result<T, AttemptStop<E>>, result: &RawTaskResult) {
+        let bytes = match (returned, result) {
+            (_, RawTaskResult::Ok(text)) => text.len(),
+            // The encode of an output stopped at its fault or at the limit. Nobody knows how much it wrote before.
+            (Ok(_), RawTaskResult::Err(_) | RawTaskResult::OverBound(_)) => usize::MAX,
+            (Err(_), RawTaskResult::Err(error)) => error.text_len(),
+            (Err(_), RawTaskResult::OverBound(_)) | (_, RawTaskResult::StopRequested) => 0,
+        };
+        let _longest_before = self.bytes.fetch_max(bytes, Ordering::Relaxed);
+    }
+}
+
+/// The result of a task body that returned `returned`. `longest`: the texts of the task so far.
+///
+/// The encode is the work of Perennial, not of the body: the timeout of the run or of the inline step does not count it.
+/// An encode that can be long holds back no other run of the process. After a timeout or a stop nothing is encoded:
+/// `StopRequested` leaves the end of the run to that stop. A body that answered a stop request itself keeps its answer,
+/// and the core reads it against the stop.
 fn result_of_return<T: serde::Serialize, E: PerennialError>(
     returned: Result<T, AttemptStop<E>>,
+    longest: &LongestEncodeSeen,
 ) -> RawTaskResult {
     if let Err(AttemptStop::Stopped(_requested)) = &returned {
         return RawTaskResult::StopRequested;
     }
     match first_event_of_run() {
-        FirstEvent::Return => in_end_path(|| match &returned {
-            Ok(output) => result_of_output(output),
-            Err(stop) => result_of_stop(stop),
-        }),
+        FirstEvent::Return => {
+            let result = in_end_path(longest.next_work(), || encoded_return(&returned));
+            longest.wrote(&returned, &result);
+            result
+        }
         FirstEvent::Stop => RawTaskResult::StopRequested,
+    }
+}
+
+/// The encode of what a task body returned: its output, or its declared error. A panic of the encode, which runs the
+/// `Serialize` of the types of the app, ends the attempt `RESULT_ENCODE_RAISED`, as in the Python and TypeScript
+/// clients; a panic of the body stays `UNHANDLED_EXCEPTION`.
+fn encoded_return<T: serde::Serialize, E: PerennialError>(
+    returned: &Result<T, AttemptStop<E>>,
+) -> RawTaskResult {
+    let encoded = panics::caught_encode(|| match returned {
+        Ok(output) => result_of_output(output),
+        Err(stop) => result_of_stop(stop),
+    });
+    match encoded {
+        Ok(result) => result,
+        Err(text) => RawTaskResult::Err(TaskError::of_client_end(
+            ClientEnd::ResultEncodeRaised,
+            text,
+        )),
     }
 }
 
@@ -213,12 +269,13 @@ fn unreadable_input(cause: &str) -> RawTaskResult {
 
 struct AsyncBodyOf<D> {
     specs: Arc<CallSpecs>,
+    longest: LongestEncodeSeen,
     definition: PhantomData<fn() -> D>,
 }
 
 impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = value_of_json::<D::Input>(args);
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = value_of_json::<D::Input>(&args);
         let specs = Arc::clone(&self.specs);
         Box::pin(async move {
             let input = match input {
@@ -228,7 +285,8 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
             // The call of `run` is in the caught future too: a body that is a plain function can raise a defect before
             // its future exists. So is the encode of what it returned.
             let body = async move {
-                result_of_return(D::run(Attempt::of_current_scope(specs), input).await)
+                let returned = D::run(Attempt::of_current_scope(specs), input).await;
+                result_of_return(returned, &self.longest)
             };
             match panics::caught_defect(body).await {
                 Ok(result) => result,
@@ -241,12 +299,13 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
 
 struct BlockingBodyOf<D> {
     specs: Arc<CallSpecs>,
+    longest: LongestEncodeSeen,
     definition: PhantomData<fn() -> D>,
 }
 
 impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        let input = match value_of_json::<D::Input>(args) {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        let input = match value_of_json::<D::Input>(&args) {
             Ok(input) => input,
             Err(cause) => return unreadable_input(&cause),
         };
@@ -254,7 +313,7 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
         let body = || {
             let attempt =
                 blocking_forms::Attempt::of_current_scope(Attempt::of_current_scope(specs));
-            result_of_return(D::run(attempt, input))
+            result_of_return(D::run(attempt, input), &self.longest)
         };
         match panics::catch_defect(body) {
             Ok(result) => result,
@@ -268,6 +327,7 @@ pub(crate) fn async_task_body<D: Task>(specs: Arc<CallSpecs>) -> RegisteredTask 
     RegisteredTask::Async {
         task: Arc::new(AsyncBodyOf::<D> {
             specs,
+            longest: LongestEncodeSeen::default(),
             definition: PhantomData,
         }),
         metadata: TaskMetadata::in_module(module_path!()),
@@ -279,6 +339,7 @@ pub(crate) fn blocking_task_body<D: BlockingTask>(specs: Arc<CallSpecs>) -> Regi
     RegisteredTask::Blocking {
         task: Arc::new(BlockingBodyOf::<D> {
             specs,
+            longest: LongestEncodeSeen::default(),
             definition: PhantomData,
         }),
         metadata: TaskMetadata::in_module(module_path!()),
@@ -340,9 +401,23 @@ fn step_result_of<T: serde::Serialize, E: PerennialError>(
     returned: Result<T, DatabaseStepStop<E>>,
 ) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match returned {
-        Ok(output) => step_output_bytes(&output),
-        Err(DatabaseStepStop::Failed(error)) => Err(step_declared_error(&error)),
+        Ok(output) => step_encode(|| step_output_bytes(&output)),
+        Err(DatabaseStepStop::Failed(error)) => step_encode(|| Err(step_declared_error(&error))),
         Err(DatabaseStepStop::CallFailed(failure)) => Err(step_call_failure(&failure)),
+    }
+}
+
+/// `encode`, the encode of what a step body returned. A panic of it, which runs the `Serialize` of the types of the
+/// app, ends the step `RESULT_ENCODE_RAISED`; a panic of the body stays `UNHANDLED_EXCEPTION`.
+fn step_encode(
+    encode: impl FnOnce() -> Result<Vec<u8>, DatabaseStepBodyError>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    match panics::caught_encode(encode) {
+        Ok(given) => given,
+        Err(message) => Err(DatabaseStepBodyError::ClientEnd {
+            end: ClientEnd::ResultEncodeRaised,
+            message,
+        }),
     }
 }
 
@@ -441,9 +516,11 @@ where
             Ok(ended) => step_end(ended, deciding_failure),
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(payload) => Err(step_unhandled(payload.as_ref())),
-                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
-                    "the blocking database step body did not finish: {cancelled}"
-                ))),
+                // A blocking thread is never cancelled once it runs: the runtime ended before the body began.
+                Err(cancelled) => Err(DatabaseStepBodyError::ClientEnd {
+                    end: ClientEnd::BeforeBodyStart,
+                    message: format!("the blocking database step body did not begin: {cancelled}"),
+                }),
             },
         }
     })
@@ -1142,6 +1219,51 @@ mod task_body_tests {
         assert!(error.message.expect("a message").contains("MaybeSent"));
     }
 
+    /// An output whose `Serialize` panics: code of the app that the encode runs.
+    struct PanicsAtItsEncode;
+
+    impl serde::Serialize for PanicsAtItsEncode {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            panic!("the serialize of the app broke")
+        }
+    }
+
+    /// A panic of the encode of a returned value ends the attempt `RESULT_ENCODE_RAISED` with the text of the Python
+    /// and TypeScript clients, not as a panic of the body (`UNHANDLED_EXCEPTION`). Before, the panic went through to
+    /// the body's catch.
+    #[test]
+    fn a_panic_of_the_encode_of_a_returned_value_ends_the_attempt_as_a_raised_encode() {
+        let returned: Result<PanicsAtItsEncode, AttemptStop<crate::definitions::NoError>> =
+            Ok(PanicsAtItsEncode);
+        let error = error_of(encoded_return(&returned));
+        assert_eq!(
+            error.built_in_code(),
+            Some(CoreBuiltInCode::ResultEncodeRaised),
+            "{:?}",
+            error.error_code
+        );
+        assert_eq!(
+            error.message.as_deref(),
+            Some("the encode of the returned value raised the serialize of the app broke")
+        );
+        let step = step_result_of::<_, crate::definitions::NoError>(Ok(PanicsAtItsEncode));
+        let Err(DatabaseStepBodyError::ClientEnd { end, message }) = step else {
+            panic!("a raised encode of a step: {step:?}");
+        };
+        assert_eq!(end, ClientEnd::ResultEncodeRaised);
+        assert_eq!(
+            message,
+            "the encode of the returned value raised the serialize of the app broke"
+        );
+    }
+
+    /// An output that encodes gives its text, as before: the catch of the encode changes only the end of a panic.
+    #[test]
+    fn a_returned_value_that_encodes_gives_its_text() {
+        let returned: Result<i64, AttemptStop<crate::definitions::NoError>> = Ok(7);
+        assert!(matches!(encoded_return(&returned), RawTaskResult::Ok(_)));
+    }
+
     #[test]
     fn a_body_that_ends_cleanly_after_a_stop_request_gives_the_stop_requested_result() {
         let stop =
@@ -1153,6 +1275,81 @@ mod task_body_tests {
             result_of_stop(&stop),
             RawTaskResult::StopRequested
         ));
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Declined {
+        detail: String,
+    }
+
+    impl PerennialError for Declined {
+        const CODES: &'static [&'static str] = &["DECLINED"];
+        fn code(&self) -> &'static str {
+            "DECLINED"
+        }
+    }
+
+    /// How long the next encode of a task can be, after its bodies returned `returns`, one after the other.
+    fn next_work_after<T: serde::Serialize>(
+        returns: impl IntoIterator<Item = Result<T, AttemptStop<Declined>>>,
+    ) -> EndPathWork {
+        let longest = LongestEncodeSeen::default();
+        for returned in returns {
+            let _result = result_of_return(returned, &longest);
+        }
+        longest.next_work()
+    }
+
+    /// The first encode of a task leaves the threads of the runtime. Each one after short texts runs in place. After one
+    /// long text each later encode leaves them again.
+    #[test]
+    fn an_encode_counts_on_the_longest_text_of_its_task_so_far() {
+        let text = |bytes| Ok("a".repeat(bytes));
+
+        assert_eq!(next_work_after::<String>([]), EndPathWork::MayBeLong);
+        assert_eq!(next_work_after([text(10), text(1_000)]), EndPathWork::Short);
+        assert_eq!(
+            next_work_after([text(1 << 20), text(10)]),
+            EndPathWork::MayBeLong
+        );
+    }
+
+    /// A wrong hint changes no answer: a long output after short ones, and a short one after a long one, have the text
+    /// that the encode alone gives. The bodies run on a worker of a runtime, so an encode can leave it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wrong_hint_changes_no_answer() {
+        let longest = Arc::new(LongestEncodeSeen::default());
+        for (bytes, hint) in [
+            (10, EndPathWork::MayBeLong),
+            (1 << 20, EndPathWork::Short),
+            (10, EndPathWork::MayBeLong),
+        ] {
+            assert_eq!(longest.next_work(), hint);
+            let output = "a".repeat(bytes);
+            let expected = format!("\"{output}\"");
+            let seen = Arc::clone(&longest);
+            let returned = Ok::<_, AttemptStop<Declined>>(output);
+            let result = tokio::spawn(async move { result_of_return(returned, &seen) }).await;
+
+            match result.expect("the encode ends") {
+                RawTaskResult::Ok(text) => assert_eq!(text.into_vec(), expected.into_bytes()),
+                other => panic!("no output: {other:?}"),
+            }
+        }
+    }
+
+    /// The data of a declared error is a text of the task too. An output that is refused wrote a part of unknown length.
+    #[test]
+    fn a_long_error_and_a_refused_output_make_the_next_encode_a_long_one() {
+        let error = |bytes| {
+            Err::<u32, _>(AttemptStop::Failed(Declined {
+                detail: "a".repeat(bytes),
+            }))
+        };
+
+        assert_eq!(next_work_after([error(10)]), EndPathWork::Short);
+        assert_eq!(next_work_after([error(1 << 20)]), EndPathWork::MayBeLong);
+        assert_eq!(next_work_after([Ok(f64::NAN)]), EndPathWork::MayBeLong);
     }
 
     /// How the hook of the worker ends when its start function is `start`.

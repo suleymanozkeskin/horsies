@@ -1,5 +1,5 @@
 //! Layer 6: durable functions (steps, published values, signals + replies,
-//! end hooks, pause/resume/cancel, rejection failure) on a live v0.9 worker.
+//! end hooks, pause/resume/cancel, rejection failure) on a live worker.
 
 use std::time::Duration;
 

@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 
 import { pageProblems, scriptAssetOf, scriptProblems } from "./web-page.ts";
 
-const PAGE = '<base href="/"><script>window.__PERENNIAL_UI__ = {}</script><script type="module" src="./assets/app-1a2b.js"></script>';
+const PAGE = '<base href="/"><meta name="__PERENNIAL_UI__" content="{}"><script type="module" src="./assets/app-1a2b.js"></script>';
 
 describe("scriptAssetOf", () => {
   test("named: the first script asset of the page", () => {
@@ -31,7 +31,7 @@ describe("pageProblems", () => {
   });
 
   test("a page that names no script asset", () => {
-    assert.deepEqual(pageProblems({ status: 200, text: "window.__PERENNIAL_UI__ = {}" }), ["the page names no script asset"]);
+    assert.deepEqual(pageProblems({ status: 200, text: '<meta name="__PERENNIAL_UI__" content="{}">' }), ["the page names no script asset"]);
   });
 });
 

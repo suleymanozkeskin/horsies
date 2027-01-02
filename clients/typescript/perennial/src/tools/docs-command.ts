@@ -71,9 +71,10 @@ function refRequestOf(value: { readonly kind: "given"; readonly text: string } |
 }
 
 /**
- * Run `perennial get-docs` with the arguments after `get-docs`. Exit codes: 0 with the status lines and the file count on
- * stderr; 1 with `error: <message>` on stderr; 2 for arguments that do not parse. `--help` prints the help and gives
- * 0. Effects: reads the package version; runs git, or curl and tar; writes the output folder.
+ * Run `perennial get-docs` with the arguments after `get-docs`. Exit codes: `TOOL_PASSED` with the status lines and the
+ * file count on stderr; `TOOL_FAILED` with `error: <message>` on stderr; `TOOL_USAGE` for arguments that do not parse.
+ * `--help` prints the help and gives `TOOL_PASSED`. Effects: reads the package version; runs git, or curl and tar;
+ * writes the output folder.
  */
 export function runGetDocs(args: readonly string[], deps: GetDocsDeps): CommandExitCode {
   const flags = parseToolFlags(args, GET_DOCS_FLAGS);

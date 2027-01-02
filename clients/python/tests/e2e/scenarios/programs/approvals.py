@@ -136,7 +136,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(value)
 
     @perennial.graph(
-        'sig03_signal_race', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sig03_signal_race', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(RaceIn(label='check', timeout_ms=1000),), signals=(RaceSignal,),
     )
     def signal_race(g: perennial.GraphBuilder, value: RaceIn) -> perennial.GraphEnd[RaceDone]:
@@ -150,7 +150,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=observe, completes_when=perennial.AllOf(observe))
 
     @perennial.graph(
-        'sig03_expense_approval', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sig03_expense_approval', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Expense(expense_id='check'),), signals=(ManagerApproval, FinanceApproval),
     )
     def expense_approval(g: perennial.GraphBuilder, value: Expense) -> perennial.GraphEnd[Payment]:
@@ -174,7 +174,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=paid, completes_when=perennial.AllOf(paid, audited, booked.ended()))
 
     @perennial.graph(
-        'sig03_sleep_then_observe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sig03_sleep_then_observe', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(RaceDone(label='check'),),
     )
     def sleep_then_observe(g: perennial.GraphBuilder, value: RaceDone) -> perennial.GraphEnd[RaceDone]:

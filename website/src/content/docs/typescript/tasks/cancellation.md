@@ -306,7 +306,7 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 |---------|---------|
 | `APPLIED` | The cancel was recorded. |
 | `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. With `"ONLY_IF_NOT_RUNNING"` the answer is `NOT_APPLIED` with `CANCEL_REFUSED_TASK_RUNNING`, because the body still runs. |
-| `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), or a call fault. |
+| `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), the absence of the run, or a call fault. The absence has its reason, as for a read: `RUN_NOT_FOUND_MAY_STILL_COMMIT` (the id window is open and a caller transaction can still commit the run: cancel again later), `RUN_NOT_FOUND` (the window is closed), `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. |
 | `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. A second cancel answers `NOT_APPLIED` with `RUN_ALREADY_ENDED` after the end of the run. `app.repeat` does not take this outcome. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again). |
 
 ## How a Running Body Stops
@@ -366,7 +366,7 @@ The end of the run depends on the stop. What the body returns is dropped in both
 - **A cancel**: the run ends cancelled when the body settled, or when its child process is gone. Until then the state of the run is `CANCELLING`.
 - **The `timeout` of the attempt**: the attempt ends with `TASK_TIMEOUT` when the body settled, or with `TASK_STUCK` when its child process was killed.
 
-A task that must run again after its timeout names both codes in its [Retry Policy](/perennial/typescript/tasks/retry-policy/): `on: [...TIMEOUT_CODES]`. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
+A task that must run again after its timeout names both codes in its [Retry Policy](/perennial/typescript/tasks/retry-policy/): `on: [...TIMEOUT_CODES]`. The retry of a stuck attempt runs in an isolated child process, and with the default `suspectedTasks` each later attempt of the task runs alone too, not only the retry. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
 A body that calls `attempt.stopRequest()` between its steps, or gives `attempt.stopSignal` to its calls, stops in time. It costs no child process, and its neighbours go on.
 

@@ -29,7 +29,7 @@ async def _charge(attempt: perennial.AsyncAttempt, amount: int) -> perennial.Tas
 
 
 @perennial.durable_function(
-    'rc_child', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    'rc_child', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _child(ctx: perennial.AsyncWorkflowContext, amount: int) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -71,7 +71,7 @@ _CALLS: dict[str, _Call] = {
 @pytest.mark.parametrize('subject', _CALLS)
 def test_a_body_that_takes_the_refusal_of_a_value_does_not_complete(subject: str) -> None:
     @perennial.durable_function(
-        'rc_takes', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK, published=(_PRICE,)
+        'rc_takes', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK, published=(_PRICE,)
     )
     async def takes(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
@@ -85,7 +85,7 @@ def test_a_body_that_takes_the_refusal_of_a_value_does_not_complete(subject: str
 
 def test_a_blocking_body_that_takes_the_refusal_of_a_value_does_not_complete() -> None:
     @perennial.durable_function(
-        'rc_blocking_takes', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+        'rc_blocking_takes', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
     )
     def takes(ctx: perennial.WorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
@@ -101,7 +101,7 @@ def test_a_later_call_after_a_refused_value_raises_the_same_refusal_and_reaches_
     later: list[BaseException] = []
 
     @perennial.durable_function(
-        'rc_two_calls', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+        'rc_two_calls', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
     )
     async def takes(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value

@@ -402,7 +402,7 @@ pub(crate) fn any_refusal_parts(
     let detail = detail.to_owned();
     match kind {
         RefusalKind::Transient(code) => AnyRefusal::TransientError(TransientError {
-            code: mirror::transient_code_of_core(code),
+            code: crate::link::transient_code_of_core(code),
             subject,
             detail,
         }),
@@ -789,13 +789,19 @@ fn workflow_run_of_subject(subject: &ReasonSubject) -> Option<WorkflowRunId> {
 fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatementCause {
     match cause {
         core_refusal::CallerStatementCause::Transient(code) => {
-            CallerStatementCause::from(mirror::transient_code_of_core(code))
+            CallerStatementCause::from(crate::link::transient_code_of_core(code))
         }
         core_refusal::CallerStatementCause::Deploy(code) => {
             CallerStatementCause::from(mirror::deploy_code_of_core(code))
         }
         core_refusal::CallerStatementCause::TransactionAlreadyAborted => {
             CallerStatementCause::TransactionAlreadyAborted
+        }
+        core_refusal::CallerStatementCause::SqlstateNotClassified => {
+            CallerStatementCause::SqlstateNotClassified
+        }
+        core_refusal::CallerStatementCause::CallerDriverFailed => {
+            CallerStatementCause::CallerDriverFailed
         }
     }
 }
@@ -882,6 +888,7 @@ fn batch_item_refusal(
 fn why_unknown_of(why: &CoreWhyUnknown) -> WhyUnknown {
     match why {
         CoreWhyUnknown::ReplyLost => WhyUnknown::ReplyLost,
+        CoreWhyUnknown::WorkEndedWithNoAnswer => WhyUnknown::WorkEndedWithNoAnswer,
         CoreWhyUnknown::RepeatRefusedFirstMayArrive {
             refusal,
             final_from,
@@ -1078,6 +1085,10 @@ mod tests {
         let final_from = chrono::DateTime::from_timestamp_micros(1_000_001).expect("a time");
         let cases = [
             (CoreWhyUnknown::ReplyLost, WhyUnknown::ReplyLost),
+            (
+                CoreWhyUnknown::WorkEndedWithNoAnswer,
+                WhyUnknown::WorkEndedWithNoAnswer,
+            ),
             (
                 CoreWhyUnknown::RepeatRefusedFirstMayArrive {
                     refusal: core_refusal::RefusalCode::TaskNotRegistered,

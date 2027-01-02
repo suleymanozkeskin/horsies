@@ -20,6 +20,7 @@ mod limit_keys;
 mod limit_load;
 mod name_list;
 mod ops_routes;
+mod page_policy;
 mod recent_tasks;
 mod refusal_answer;
 mod routes;
@@ -28,9 +29,11 @@ mod run_history;
 mod run_parts;
 mod schedule_fires;
 mod schema;
+mod served_hosts;
 mod spa;
 mod started_by;
 mod step_timing;
+mod style_sheet;
 mod time_text;
 mod trace_link;
 mod view;
@@ -50,7 +53,9 @@ pub use handler::{
 /// The HTTP types of the handler's request and response parts, from the
 /// `http` crate: no web framework's own type.
 pub use http::{HeaderName, HeaderValue, Method, StatusCode};
+pub use served_hosts::{HostName, ServedHosts, ServedHostsRefused};
 pub use spa::{WebUiConfig, ASSETS_MISSING_DETAIL};
+pub use style_sheet::{StyleSheetUrl, StyleSheetUrlRefused};
 pub use trace_link::{
     TraceLink, TraceLinkRefusal, TraceLinkTemplate, MAX_TRACE_LINK_TEMPLATE_BYTES,
     TRACE_ID_PLACEHOLDER,

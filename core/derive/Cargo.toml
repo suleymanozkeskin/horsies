@@ -2,7 +2,7 @@
 name = "perennial-core-derive"
 version.workspace = true
 edition = "2021"
-description = "Derives of perennial-core for its code catalogs and manifest types"
+description = "Macros of perennial-core for its code catalogs, manifest types and async entries"
 license = "MIT"
 repository = "https://github.com/suleymanozkeskin/perennial"
 readme = "README.md"
@@ -11,6 +11,6 @@ readme = "README.md"
 proc-macro = true
 
 [dependencies]
-syn = { version = "2", features = ["full", "extra-traits"] }
+syn = { version = "2", features = ["full", "extra-traits", "visit", "visit-mut"] }
 quote = "1"
 proc-macro2 = "1"

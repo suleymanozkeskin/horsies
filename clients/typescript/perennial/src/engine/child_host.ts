@@ -9,7 +9,7 @@ import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks, taskImplementationsOf } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
-import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, takeTurnsForAnswers, unwrapAsyncAtOnce, unwrapSync, wrapBodyCallback } from "./bridge.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
@@ -70,6 +70,8 @@ export function checkChildMode(argv?: readonly string[]): {
   readonly socketFd?: number;
   readonly workerPid?: number;
   readonly error?: string;
+  /** The exit code of a child that cannot use its arguments. The core gives it. */
+  readonly badArgumentsExitCode: number;
 } {
   const recorded = argv === undefined ? readChildProcessState() : undefined;
   const args = recorded !== undefined ? [process.argv[0] ?? "perennial", CHILD_MODE_FLAG, String(recorded.socketFd), String(recorded.workerPid)] : argv !== undefined ? [...argv] : [...process.argv];
@@ -92,6 +94,7 @@ export function checkChildMode(argv?: readonly string[]): {
 
   return {
     mode,
+    badArgumentsExitCode: raw.badArgumentsExitCode,
     ...(socketFd !== undefined ? { socketFd } : {}),
     ...(workerPid !== undefined ? { workerPid } : {}),
     ...(error !== undefined ? { error } : {}),
@@ -190,7 +193,7 @@ export async function serveChildProcess(options: {
 
   const noticeHandlerCallback =
     noticeHandlerNames.length > 0 && options.noticeHandlers !== undefined
-      ? wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
+      ? wrapBodyCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
           const handler = options.noticeHandlers?.get(inv.handlerName);
 
           if (handler === undefined) {
@@ -205,6 +208,7 @@ export async function serveChildProcess(options: {
       : null;
 
   installDetachedFailureHandlers();
+  takeTurnsForAnswers();
 
   const timer = setInterval(() => {
     try {
@@ -215,7 +219,7 @@ export async function serveChildProcess(options: {
   }, LOOP_TURNED_INTERVAL_MS);
 
   try {
-    return await unwrapAsync("serveChild", () =>
+    return await unwrapAsyncAtOnce("serveChild", () =>
       addon.serveChild(
         options.socketFd,
         options.workerPid,

@@ -10,6 +10,7 @@
 
 import {
   AllOf,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -113,7 +114,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenant: h.string(), ref: h.string() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -123,7 +124,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenant: h.string(), ref: h.string() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -133,7 +134,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenant: h.string(), ref: h.string() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

@@ -18,7 +18,7 @@ use super::order::{run_order, OrderBounds, OrderRun, OrderStop, SessionEnd, Sess
 use super::report::{choice_text, finding_kind, Coverage, FindingKind, PairReport};
 use super::walk::{Choice, Move, NextOrder, Walk, WalkBounds};
 use super::{Pair, Release};
-use crate::db::step_gate::SessionIndex;
+use perennial_core_db::db::step_gate::SessionIndex;
 
 /// The order number of a run of one session alone in a report.
 const ALONE_RUN: u64 = 0;

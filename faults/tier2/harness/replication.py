@@ -22,7 +22,6 @@ DEFAULT_CONFIG_RELOAD_TIMEOUT_S: Final = 15.0
 DEFAULT_PROMOTE_WAIT_S: Final = 30
 DEFAULT_POLL_INTERVAL_S: Final = 0.25
 DB_CONNECT_TIMEOUT_S: Final = 5
-PUBLIC_SCHEMA_NAME: Final = 'public'
 
 _WALFILE_RE: Final = re.compile(r'^[0-9A-Fa-f]{24}$')
 _LSN_RE: Final = re.compile(r'^([0-9A-Fa-f]+)/([0-9A-Fa-f]+)$')
@@ -234,21 +233,6 @@ def liveness_by_worker_id(
 ) -> dict[str, WorkerLivenessRow]:
     """Index liveness rows by ``worker_id``. Pure."""
     return {row.worker_id: row for row in rows}
-
-
-def parse_plpgsql_function_calls_result(
-    setting_row: tuple[object, ...] | None,
-    calls_row: tuple[object, ...] | None,
-) -> tuple[bool, int]:
-    """Parse ``SHOW track_functions`` and schema-qualified ``pg_stat_user_functions`` sum rows. Pure."""
-    setting = (
-        str(setting_row[0]).strip().lower()
-        if (setting_row is not None and setting_row[0] is not None)
-        else 'none'
-    )
-    enabled = setting in ('pl', 'all')
-    calls = int(calls_row[0]) if (calls_row is not None and calls_row[0] is not None) else 0
-    return enabled, calls
 
 
 def _read_timeline_id_on_cursor(cur: psycopg.Cursor[tuple[object, ...]], *, in_recovery: bool) -> int:
@@ -490,28 +474,6 @@ def fetch_worker_liveness_rows(db_url: str) -> tuple[WorkerLivenessRow, ...]:
     return parse_worker_liveness_rows(rows)
 
 
-def fetch_schema_plpgsql_function_calls(
-    db_url: str,
-    *,
-    funcname: str,
-    schemaname: str = PUBLIC_SCHEMA_NAME,
-) -> tuple[bool, int]:
-    """Read schema-qualified ``pg_stat_user_functions`` call count after clearing snapshot."""
-    with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SHOW track_functions')
-            setting_row = cur.fetchone()
-            cur.execute('SELECT pg_stat_clear_snapshot()')
-            cur.execute(
-                'SELECT COALESCE(SUM(calls), 0)::bigint '
-                'FROM pg_stat_user_functions '
-                'WHERE schemaname = %s AND funcname = %s',
-                (schemaname, funcname),
-            )
-            calls_row = cur.fetchone()
-    return parse_plpgsql_function_calls_result(setting_row, calls_row)
-
-
 def fetch_app_backend_pids(
     db_url: str,
     *,
@@ -540,22 +502,6 @@ def parse_active_query_count(row: tuple[object, ...] | None) -> int:
     if row is None or len(row) < 1 or row[0] is None:
         return 0
     return int(str(row[0]))
-
-
-def has_non_heartbeat_sync_rep_waiters(db_url: str) -> bool:
-    """Return True iff any non-heartbeat backend is blocked inside ``SyncRepWaitForLSN``."""
-    with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT COUNT(*)::bigint "
-                "FROM pg_stat_activity "
-                "WHERE datname = current_database() "
-                "  AND pid <> pg_backend_pid() "
-                "  AND wait_event = 'SyncRep' "
-                "  AND COALESCE(query, '') NOT LIKE '%perennial_workers%'",
-            )
-            row = cur.fetchone()
-    return parse_active_query_count(row) > 0
 
 
 def has_sync_rep_waiter_matching(db_url: str, *, query_substring: str) -> bool:
@@ -625,25 +571,6 @@ def wait_sync_standby_absent(
         time.sleep(poll_s)
 
 
-_SYNC_REP_WAITERS_WITH_NOW_SQL: Final = """
-WITH sample AS (
-    SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS sample_now_us
-)
-SELECT
-    s.sample_now_us,
-    a.pid,
-    (EXTRACT(EPOCH FROM a.query_start) * 1000000)::bigint AS query_start_us,
-    a.query
-FROM sample s
-LEFT JOIN pg_stat_activity a
-  ON a.datname = current_database()
- AND a.pid <> pg_backend_pid()
- AND a.wait_event = 'SyncRep'
- AND COALESCE(a.query, '') LIKE ANY(%s)
-ORDER BY a.query_start NULLS LAST, a.pid NULLS LAST
-"""
-
-
 @dataclass(frozen=True, slots=True)
 class ActiveSyncRepWaiter:
     """One active ``SyncRep`` backend sample keyed by ``(pid, query_start_us)`` on PostgreSQL's clock."""
@@ -683,31 +610,6 @@ def parse_sync_rep_waiter_sample(rows: Sequence[tuple[object, ...]]) -> SyncRepW
             ),
         )
     return SyncRepWaiterSample(server_now_us=server_now_us, waiters=tuple(waiters))
-
-
-def fetch_sync_rep_waiter_sample_on_cursor(
-    cur: psycopg.Cursor[tuple[object, ...]],
-    *,
-    query_substrings: Sequence[str],
-) -> SyncRepWaiterSample:
-    """Execute ``_SYNC_REP_WAITERS_WITH_NOW_SQL`` on an open cursor for ``query_substrings``."""
-    patterns = [f'%{sub}%' for sub in query_substrings]
-    cur.execute(_SYNC_REP_WAITERS_WITH_NOW_SQL, (patterns,))
-    return parse_sync_rep_waiter_sample(cur.fetchall())
-
-
-def fetch_sync_rep_waiter_sample(
-    db_url: str,
-    *,
-    query_substrings: Sequence[str],
-) -> SyncRepWaiterSample:
-    """Read one atomic server-clock sample of ``SyncRep`` waiters matching ``query_substrings``."""
-    with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            return fetch_sync_rep_waiter_sample_on_cursor(
-                cur,
-                query_substrings=query_substrings,
-            )
 
 
 @dataclass(slots=True)

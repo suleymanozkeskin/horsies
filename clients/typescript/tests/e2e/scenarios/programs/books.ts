@@ -17,6 +17,7 @@ import {
   type Definitions as DefinitionsType,
   type GraphDefinition,
   type RetryableBuiltInCode,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -233,7 +234,7 @@ export function program(): Program {
     input: h.object({ period: h.string(), blockSeconds: h.float() }),
     output: h.object({ period: h.string(), rowsKept: h.int() }),
     execution: "ISOLATED",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

@@ -21,9 +21,12 @@ Do not edit.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
+import types
 import typing
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
@@ -31,6 +34,7 @@ from uuid import UUID
 
 import perennial._core as _core
 from perennial._catalog import wire_context as wc
+from perennial._definitions import _NOT_SET, _NotSetType
 from perennial._outcome_support import track_if_failed
 from perennial._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from perennial._unfinished import Unfinished
@@ -40,6 +44,7 @@ from perennial._runs import CancelScope, RunningSteps, StopCause, TaskRunId, Tas
 from perennial.core.codec_failures import AboveStoredMaximum
 from perennial.core.declared_members import encode_as_declared
 from perennial.core.durable import (
+    refused_call,
     LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,
@@ -58,6 +63,7 @@ from perennial.core.events_conv import decode_origin_dict
 from perennial.core.exception_text import exception_message
 from perennial.core.refusals import WireRefusal
 from perennial.core.wire_sends import (
+    start_deadline,
     build_attempt_publish_call,
     build_attempt_read_published_call,
     build_write_output_call,
@@ -65,6 +71,7 @@ from perennial.core.wire_sends import (
     decode_attempt_read_published_reply,
     decode_write_output_reply,
 )
+from perennial.core.stop_choices import cancel_scope_text, running_steps_text
 from perennial.core.text_refusal import text_refusal
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
@@ -169,12 +176,26 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+# The return type that `typing.get_type_hints` found for each record function, while the function lives. A read that
+# fails (an annotation with a name that is not defined yet) is not kept: the next record reads it again. A callable that
+# is no Python function (a bound method, an instance with `__call__`) has no entry and is read at each record.
+_RECORD_RETURN_TYPES: Final[weakref.WeakKeyDictionary[types.FunctionType, object]] = weakref.WeakKeyDictionary()
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
+    """The return type that `compute` declares, or `object` when it declares none or when its annotations cannot be
+    read now. Keeps a found type only, never the answer of a failed read."""
+    kept = _RECORD_RETURN_TYPES.get(compute) if inspect.isfunction(compute) else None
+    if kept is not None:
+        return kept
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
         return object
-    return hints.get('return', object)
+    found = hints.get('return', object)
+    if inspect.isfunction(compute):
+        _RECORD_RETURN_TYPES[compute] = found
+    return found
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
@@ -260,8 +281,12 @@ def _encode_request_end(run: AnyDurableRunRef, window: timedelta, reason: str) -
     )
 
 
-def _running_steps_ctx(running_steps: RunningSteps) -> Literal['WAITING_OR_CLAIMED_ONLY', 'INCLUDE_RUNNING']:
-    return 'WAITING_OR_CLAIMED_ONLY' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'INCLUDE_RUNNING'
+def _running_steps_ctx(running_steps: RunningSteps, call: str) -> Literal['WAITING_OR_CLAIMED_ONLY', 'INCLUDE_RUNNING']:
+    match running_steps_text(running_steps, call):
+        case 'LET_RUNNING_STEPS_FINISH':
+            return 'WAITING_OR_CLAIMED_ONLY'
+        case 'STOP_RUNNING_STEPS':
+            return 'INCLUDE_RUNNING'
 
 '''
 
@@ -305,24 +330,22 @@ async def _write_in_turn(self, chunk: bytes) -> None:
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
 _core: _core.CoreAttempt
-_output: AsyncOutputWriter
-_app: AsyncNoWaitApp
+_output: AsyncOutputWriter | None
+_app: AsyncNoWaitApp | None
 _run: TaskRunId
 _worker: WorkerId | RanOnTestRuntime
 _origin: Origin | None
 _root_origin: Origin | None
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-    from perennial._app import AsyncNoWaitApp
-
     self._core = core_attempt
-    self._output = AsyncOutputWriter(core_attempt)
-    self._app = AsyncNoWaitApp(core_attempt)
+    self._output = None
+    self._app = None
     self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
     worker_id = core_attempt.worker_id
     self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
-    self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
-    self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
+    self._origin = None
+    self._root_origin = None
 ''',
     _CTX: '''\
 __slots__ = ('_eng',)
@@ -340,7 +363,11 @@ await asyncio.shield(self._write_in_turn(chunk))
 '''
 
 # ---- attempt
-BODIES[(_ATT, 'output')] = 'return self._output'
+BODIES[(_ATT, 'output')] = '''\
+if self._output is None:
+    self._output = AsyncOutputWriter(self._core)
+return self._output
+'''
 BODIES[(_ATT, 'operation_key')] = '''\
 key = self._core.operation_key
 if key is None:
@@ -353,7 +380,13 @@ if token is None:
     raise PerennialDefect('attempt.fencing_token', 'core fact missing: an attempt that has no fencing token')
 return token
 '''
-BODIES[(_ATT, 'app')] = 'return self._app'
+BODIES[(_ATT, 'app')] = '''\
+if self._app is None:
+    from perennial._app import AsyncNoWaitApp
+
+    self._app = AsyncNoWaitApp(self._core)
+return self._app
+'''
 BODIES[(_ATT, 'run_id')] = 'return self._run'
 BODIES[(_ATT, 'number')] = '''\
 number = self._core.attempt
@@ -364,12 +397,18 @@ return number
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
-    raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    raw = self._core.origin
+    if raw is None:
+        raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    self._origin = decode_origin_dict(raw)
 return self._origin
 '''
 BODIES[(_ATT, 'root_origin')] = '''\
 if self._root_origin is None:
-    raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    raw = self._core.root_origin
+    if raw is None:
+        raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    self._root_origin = decode_origin_dict(raw)
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
@@ -467,12 +506,12 @@ async def run_child(
     workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
     input: Any,
     *,
-    deadline: timedelta | None = None,
+    deadline: timedelta | _NotSetType = _NOT_SET,
     priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
+    meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
     return await self._eng._call_async(
         meta,
         values,
@@ -490,14 +529,16 @@ async def start_child(
     input: Any,
     *,
     when_parent_ends: ChildAtParentEnd,
-    deadline: timedelta | None = None,
+    deadline: timedelta | _NotSetType = _NOT_SET,
     priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
     from perennial._context import ChildPending
 
-    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
+    meta, values = self._eng.encode_start_child(
+        workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
+    )
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
         ans = wc.decode_ctx_start_child_answer(m, v)
@@ -549,12 +590,12 @@ async def {name}(
     workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
     input: Any,
     *,
-    {params}deadline: timedelta | None = None,
+    {params}deadline: timedelta | _NotSetType = _NOT_SET,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
     retention: Retention | None = None,
 ) -> Any:
-    encoded = self._eng.encode_start(workflow, input, {key}, deadline, delay, priority, retention)
+    encoded = self._eng.encode_start(workflow, input, {key}, start_deadline('ctx.start', deadline), delay, priority, retention)
     if isinstance(encoded, InvalidCall):
         return track_if_failed(NotStarted(encoded), CallName.START.value)
     meta, values = encoded
@@ -841,8 +882,8 @@ return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_ans
 '''
 BODIES[(_CTX, 'segment_steps_left')] = 'return self._eng.segment_steps_left()'
 BODIES[(_CTX, 'new_segment')] = 'return self._eng.new_segment(workflow, input)'
-BODIES[(_CTX, 'origin')] = 'return self._eng._origin'
-BODIES[(_CTX, 'root_origin')] = 'return self._eng._root_origin'
+BODIES[(_CTX, 'origin')] = 'return self._eng.origin'
+BODIES[(_CTX, 'root_origin')] = 'return self._eng.root_origin'
 BODIES[(_CTX, 'cancel')] = '''\
 async def cancel(
     self,
@@ -858,9 +899,7 @@ async def cancel(
     if isinstance(run, TaskRunRef):
         if scope is None:
             raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
-        wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-            'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-        )
+        wire_scope = cancel_scope_text(scope, 'ctx.cancel')
         meta, values = wc.encode_ctx_cancel_task_run(
             wc.CtxCancelTaskRunReq(
                 target=wc.CtxCancelTaskRunReqTarget(
@@ -886,7 +925,7 @@ async def cancel(
     if running_steps is None:
         raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
     meta, values = _encode_cmd_wf(
-        run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
+        run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps, 'ctx.cancel')), reason
     )
     return await self._eng._call_async(
         meta,
@@ -934,7 +973,7 @@ BODIES[(_CTX, 'unblock')] = _command(
     argument='CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id',
 )
 BODIES[(_CTX, 'fail')] = _command(
-    'FAIL_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps))'
+    'FAIL_WORKFLOW_RUN', "wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps, 'ctx.fail'))"
 )
 BODIES[(_CTX, 'move_to_version')] = _command(
     'MOVE_WORKFLOW_TO_VERSION',

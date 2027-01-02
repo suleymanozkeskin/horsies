@@ -23,6 +23,7 @@ import {
   QuorumOf,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -155,7 +156,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             parallelSum: h.int(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -242,7 +243,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             rootOriginKind: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
       });
 
@@ -270,7 +271,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             parentRootOrigin: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
       });
 
@@ -390,7 +391,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           output: h.object({ winner: h.string(), detail: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [PingSignal, NotifySignal],
         published: [ProgressPub],
@@ -452,7 +453,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             readFinalStage: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         // The observer reads the run that it starts by a ref: an observed target is declared, as in Python.
         otherTargets: [raceFlow],
@@ -642,7 +643,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           errors: [FlowFailed],
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         patches: [FeaturePatch],
         maxStepsPerSegment: 20,
@@ -721,7 +722,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ tag: h.string() }),
           output: h.object({ done: h.bool() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [NotifySignal],
       });
@@ -853,10 +854,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
         const erEnd = await rt.app.wait(erStarted.run, { maxWait: Duration.seconds(5) });
-        assert.equal(erEnd.kind, "NOT_COMPLETED");
+        assert.equal(erEnd.kind, "NOT_COMPLETED", JSON.stringify(erEnd));
 
-        if (erEnd.kind === "NOT_COMPLETED" && erEnd.reason.kind === "CANCELLED") {
-          assert.equal(erEnd.reason.code, "END_REQUEST_ACCEPTED_BY_CODE");
+        if (erEnd.kind === "NOT_COMPLETED") {
+          assert.equal(erEnd.reason.kind, "CANCELLED", JSON.stringify(erEnd));
+          assert.equal(erEnd.reason.kind === "CANCELLED" ? erEnd.reason.code : undefined, "END_REQUEST_ACCEPTED_BY_CODE");
         }
       } finally {
         await rt.close();
@@ -947,7 +949,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         version: 1,
         input: childGraphSig.input, output: childGraphSig.output,
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -973,7 +975,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -984,7 +986,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1001,7 +1003,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1012,7 +1014,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failUpstream: h.bool() }),
           output: h.object({ observedKind: h.string(), skippedNode: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1022,7 +1024,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         version: 1,
         input: featuresGraphSig.input, output: featuresGraphSig.output,
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
         published: [GraphStagePub],
@@ -1035,7 +1037,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ label: h.string() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
       });
@@ -1421,7 +1423,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           input: h.object({}),
             output: h.object({ approvedBy: h.string() }),
           execution: "SHARED_ASYNC", queue: WF_QUEUE,
-          deadline: Duration.minutes(5),
+          deadline: RunDeadline.after(Duration.minutes(5)),
           retention: Retention.days(7),
           signals: [GraphApprovalSignal],
         });
@@ -1545,7 +1547,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ prompt: h.string() }),
           output: h.object({ answer: h.string() }),
         execution: "SHARED_ASYNC", queue: codecWfQueue,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [PingSignal],
         published: [ProgressPub],
@@ -1592,6 +1594,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   defineDurableFunction,
   definePublishedValue,
   defineSignal,
@@ -1657,7 +1660,7 @@ const secretWorkflow = defineDurableFunction({
   input: h.object({ prompt: h.string() }),
     output: h.object({ answer: h.string() }),
   execution: "SHARED_ASYNC", queue: codecWfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   signals: [PingSignal],
   published: [ProgressPub],
@@ -1864,7 +1867,7 @@ process.exit(0);
         input: h.object({ n: h.int() }),
           output: h.object({ taskSource: h.string(), dbSource: h.string(), result: h.int() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [workTask, dbStepTask],
       });
@@ -1911,12 +1914,16 @@ process.exit(0);
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
         rt.crashAt("AFTER_CLAIM_COMMIT");
+        // Each later send of this runtime has a lost reply of its own: a first send that lost none then leaves an arm, and
+        // the close of the runtime reports it.
+        rt.loseNextReply("SEND");
         const crashSent = assertOk(await rt.app.send(workTask, { n: 12 }));
         await runIdle(rt);
         const crashOut = assertOk(await rt.app.wait(crashSent.run, { maxWait: Duration.seconds(5) }));
         assert.deepEqual(crashOut, { result: 12, source: "original" });
 
         // 3) loseWorker() — worker dies and subsequent runUntilIdle recovers
+        rt.loseNextReply("SEND");
         const lostWorkerSent = assertOk(await rt.app.send(workTask, { n: 15 }));
         assertOk(await rt.loseWorker());
         await runIdle(rt);
@@ -1945,8 +1952,11 @@ process.exit(0);
         });
 
         // 5) step() one-by-one + runUntilIdle({ maxItems: 1 }) returning ITEM_LIMIT_REACHED
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 1 }));
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 2 }));
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 3 }));
 
         const limitRes = await rt.runUntilIdle({ maxItems: 1 });

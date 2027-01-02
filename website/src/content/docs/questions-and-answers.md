@@ -48,7 +48,7 @@ It depends on the execution mode of the task.
 - `Execution.ISOLATED`: the run is in a child process that runs one task at a time. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
+When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. Perennial then runs the next attempts of the tasks in that process alone, until it knows which task crashes. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes), [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## What are the two workflow forms?
 
@@ -63,7 +63,7 @@ Yes. The worker of an app that is created with a `Scheduler` runs it. More than 
 
 ## Does it have monitoring?
 
-Yes. Python: `app.ops.web_ui(allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(allow_commands)` returns a `WebUi` with `handle(method, path)`. See [Web UI Overview](/perennial/monitoring/web-ui-overview/).
+Yes. Python: `app.ops.web_ui(access=..., allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ access, allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(access, allow_commands)` returns a `WebUi` with `handle(request)`. See [Web UI Overview](/perennial/monitoring/web-ui-overview/).
 
 ## Does it limit concurrency by queue in one deployment?
 
@@ -78,5 +78,7 @@ The statements that Perennial runs and the rows that it writes are in [Database 
 ## How do I get the most throughput?
 
 - Run workers close to PostgreSQL. Each claim and each end is a round trip.
+- Connect over the Unix socket when an app or a worker runs on the machine of PostgreSQL: `postgresql://perennial@/perennial?host=/var/run/postgresql`. A round trip over the socket takes less time than over TCP. The server checks this connection with the `local` lines of `pg_hba.conf`.
+- Send many runs of one task with `send_batch` (`sendBatch` in TypeScript). A usual batch of up to 1,000 items takes 1 round trip and 1 commit, as one send does, and it commits every item or none. See [Performance](/perennial/internals/performance/#deployment-consequences).
 - Use direct database connections when the connection limit allows it. See [Broker Connections](/perennial/configuration/broker-connections/).
 - Set `prefetch_buffer` on the `Worker` for a database with a high round-trip time.

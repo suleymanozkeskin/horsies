@@ -14,6 +14,8 @@ from typing import Any, Literal, LiteralString, Never, cast, final, overload
 from uuid import UUID
 
 from perennial._definitions import (
+    _NOT_SET,
+    _NotSetType,
     StartBy,
     DurableFunction,
     EndHook,
@@ -56,6 +58,7 @@ from perennial.core.codec import NodeBindingPlaceholder
 from perennial.core.end_kind import step_end_kind_of
 from perennial.core.graph import GraphBuildState
 from perennial.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
+from perennial.core.wire_sends import start_deadline
 
 
 class ChildAtParentEnd(Enum):
@@ -793,7 +796,7 @@ class GraphBuilder:
         input: In,
         *,
         waits_for: Join | None = None,
-        deadline: timedelta | None = None,
+        deadline: timedelta = ...,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
@@ -808,7 +811,7 @@ class GraphBuilder:
         input: In,
         *,
         waits_for: Join | None = None,
-        deadline: timedelta | None = None,
+        deadline: timedelta = ...,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
@@ -821,15 +824,21 @@ class GraphBuilder:
         input: Any,
         *,
         waits_for: Join | None = None,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> WorkNode[Any, Any] | GraphChildNode[Any]:
         """A child workflow node. `among`: as in `task`, for a `workflow` that the builder picks at run time."""
         seq = self._state.add_child(
-            node_id, workflow, input, waits_for=waits_for, deadline=deadline, priority=priority, end_hooks=end_hooks,
-            among=among
+            node_id,
+            workflow,
+            input,
+            waits_for=waits_for,
+            deadline=start_deadline('GraphBuilder.child', deadline),
+            priority=priority,
+            end_hooks=end_hooks,
+            among=among,
         )
         if isinstance(workflow, Graph):
             return GraphChildNode(node_id, seq, self._state.builder_id)

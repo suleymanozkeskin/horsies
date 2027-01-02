@@ -11,7 +11,7 @@
 //!    in ascending order, and two calls do not.
 //!
 //! The scan of this order reads the text of each function in
-//! `core/baseline/*.sql`. It follows a return to the `RETURN` that ends its
+//! `core/store/baseline/*.sql`. It follows a return to the `RETURN` that ends its
 //! branch, by the indentation of the lines. The lines of an `ELSE` after a return
 //! count as lines after it. The functions that return a permit are computed from
 //! the text: `perennial_return_permits_now`, and each function that calls one of
@@ -19,7 +19,7 @@
 //!
 //! The scan does not follow a transaction of several statements. Such a
 //! transaction of the core owes its returns up to its commit command
-//! (`begin_owing_permit_returns` in `core/src/db/transaction.rs`). The other
+//! (`begin_owing_permit_returns` in `core/db/src/db/transaction.rs`). The other
 //! guards keep that true:
 //!
 //! - the list of the functions that need this begin is the computed set. The
@@ -32,13 +32,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 
-use perennial_core::BASELINE_SQL_FILE_TEXTS;
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::production_sources::{production_sources, without_test_items};
+use crate::core_crates::{baseline_sql_files, place_in_the_core, production_sources_of_the_core};
+use crate::production_sources::without_test_items;
 
 /// The one function that writes the stripes of a returned permit.
 const RETURN_NOW: &str = "perennial_return_permits_now";
@@ -210,7 +210,7 @@ fn order_breaks(sql: &str, returning: &BTreeSet<&str>) -> Vec<OrderBreak> {
 /// The name and the text of each `CREATE FUNCTION` of the baseline.
 fn baseline_functions() -> Vec<(String, String)> {
     let mut found = Vec::new();
-    for (_, sql) in BASELINE_SQL_FILE_TEXTS {
+    for (_, sql) in baseline_sql_files() {
         for text in sql.split("\nCREATE FUNCTION ").skip(1) {
             let name_end = text.find('(').expect("a function has an argument list");
             found.push((text[..name_end].trim().to_owned(), text.to_owned()));
@@ -288,14 +288,9 @@ fn a_function_returns_its_permits_as_its_last_lock() {
     );
 }
 
-/// The source folder of the core.
-fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
 /// The names in the list `PERMIT_RETURNING_FUNCTIONS` of [`TRANSACTION_SOURCE`].
 fn listed_in_the_core() -> BTreeSet<String> {
-    let path = source_root().join(TRANSACTION_SOURCE);
+    let path = place_in_the_core(TRANSACTION_SOURCE);
     let source = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let (_, after) = source
@@ -321,7 +316,7 @@ fn the_core_lists_every_function_that_can_return_a_permit() {
     assert_eq!(
         listed_in_the_core(),
         computed,
-        "PERMIT_RETURNING_FUNCTIONS in core/src/{TRANSACTION_SOURCE} (left) names each baseline \
+        "PERMIT_RETURNING_FUNCTIONS in {TRANSACTION_SOURCE} (left) names each baseline \
          function that can return a permit (right)"
     );
 }
@@ -340,7 +335,7 @@ fn names_a_setting(tokens: TokenStream) -> bool {
 /// the setting.
 #[test]
 fn only_the_transaction_of_the_core_makes_a_return_owed() {
-    let naming: BTreeSet<String> = production_sources(&source_root())
+    let naming: BTreeSet<String> = production_sources_of_the_core()
         .into_iter()
         .filter(|source| names_a_setting(source.tokens.clone()))
         .map(|source| source.relative)

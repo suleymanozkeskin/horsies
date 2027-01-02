@@ -25,6 +25,7 @@ import {
   type Attempt,
   type DurableFunctionDefinition,
   type Definitions as DefinitionsType,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -50,7 +51,7 @@ const LONG_CLAIM_LEASE = Duration.minutes(10);
 
 const PATIENT_SELF_STOP_AFTER = Duration.minutes(2);
 /** Above the time between two full recovery passes of a worker (30 s, the default `check_interval` of
- * core/src/core/config/recovery.rs) and the claim lease together. The death span is above it. */
+ * core/model/src/core/config/recovery.rs) and the claim lease together. The death span is above it. */
 
 const PATIENT_SHUTDOWN_WAIT_LIMIT = Duration.seconds(2);
 /** Shorter than the gate wait of `hold`: a patient worker that stops ends the held attempt soon. */
@@ -262,7 +263,7 @@ export function program(): Program {
     input,
     output,
     execution: "SHARED_ASYNC",
-    deadline: GATED_BODY_TIMEOUT,
+    deadline: RunDeadline.after(GATED_BODY_TIMEOUT),
     retention: RETENTION,
   });
 

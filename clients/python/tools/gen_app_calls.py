@@ -26,6 +26,7 @@ ASYNC_TO_BLOCKING_NAMES = {
     'AsyncOutboxTransaction': 'OutboxTransaction',
     'AsyncSchedules': 'Schedules',
     'AsyncQueues': 'Queues',
+    'AsyncTasks': 'Tasks',
     'AsyncLimits': 'Limits',
     'AsyncFeed': 'Feed',
     'AsyncOps': 'Ops',

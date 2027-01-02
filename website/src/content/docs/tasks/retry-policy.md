@@ -8,7 +8,7 @@ tags: [tasks, retry, attempts, process loss, idempotency]
 
 # Retry Policy
 
-A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run. A policy is part of the definition: `@perennial.task(..., retry=...)`.
+A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run, also when its worker was lost ([When a Worker Is Lost](#when-a-worker-is-lost)). A policy is part of the definition: `@perennial.task(..., retry=...)`.
 
 ## A Complete Example
 
@@ -252,21 +252,114 @@ no_retry: ended on the first error | attempts: 1
 |-------|---------|
 | a class that extends `perennial.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
 | `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that Perennial code. |
-| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. The [failure codes](/perennial/tasks/errors/#failure-codes-builtincode) name each code of the set. |
+| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. See [When a Worker Is Lost](#when-a-worker-is-lost). |
 | `*TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
 A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 
 A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
 
-A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs). After a crash of a shared child process, the attempts of other runs of the same task can run alone too: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `AsyncPerennial.create` and `perennial check` also refuse these policies:
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
-- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+
+## When a Worker Is Lost
+
+**By default, Perennial does not run a body again when its process is lost.** The attempt fails, and with `Retry.none()` the run ends as failed. The body can have charged a card or sent a mail before its process died, and Perennial cannot know it. So it does not repeat a body whose outcome is unknown, unless the retry policy of the task says that a repeat is safe.
+
+A run is never lost with its worker:
+
+- A run that waits stays in the queue. A run that a worker claimed and did not begin goes back to the queue, with no failure.
+- A workflow run, a durable function or a graph, goes on in its next wake-up, on any worker. Its steps are attempts of tasks: a step that ran in the lost process follows the retry policy of its task. A database step runs again without a policy, because nothing of it was recorded.
+
+### What Ends an Attempt This Way
+
+These events end the running attempts of a task with no retry by default:
+
+- **A worker process dies or is killed:** a crash, an out-of-memory kill, a lost machine, a `SIGKILL` in a deploy.
+- **A worker stops, and a body runs longer than the stop allows** (`shutdown_wait_limit`, 25 s by default).
+- **A child process dies,** or the worker kills it because another run in it blocked or got stuck.
+- **The database does not answer for a long time.** A worker whose beats do not commit for `self_stop_after` (120 s by default), counted from the send of its last committed beat, kills its child processes and stops. An outage of about 85 s can be enough: see [The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through).
+
+`PROCESS_LOSS_CODES` holds the code of each case that the attempt did not cause:
+
+| Code | When it comes |
+|------|---------------|
+| `ATTEMPT_LOST_WITH_WORKER` | The worker process was lost, or it stopped itself in a long database outage. Another worker ends the attempt after the [death span and the settle span](/perennial/workers/heartbeats-recovery/#the-reaper), at most 310 s after the last beat with the default times. |
+| `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The body still ran at the end of the drain. |
+| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. |
+| `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A child process that had run other work before died with this one run in it. |
+| `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The child process got no confirmed beat of its worker in time, and ended itself. |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt where no code of a run can have caused it: of the seat, a frame of another protocol version, or a defect of the child process before any body began in it (exit 86). |
+| `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | TypeScript: the thread seat did not start within 30 seconds. No body ran. |
+| `ATTEMPT_LOST_SEAT_START_FAILED` | TypeScript: the thread seat cannot start. No body ran. |
+| `ATTEMPT_LOST_BEFORE_BODY_START` | The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. |
+| `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | The child process was ending while the body ran, and its runtime stopped under the body. The body may have run in part, so a retry repeats what it did: calls to other systems use the operation key. |
+| `NEIGHBOUR_BLOCKED_LOOP` | Another run blocked the event loop of the shared child process, and the worker killed the child. |
+| `NEIGHBOUR_STUCK` | Another run in the shared child process was stuck, and the worker killed the child at `max_drain_time`. |
+
+These codes are not in the set, and a policy must name them itself:
+
+- `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. The body ran, so a retry runs its effects again. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`: No client of 0.10.0 gives this code. A child above `recycle_above_memory_bytes` takes no new run and is replaced after its runs end. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and the runtime of the client process stopped before its result went out. A retry runs a body again that had returned.
+- `ATTEMPT_LOST_NOT_HELD_BY_WORKER`: a failover of the database lost the record of the end. The body has normally run to its end. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
+- `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP`: the attempt itself ran too long or blocked its child process.
+
+### Run Again after a Loss
+
+Name `PROCESS_LOSS_CODES` in the policy, and give each outside effect the [operation key](/perennial/concepts/fencing-token/#the-operation-key) of the attempt. The key is the same in every attempt, so a system that keeps one effect for each key does the work one time:
+
+```python title="charge_order.py"
+import json
+import os
+import urllib.request
+from datetime import timedelta
+
+import perennial
+from perennial import PROCESS_LOSS_CODES, Attempt, Execution, Ok, Retry, TaskResult
+
+
+@perennial.task(
+    "charge_order",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=30),
+    retry=Retry.exponential(
+        max_attempts=5,
+        base=timedelta(seconds=2),
+        max_delay=timedelta(minutes=1),
+        jitter_pct=20,
+        on=PROCESS_LOSS_CODES,
+    ),
+)
+def charge_order(attempt: Attempt, order_id: str) -> TaskResult[str]:
+    request = urllib.request.Request(
+        os.environ["PAYMENT_URL"],
+        data=json.dumps({"order_id": order_id}).encode(),
+        headers={"Content-Type": "application/json", "Idempotency-Key": attempt.operation_key},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return Ok(response.read().decode())
+```
+
+The same task in [TypeScript](/perennial/typescript/tasks/retry-policy/#when-a-worker-is-lost) and in [Rust](/perennial/rust/tasks/defining-tasks/#when-a-worker-is-lost).
+
+- A system that takes no key can do the effect twice. Then leave the codes out, look at the failed run, and decide yourself.
+- An effect in your own tables of the Perennial database needs no key: write it in a [database step](/perennial/concepts/workflows/durable-functions/#database-steps).
+- `perennial check` does not report a task without these codes: the default is a valid choice.
+
+### Deploy without Failed Attempts
+
+**A deploy that kills a worker without a drain fails the attempts that run in it, unless their policy names `PROCESS_LOSS_CODES`.** Let the worker drain instead: send it `SIGTERM`, or call `app.ops.drain_worker(worker_id, reason=)`. It then claims nothing more, waits for its running bodies up to `shutdown_wait_limit`, and stops.
+
+- Give the process supervisor a stop time of at least the one that the worker logs at its start, 287 s with the default times. A supervisor that ends the wait earlier kills the worker. On a platform with a shorter stop time (for example Kubernetes, 30 s by default), set `shutdown_wait_limit` so that it and the steps after the drain fit inside that time. The worker then ends each body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill. See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+- Set `shutdown_wait_limit` (at most 1 hour) above the longest `timeout` of your tasks. A body that runs longer ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
+- A long body can look for the stop request with the cause `WORKER_DRAINING` and return it. Its attempt is then released: it is no failure, and another worker runs the body again from its start.
 
 ## A Retried Body Must Be Safe to Run Again
 

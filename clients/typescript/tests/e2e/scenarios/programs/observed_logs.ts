@@ -18,6 +18,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Worker,
 } from "../../../../perennial/src/index.ts";
@@ -88,7 +89,7 @@ export function program(): Program {
     input: logIn,
     output: logOut,
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
     retention: RETENTION,
   });
 
@@ -142,7 +143,7 @@ export function heldProgram(): HeldProgram {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string(), timedOut: h.bool() }),
     execution: "ISOLATED",
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
     retention: RETENTION,
   });
 

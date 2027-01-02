@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
 import { raiseSite } from "../../perennial/src/engine/caller_site.ts";
 import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit } from "../../perennial/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit, RunDeadline } from "../../perennial/src/index.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LINES = readFileSync(THIS_FILE, "utf8").split("\n");
@@ -26,7 +26,7 @@ function lineOf(mark: string): number {
 }
 
 const WORK = { output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) } as const;
-const RUNS = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) } as const;
+const RUNS = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) } as const;
 const LIMIT = RunLimit("sites_limit", { initialMaxOpen: 1, whenFull: "REFUSE" });
 
 const step = defineTask({ name: "sites_step", ...WORK, input: h.int() });

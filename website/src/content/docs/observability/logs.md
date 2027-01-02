@@ -8,7 +8,7 @@ tags: [observability, logging, python logging, correlation]
 
 # Logs
 
-The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. The field has the same effect in the Python, TypeScript and Rust clients.
+The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. In TypeScript and Rust, `TEXT` writes one line of text for each record. In Python, `TEXT` hands each record to Python `logging`. `JSON` writes one JSON line on stderr for each record in all three clients.
 
 | Client | Form |
 |--------|------|
@@ -35,6 +35,13 @@ A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message
 ```
 
 The `logger` of a line is one of the names of [The Loggers](#the-loggers).
+
+The worker and its child processes share one stderr. Each process writes a line and its line break with one write call, so two lines do not come into one another:
+
+- **In a file that is opened for append**, this holds for a line of any length.
+- **In a pipe**, for example to a container runtime or a log shipper, the system guarantees it for a line of up to 4,096 bytes on Linux (`PIPE_BUF`). A longer line can be split by a line of another process.
+
+In a measurement, only lines of the statement log (`perennial.sql`), which is off by default, passed 4,096 bytes. With a Python worker, JSON lines and the statement log on, 60 of 3,938 statement lines were longer, all of one statement. The longest of 192 lines of `perennial.worker` had 533 bytes.
 
 In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `perennial.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 
@@ -79,7 +86,7 @@ A record goes to the logger of its component. The loggers are `perennial.app`, `
 
 - In Python, a level set on `perennial` applies to all of them. A level set on one of them applies to its records.
 - `perennial.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
-- `perennial.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`). In 0.9.0, the statements of a child process of a worker are not in the log: the ones of a durable function that runs there, and of its database steps. 0.9.1 repairs this ([issue #3098](https://github.com/suleymanozkeskin/perennial/issues/3098)).
+- `perennial.sql` logs one INFO record per statement with its name and SQL text, never its bound values. A worker logs its own statements and those of its child processes. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
 
 ## The Fields of a Record
 

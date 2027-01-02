@@ -48,12 +48,15 @@ import {
   decodeReadQueueStateAnswer,
   decodeReadRegisteredWorkflowAnswer,
   decodeReadScheduleStateAnswer,
+  decodeReadTaskPlacementAnswer,
   decodeRegisterFeedReaderAnswer,
   decodeRemoveScheduleAnswer,
   decodeReplayTestAnswer,
   decodeResumeQueueAnswer,
   decodeResumeScheduleAnswer,
+  decodeRunTaskAloneAnswer,
   decodeSetMaxOpenAnswer,
+  decodeShareTaskAgainAnswer,
   decodeUnregisterFeedReaderAnswer,
   encodeChangeSchedule,
   encodeCheckLive,
@@ -74,12 +77,15 @@ import {
   encodeReadQueueState,
   encodeReadRegisteredWorkflow,
   encodeReadScheduleState,
+  encodeReadTaskPlacement,
   encodeRegisterFeedReader,
   encodeRemoveSchedule,
   encodeReplayTest,
   encodeResumeQueue,
   encodeResumeSchedule,
+  encodeRunTaskAlone,
   encodeSetMaxOpen,
+  encodeShareTaskAgain,
   encodeUnregisterFeedReader,
 } from "../_catalog/wire_ops.ts";
 import type {
@@ -91,6 +97,8 @@ import type {
   ListRunsReqFilter,
   ListRunsReqFilterOpenTaskRunsTarget,
   ListRunsReqFilterOpenWorkflowRunsTarget,
+  ReadTaskPlacementAnsState,
+  ReadTaskPlacementAnsStateRUNSALONECause,
   RegisterFeedReaderReqStart,
   RepeatAnsRepaired,
 } from "../_catalog/wire_ops.ts";
@@ -101,7 +109,7 @@ import type {
   NativeNoticeInvocation,
   NativeSegmentLimit,
   NativeWebPage,
-  NativeWebVerdict,
+  NativeWebResponse,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -112,12 +120,12 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import {
-  FeedPosition as FeedPositionValue,
-  WorkerId as WorkerIdValue,
+  makeFeedPosition,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunRef,
+  makeWorkerIdFromText,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
   taskRunIdToUuid,
@@ -135,6 +143,7 @@ import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
 import { Duration, DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
+import { askVerdicts, headersByLowerName, servedHostsOf, webCallersOf } from "./web_access.ts";
 
 export { convertWorkflowRunNotice } from "./wire_convert.ts";
 
@@ -167,6 +176,10 @@ import type {
   OpenWorkflowRunState,
   QuarantineReason,
   Queues,
+  CommandOptions,
+  RunsAloneCause,
+  Tasks,
+  TaskState,
   QueueState,
   RegisteredWorkflow,
   ReplayCouldNotTestGroup,
@@ -201,6 +214,7 @@ import type {
   Found,
   OutboxInstallOutcome,
   ReplayTestOutcome,
+  WebAccess,
 } from "./types.ts";
 import { timeToMicros } from "./value_kinds.ts";
 import type { Instant } from "./value_kinds.ts";
@@ -315,20 +329,16 @@ export function isTaskRunRefValue(
 }
 
 export function parseFeedPositionTrusted(text: string): FeedPosition {
-  const parsed = FeedPositionValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("fp_")) {
+    return makeFeedPosition(text);
   }
 
   throw new PerennialDefect("wire.feedPosition", `core returned unparseable feed position ${JSON.stringify(text)}`);
 }
 
 export function parseWorkerIdTrusted(text: string): WorkerId {
-  const parsed = WorkerIdValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("wk_")) {
+    return makeWorkerIdFromText(text);
   }
 
   throw new PerennialDefect("wire.workerId", `core returned unparseable worker id ${JSON.stringify(text)}`);
@@ -1460,6 +1470,111 @@ export function createQueues(client: NativeCoreClient, ledger: LedgerSlot): Queu
 }
 
 // =============================================================================
+// Tasks
+// =============================================================================
+
+/** The refusal of a command on a task whose options or texts are not right; `undefined`: the core can read them. */
+function refusedTaskCommand(call: "RUN_TASK_ALONE" | "SHARE_TASK_AGAIN", name: string, options: CommandOptions) {
+  const unknown = unknownOption(options, COMMAND_KEYS);
+
+  if (unknown !== undefined) {
+    return makeInvalidCall(unknown.code, call, unknown.message, unknown.field);
+  }
+
+  const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+  return notUtf8 === undefined ? undefined : makeInvalidCall("TEXT_NOT_UTF8", call, notUtf8.message, notUtf8.field);
+}
+
+function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsAloneCause {
+  switch (cause.code) {
+    case "CRASHED_ALONE":
+    case "BLOCKED_EVENT_LOOP":
+    case "STUCK":
+    case "PASSED_MEMORY_LIMIT_ALONE":
+      return { kind: cause.code, runId: makeTaskRunIdFromUuid(cause.taskRun) };
+    case "SET_BY_OPERATOR":
+      return { kind: "SET_BY_OPERATOR", reason: cause.reason };
+  }
+}
+
+function taskStateOf(state: ReadTaskPlacementAnsState): TaskState {
+  switch (state.code) {
+    case "SHARES_PROCESS":
+      return { kind: "SHARES_PROCESS" };
+    case "ON_TEST":
+      return { kind: "ON_TEST", runsLeft: Number(state.runsLeft), since: microsToInstant(state.since) };
+    case "RUNS_ALONE":
+      return {
+        kind: "RUNS_ALONE",
+        cause: runsAloneCauseOf(state.cause),
+        since: microsToInstant(state.since),
+        runsWithoutCrash: Number(state.runsWithoutCrash),
+      };
+  }
+}
+
+export function createTasks(client: NativeCoreClient, ledger: LedgerSlot): Tasks {
+  return {
+    async state(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        const refused = makeInvalidCall("TEXT_NOT_UTF8", "TASK_STATE", notUtf8.message, notUtf8.field);
+
+        return failedOutcome(refused, "NOT_READ", undefined, ledger, "tasks.state");
+      }
+
+      const call = encodeReadTaskPlacement({ name });
+      const reply = await unwrapAsync("tasks.state", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", undefined, ledger, "tasks.state");
+      }
+
+      return foundOutcome(taskStateOf(decodeReadTaskPlacementAnswer(reply.meta, reply.values).state), ledger);
+    },
+
+    async runAlone(name, options) {
+      const refused = refusedTaskCommand("RUN_TASK_ALONE", name, options);
+
+      if (refused !== undefined) {
+        return failedOutcome(refused, "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.runAlone");
+      }
+
+      const call = encodeRunTaskAlone({ name, reason: options.reason });
+      const reply = await unwrapAsync("tasks.runAlone", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.runAlone");
+      }
+
+      return appliedOutcome(decodeRunTaskAloneAnswer(reply.meta, reply.values), ledger);
+    },
+
+    async shareAgain(name, options) {
+      const refused = refusedTaskCommand("SHARE_TASK_AGAIN", name, options);
+
+      if (refused !== undefined) {
+        return failedOutcome(refused, "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.shareAgain");
+      }
+
+      const call = encodeShareTaskAgain({ name, reason: options.reason });
+      const reply = await unwrapAsync("tasks.shareAgain", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "tasks.shareAgain");
+      }
+
+      return appliedOutcome(decodeShareTaskAgainAnswer(reply.meta, reply.values), ledger);
+    },
+  };
+}
+
+// =============================================================================
 // Limits
 // =============================================================================
 
@@ -1813,19 +1928,6 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 // WebUi
 // =============================================================================
 
-function findHeaderCaseInsensitive(
-  headers: ReadonlyMap<string, string>,
-  lowerKey: string,
-): string | null {
-  for (const [key, value] of headers.entries()) {
-    if (key.toLowerCase() === lowerKey) {
-      return value;
-    }
-  }
-
-  return null;
-}
-
 /** The declared step limit of each durable function version of `definitions`. */
 function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[] {
   // SAFETY: a `Definitions` value is built by this package with its internal fields.
@@ -1844,21 +1946,17 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
   return limits;
 }
 
-/** The verdicts for a request of a route that needs `access`. The program that serves the web interface decides who
- * reaches it, so a view is allowed; a command is allowed when the interface allows commands. Defect: an access that this
- * client does not know. Pure. */
-export function webVerdictsOf(access: string, allowCommands: boolean): { readonly view: NativeWebVerdict; readonly act: NativeWebVerdict } {
-  switch (access) {
-    case "PUBLIC":
-      return { view: "NOT_ASKED", act: "NOT_ASKED" };
-    case "VIEW":
-      return { view: "ALLOWED", act: "NOT_ASKED" };
-    case "VIEW_REPORT_ACT":
-    case "VIEW_AND_ACT":
-      return { view: "ALLOWED", act: allowCommands ? "ALLOWED" : "REFUSED" };
-    default:
-      throw new PerennialDefect("webUi.handle", `core fact unknown: a route needs the access ${JSON.stringify(access)}`);
+/** The answer of the core as the server sends it. The values of a repeated header are joined. Pure. */
+function webResponseOf(resp: NativeWebResponse): Awaited<ReturnType<WebUi["handle"]>> {
+  const outHeaders = new Map<string, string>();
+
+  for (const h of resp.headers) {
+    const existing = outHeaders.get(h.name);
+
+    outHeaders.set(h.name, existing !== undefined ? `${existing}, ${h.value}` : h.value);
   }
+
+  return { status: resp.status, headers: outHeaders, body: resp.body };
 }
 
 /** The base path of a web UI that the server mounts at its root: a request that gives no base path. */
@@ -1866,10 +1964,21 @@ const BASE_PATH_OF_THE_ROOT = "";
 
 export function createWebUi(
   client: NativeCoreClient,
-  options: { readonly allowCommands: boolean; readonly page: NativeWebPage; readonly definitions: Definitions },
+  options: {
+    readonly access: WebAccess;
+    readonly allowCommands: boolean;
+    readonly page: NativeWebPage;
+    readonly definitions: Definitions;
+  },
 ): WebUi {
+  const callers = webCallersOf(options.access);
+
   const handler = unwrapSync("createWebHandler", () =>
-    getAddon().createWebHandler(client, options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
+    getAddon().createWebHandler(client, servedHostsOf(callers), options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
+  );
+
+  const ownHeaders = unwrapSync("CoreWebHandler.headersOfOwnAnswers", () => handler.headersOfOwnAnswers()).map(
+    ({ name, value }): [string, string] => [name, value],
   );
 
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
@@ -1881,7 +1990,7 @@ export function createWebUi(
       if (request.body.byteLength > maxBodyBytes) {
         return {
           status: 413,
-          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"]]),
+          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"], ...ownHeaders]),
           body: UTF8_ENCODER.encode("request body too large"),
         };
       }
@@ -1897,18 +2006,30 @@ export function createWebUi(
         handler.routeAccess(request.method, path),
       );
 
-      const verdicts = webVerdictsOf(access.kind, options.allowCommands);
+      const headers = headersByLowerName(request.headers);
+      const asked = await askVerdicts(callers, access.kind, options.allowCommands, { method: request.method, path, headers });
 
-      const intentHeader = findHeaderCaseInsensitive(request.headers, "x-perennial-intent");
-      const contentType = findHeaderCaseInsensitive(request.headers, "content-type");
+      if (asked.kind === "ERR") {
+        const { cause } = asked.error;
+
+        return webResponseOf(await unwrapAsync("CoreWebHandler.answerToAFailedRule", () => handler.answerToAFailedRule(cause)));
+      }
+
+      const verdicts = asked.value;
+
+      const intentHeader = headers.get("x-perennial-intent");
+      const contentType = headers.get("content-type");
+      // An HTTP/2 server of Node gives the host as `:authority`.
+      const host = headers.get("host") ?? headers.get(":authority");
 
       const resp = await unwrapAsync("CoreWebHandler.handle", () =>
         handler.handle({
           method: request.method,
           path,
           ...(rawQuery !== null ? { rawQuery } : {}),
-          ...(intentHeader !== null ? { intentHeader } : {}),
-          ...(contentType !== null ? { contentType } : {}),
+          ...(intentHeader !== undefined ? { intentHeader } : {}),
+          ...(contentType !== undefined ? { contentType } : {}),
+          ...(host !== undefined ? { host } : {}),
           body: request.body,
           basePath,
           viewVerdict: verdicts.view,
@@ -1916,19 +2037,7 @@ export function createWebUi(
         }),
       );
 
-      const outHeaders = new Map<string, string>();
-
-      for (const h of resp.headers) {
-        const existing = outHeaders.get(h.name);
-
-        outHeaders.set(h.name, existing !== undefined ? `${existing}, ${h.value}` : h.value);
-      }
-
-      return {
-        status: resp.status,
-        headers: outHeaders,
-        body: resp.body,
-      };
+      return webResponseOf(resp);
     },
   };
 }
@@ -2394,6 +2503,7 @@ export function createOps(
       }
 
       return createWebUi(client, {
+        access: webOptions.access,
         allowCommands: webOptions.allowCommands,
         page: {
           ...(webOptions.traceLink !== undefined ? { traceLink: webOptions.traceLink.toText() } : {}),

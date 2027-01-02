@@ -1,22 +1,22 @@
-//! 0.9.0 stored-form golden vectors for all opaque text forms
+//! Stored-form golden vectors for all opaque text forms
 //! (`tr_`, `wr_`, `qr_`, `wk_`, `fp_`, `ct_`, `pc_`, `dc_`, `ou_`, `ci_`),
 //! pre-decode UTF-8 byte caps, `TaskListCursor`, `DeferredCallRecord`, and
 //! `TaskRerunCommandPayload`.
 
-use crate::broker::outbox::{
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::id_texts::{
+    decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
+    TextFormKind,
+};
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldCallOrigin, Keying, RunDefinition, TaskRerunCommandPayload,
 };
-use crate::broker::repeat::{
-    decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
-    TextFormKind,
-};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::history::reads::TaskListCursor;
-use crate::core::task::SendOnce;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::history::reads::TaskListCursor;
 
 #[test]
 fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() {
@@ -61,11 +61,12 @@ fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() 
                 if expected == other_kind && actual == kind
         ));
 
-        // Pre-decode UTF-8 byte cap rejection (for non-344MiB kinds to keep test instant).
+        // Known-version byte cap rejection and newer-version precedence
+        // (for non-344MiB kinds to keep test instant).
         if kind != TextFormKind::OutcomeUnknown {
             let mut oversized = String::with_capacity(kind.max_bytes() + 1);
-            oversized.push_str(prefix);
-            for _ in prefix.len()..=kind.max_bytes() {
+            oversized.push_str(&text[..7]);
+            for _ in 7..=kind.max_bytes() {
                 oversized.push('A');
             }
             assert!(matches!(
@@ -187,7 +188,7 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
 /// version 4: a text of version 3 does not say it and is refused.
 #[test]
 fn the_lost_call_text_envelope_is_of_version_four() {
-    use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
+    use perennial_core_model::core::id_texts::OUTCOME_UNKNOWN_FORMAT_VERSION;
     assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 4);
     assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 4);
 }

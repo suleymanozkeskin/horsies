@@ -4,19 +4,6 @@
 use std::time::Duration;
 
 use super::{at_second, run_id, Example};
-use crate::broker::class_coverage::StreamCoverageState;
-use crate::broker::ops::worker_configuration::{QueuePriority, RegisteredWorker, WorkerStart};
-use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
-use crate::broker::registries::{
-    ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
-    TurnsConfiguration, WorkerConfiguration,
-};
-use crate::catalog::ChildProcessExitKind;
-use crate::core::config::worker_profile::{
-    MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
-};
-use crate::core::task::ExecutionMode;
-use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
@@ -40,6 +27,21 @@ use crate::web::worker_facts::{
 };
 use crate::web::worker_load::WorkerLoadView;
 use crate::web::Actions;
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::config::worker_profile::{
+    MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
+};
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::class_coverage::StreamCoverageState;
+use perennial_core_store::broker::ops::worker_configuration::{
+    QueuePriority, RegisteredWorker, WorkerStart,
+};
+use perennial_core_store::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
+use perennial_core_store::broker::registries::{
+    ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
+    TurnsConfiguration, WorkerConfiguration,
+};
 
 /// The facts of a page that may send commands.
 fn acting_meta() -> MetaResponse {

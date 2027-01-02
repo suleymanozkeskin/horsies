@@ -37,7 +37,7 @@ def _durable(name: str) -> perennial.DurableFunctionDecorator:
         version=1,
         execution=perennial.Execution.SHARED,
         queue=_Q_WF,
-        deadline=timedelta(hours=1),
+        deadline=perennial.RunDeadline.after(timedelta(hours=1)),
         retention=perennial.Retention.days(7),
         other_targets=(_boom,),
     )

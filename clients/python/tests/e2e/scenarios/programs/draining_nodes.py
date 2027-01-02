@@ -54,7 +54,7 @@ def program(mode: Mode) -> Program:
     default_node = gated_task('flt02_default_node', DRAIN_STAGE, mode, cooperative=False)
 
     @perennial.graph(
-        'flt02_drain_retried', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt02_drain_retried', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label=RETRIED_LABEL),),
     )
     def drain_retried(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
@@ -62,7 +62,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=node, completes_when=perennial.AllOf(node))
 
     @perennial.graph(
-        'flt02_drain_default', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt02_drain_default', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label=DEFAULT_LABEL),),
     )
     def drain_default(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:

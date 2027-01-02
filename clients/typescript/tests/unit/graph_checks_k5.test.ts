@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { buildGraphBlueprintJson, GraphBuildMistake } from "../../perennial/src/engine/graph.ts";
 import type { GraphBody, Node } from "../../perennial/src/index.ts";
@@ -46,7 +47,7 @@ function graphDefinition(name: string) {
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(7),
   });
 }

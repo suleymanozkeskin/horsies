@@ -47,7 +47,7 @@ async def echo_kept(attempt: perennial.AsyncAttempt, value: int) -> perennial.Ta
     'retention_target',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
     retention=WEEK_KEPT,
     signals=(Go,),
 )
@@ -66,7 +66,7 @@ async def target(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.W
     'retention_starts',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
     retention=MONTH_KEPT,
     other_targets=(target,),
 )
@@ -101,7 +101,7 @@ async def _read_signal_and_wait(
     'retention_reads_by_definition',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
     retention=MONTH_KEPT,
     other_targets=(target,),
 )
@@ -116,7 +116,7 @@ async def reads_by_definition(
     'retention_sends',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
     retention=MONTH_KEPT,
     other_targets=(echo,),
 )
@@ -142,7 +142,7 @@ async def sends_with_another_retention(ctx: perennial.AsyncWorkflowContext, how:
 
 
 @perennial.durable_function(
-    'retention_parent', version=1, execution=perennial.Execution.SHARED, deadline=None, retention=MONTH_KEPT
+    'retention_parent', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, retention=MONTH_KEPT
 )
 async def signals_its_child(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[str]:
     """Signals the child through its run ref, and waits for the child."""

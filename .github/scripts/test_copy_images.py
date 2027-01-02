@@ -68,7 +68,7 @@ def test_the_list_pins_each_image() -> None:
     for image in images:
         assert image.keys() == IMAGE.keys()
         assert re.fullmatch(r'sha256:[0-9a-f]{64}', image['digest'])
-        assert image['copy'].startswith('ghcr.io/suleymanozkeskin/horsies/')
+        assert image['copy'].startswith('ghcr.io/suleymanozkeskin/perennial/')
 
 
 def test_the_workflow_starts_by_hand_once_a_week_or_when_its_own_file_changes_and_has_no_secret_of_its_own() -> None:
@@ -76,7 +76,7 @@ def test_the_workflow_starts_by_hand_once_a_week_or_when_its_own_file_changes_an
     document: dict[Any, Any] = yaml.safe_load(text)
     # YAML 1.1 reads the key `on` as true.
     assert document[True].keys() == {'workflow_dispatch', 'schedule', 'push'}
-    assert document[True]['push'] == {'branches': ['program/durable-execution'], 'paths': ['.github/workflows/copy-images.yml']}
+    assert document[True]['push'] == {'branches': ['0.9.1'], 'paths': ['.github/workflows/copy-images.yml']}
     crons = [entry['cron'].split() for entry in document[True]['schedule']]
     # One minute, one hour, any day of the month, any month, one day of the week.
     assert len(crons) == 1 and all(crons[0][at].isdigit() for at in (0, 1, 4)) and crons[0][2:4] == ['*', '*']

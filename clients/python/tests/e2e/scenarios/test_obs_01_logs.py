@@ -19,10 +19,12 @@ from tests.json_support import JsonObject, json_object
 from tests.ss_support import uuid_of
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_shared_async'
+STATEMENT_LOG_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_statement_log'
 HELD_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_isolated'
 LABEL: Final = 'e13p'
 CLEAN_EXIT: Final = 0
 WORKER_LOGGER: Final = 'perennial.worker'
+STATEMENT_LOGGER: Final = 'perennial.sql'
 BOOT_LINE_START: Final = 'worker boot: '
 BOOT_STEPS: Final = (
     'memory_fit', 'database_start', 'connection_fit', 'registration', 'beat_runtime', 'partition_coverage',
@@ -129,6 +131,27 @@ async def test_obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation
         # guarantee: E13p
         assert stuck_lines[0]['wake_up_generation'] == wake_ups[0].generation, (stuck_lines[0], wake_ups[0])
         assert stuck_lines[0]['step_seq'] is None and stuck_lines[0]['task_run_id'] is None, stuck_lines[0]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('locator', 'logs_statements'), [(STATEMENT_LOG_LOCATOR, True), (LOCATOR, False)])
+async def test_obs_01_the_statement_log_has_the_statements_of_the_worker_and_of_its_children(
+    scenario: Scenario, locator: str, logs_statements: bool
+) -> None:
+    prog = observed_logs.program()
+    worker = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        run = await start_run(app, prog.duty, observed_logs.LogIn(label=LABEL))
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        assert end == perennial.Completed(observed_logs.LogOut(label=LABEL, timed_out=True)), end
+
+        # The durable function runs in a child process, which commits its segments itself.
+        statements = lines_with(json_lines_of(worker), 'logger', STATEMENT_LOGGER)
+        of_worker = [line for line in statements if line['process'] == worker.pid]
+        of_children = [line for line in statements if line['process'] != worker.pid]
+        assert (bool(of_worker), bool(of_children)) == (logs_statements, logs_statements), (len(of_worker), len(of_children))
 
 
 async def _poll_or_none(worker: WorkerProcess) -> bool | None:

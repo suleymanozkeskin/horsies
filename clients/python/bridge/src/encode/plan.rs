@@ -10,7 +10,7 @@ use std::sync::Arc;
 use pyo3::exceptions::PyValueError;
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
 use super::text::preescape_key_prefix;
 
@@ -83,9 +83,11 @@ pub struct CodecHelpers {
     pub(super) fn_encode_not_completed: Py<PyAny>,
     pub(super) fn_decode_graph_outcome_union: Py<PyAny>,
     pub(super) fn_parse_iso_datetime: Py<PyAny>,
+    pub(super) fn_datetime_fromisoformat: Py<PyAny>,
     pub(super) fn_date_fromisoformat: Py<PyAny>,
     pub(super) fn_time_fromisoformat: Py<PyAny>,
     pub(super) fn_is_same_json: Py<PyAny>,
+    pub(super) uuid_build: UuidBuild,
     // Exact `codec_failures` dataclasses
     pub(super) f_type_cannot_cross_wire: Py<PyAny>,
     pub(super) f_number_not_finite: Py<PyAny>,
@@ -159,6 +161,8 @@ impl CodecHelpers {
             attr_is_finite: intern("is_finite"),
             attr_model_fields: intern("model_fields"),
             attr_model_extra: intern("model_extra"),
+            // SAFETY: the type `object` lives for the whole process; the slot is only kept as a
+            // number to compare.
             obj_tp_getattro: unsafe {
                 ffi::PyType_GetSlot(py.get_type::<PyAny>().as_type_ptr(), ffi::Py_tp_getattro)
                     as usize
@@ -179,9 +183,11 @@ impl CodecHelpers {
             fn_encode_not_completed: req("encode_not_completed")?,
             fn_decode_graph_outcome_union: req("decode_graph_outcome_union")?,
             fn_parse_iso_datetime: req("parse_iso_datetime")?,
+            fn_datetime_fromisoformat: req("datetime")?.bind(py).getattr("fromisoformat")?.unbind(),
             fn_date_fromisoformat: req("date_fromisoformat")?,
             fn_time_fromisoformat: req("time_fromisoformat")?,
             fn_is_same_json: req("is_same_json")?,
+            uuid_build: UuidBuild::of(req("UUID")?.bind(py))?,
             f_type_cannot_cross_wire: req("TypeCannotCrossWire")?,
             f_number_not_finite: req("NumberNotFinite")?,
             f_datetime_not_tz: req("DatetimeNotTimezoneAware")?,
@@ -198,6 +204,89 @@ impl CodecHelpers {
             f_value_refused: req("ValueRefused")?,
             f_no_union_branch: req("NoUnionBranch")?,
         })
+    }
+}
+
+/// How the decoder makes a `uuid.UUID` from its 16 bytes.
+pub(super) enum UuidBuild {
+    /// Makes the object and sets its two slots, as the end of `UUID.__init__` does. That
+    /// function is Python code, and it takes most of the time of a UUID.
+    SetSlots {
+        attr_int: Py<PyString>,
+        attr_is_safe: Py<PyString>,
+        /// `SafeUUID.unknown`, which `UUID(int=...)` keeps.
+        is_safe: Py<PyAny>,
+    },
+    /// Calls `UUID(int=...)`: the class of this Python keeps other state than the two slots.
+    CallTheClass,
+}
+
+impl UuidBuild {
+    /// The slots of `uuid.UUID` whose values make a whole object.
+    const SLOTS: [&'static str; 3] = ["int", "is_safe", "__weakref__"];
+
+    /// The way that fits the class `uuid_class` of this Python.
+    fn of(uuid_class: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = uuid_class.py();
+        let slots = uuid_class.getattr("__slots__")?.extract::<Vec<String>>();
+        let made_by_object = uuid_class
+            .getattr("__new__")?
+            .is(&py.get_type::<PyAny>().getattr("__new__")?);
+        if !made_by_object || slots.is_err() || slots.is_ok_and(|names| names != Self::SLOTS) {
+            return Ok(Self::CallTheClass);
+        }
+        let zeros = pyo3::types::PyBytes::new(py, &[0; 16]);
+        let sample = uuid_class.call1((py.None(), zeros))?;
+        Ok(Self::SetSlots {
+            attr_int: PyString::intern(py, "int").unbind(),
+            attr_is_safe: PyString::intern(py, "is_safe").unbind(),
+            is_safe: sample.getattr("is_safe")?.unbind(),
+        })
+    }
+
+    /// The `uuid.UUID` of `value`. `uuid_class` is the class that [`Self::of`] read.
+    pub(super) fn uuid(
+        &self,
+        py: Python<'_>,
+        uuid_class: &Py<PyAny>,
+        value: uuid::Uuid,
+    ) -> PyResult<Py<PyAny>> {
+        let Self::SetSlots {
+            attr_int,
+            attr_is_safe,
+            is_safe,
+        } = self
+        else {
+            return Ok(value.into_pyobject(py)?.into_any().unbind());
+        };
+        let number = value.as_u128().into_pyobject(py)?;
+        // SAFETY: `uuid_class` is the class `uuid.UUID`, a type object, and `Self::of` found that it takes
+        // `object.__new__`. The call gives a new owned reference, or null with an exception set.
+        let made = unsafe {
+            Bound::from_owned_ptr_or_err(
+                py,
+                ffi::PyType_GenericNew(
+                    uuid_class.as_ptr().cast(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+            )
+        }?;
+        for (name, slot) in [
+            (attr_int, number.as_any()),
+            (attr_is_safe, is_safe.bind(py)),
+        ] {
+            // SAFETY: the three pointers are live objects that this function holds, and `name` is a `str`. The
+            // call takes a reference of its own to `slot`. It does not go through `UUID.__setattr__`, which
+            // refuses each write.
+            let refused = unsafe {
+                ffi::PyObject_GenericSetAttr(made.as_ptr(), name.as_ptr(), slot.as_ptr())
+            };
+            if refused != 0 {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        Ok(made.unbind())
     }
 }
 
@@ -264,7 +353,7 @@ pub(super) struct DataclassFieldSpec {
 
 /// Compiled dataclass specification.
 pub(super) struct DataclassSpec {
-    pub(super) cls: Py<PyAny>,
+    pub(super) cls: Py<PyType>,
     pub(super) name: String,
     pub(super) fields: Vec<DataclassFieldSpec>,
     /// Indices into `fields` for all `init=True` fields in declaration order.
@@ -818,12 +907,15 @@ fn parse_enum(d: &Bound<'_, PyDict>) -> PyResult<EnumSpec> {
 
 /// Resolve CPython's `tp_traverse` function pointer for a heap-allocated GC
 /// Python class via the `abi3`-safe `PyType_GetSlot` API.
-pub(super) fn resolve_tp_traverse(cls_ptr: *mut ffi::PyTypeObject) -> Option<ffi::traverseproc> {
+pub(super) fn resolve_tp_traverse(cls: &Bound<'_, PyType>) -> Option<ffi::traverseproc> {
+    let cls_ptr = cls.as_type_ptr();
+    // SAFETY: `cls` is a live type object: its type proves it, and the bound holds a reference.
     let flags = unsafe { ffi::PyType_GetFlags(cls_ptr) };
     let required = ffi::Py_TPFLAGS_HEAPTYPE | ffi::Py_TPFLAGS_HAVE_GC;
     if (flags & required) != required {
         return None;
     }
+    // SAFETY: as above; `PyType_GetSlot` reads the slot of any type object.
     let slot = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_traverse) };
     if slot.is_null() {
         return None;
@@ -833,7 +925,8 @@ pub(super) fn resolve_tp_traverse(cls_ptr: *mut ffi::PyTypeObject) -> Option<ffi
 }
 
 fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassSpec> {
-    let cls = req_any(d, "cls")?.unbind();
+    // A `TypeError` for an object that is not a class: the slots of a type are read from it below.
+    let cls = req_any(d, "cls")?.cast_into::<PyType>()?;
     let name = req_str(d, "name")?;
     let slots_only = req_bool(d, "slots_only")?;
     let has_any_slots = req_bool(d, "has_any_slots")?;
@@ -842,7 +935,7 @@ fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassS
     let has_custom_validation = req_bool(d, "has_custom_validation")?;
     let all_init_positional = req_bool(d, "all_init_positional")?;
     let tp_traverse = if !slots_only && plain_dict_access && !has_any_slots {
-        resolve_tp_traverse(cls.as_ptr().cast::<ffi::PyTypeObject>())
+        resolve_tp_traverse(&cls)
     } else {
         None
     };
@@ -896,7 +989,7 @@ fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassS
     }
     let kw_names_tuple = PyTuple::new(py, kw_names.iter().map(|s| s.bind(py)))?.unbind();
     Ok(DataclassSpec {
-        cls,
+        cls: cls.unbind(),
         name,
         fields,
         init_indices,

@@ -8,6 +8,7 @@ import json
 import math
 import sys
 import time as time_mod
+import types
 import uuid
 from collections.abc import Callable, ItemsView, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from typing import Annotated, Literal, NotRequired, Protocol, Required, TypedDic
 import pydantic
 
 import perennial._core as _core
+from perennial._catalog.defaults import MAX_VALUE_JSON_DEPTH
 from perennial import (
     Completed,
     EncodedValue,
@@ -700,6 +702,57 @@ def test_shared_realistic_corpus_round_trip() -> None:
             reencoded = encode_as_declared(decoded.value, model_cls)
             assert isinstance(reencoded, Ok), f'{dataset}_{size_name} re-encode failed: {reencoded}'
             assert reencoded.value == raw_bytes, f'{dataset}_{size_name} round-trip bytes differed!'
+
+
+class _Text(str):
+    """A subclass of `str`: the inline path of a record takes only an exact `str`."""
+
+
+class _Access(enum.IntFlag):
+    READ = 1
+    WRITE = 2
+
+
+class _Corner(enum.Enum):
+    """The JSON text of its member is an array."""
+
+    ORIGIN = (0, 0)
+
+
+@dataclass
+class _Named:
+    name: str
+
+
+@dataclass
+class _Granted:
+    access: _Access
+
+
+@dataclass
+class _Placed:
+    corner: _Corner
+
+
+def test_a_str_subclass_in_a_flat_record_takes_the_full_walk() -> None:
+    assert encode_as_declared(_Named(_Text('ada')), _Named) == Ok(b'{"name":"ada"}')
+
+
+def test_a_combination_of_an_int_flag_in_a_flat_record_takes_the_full_walk() -> None:
+    # The combination is a value of the class that the plan lists as no member.
+    assert encode_as_declared(_Granted(_Access.READ | _Access.WRITE), _Granted) == Ok(b'{"access":3}')
+
+
+def test_an_enum_whose_text_nests_at_the_depth_bound_takes_the_full_walk() -> None:
+    # The record stands in the lists at the last level below the bound, so its field stands at the bound, where the
+    # array of the member is one level too many.
+    declared: object = _Placed
+    value: object = _Placed(_Corner.ORIGIN)
+    for _ in range(MAX_VALUE_JSON_DEPTH - 1):
+        declared = types.GenericAlias(list, (declared,))
+        value = [value]
+    encoded = encode_as_declared(value, declared)
+    assert isinstance(encoded, Err) and isinstance(encoded.error, NestingTooDeep), encoded
 
 
 def test_encode_two_fault_values_refuse_first_fault_in_text_order() -> None:

@@ -10,6 +10,7 @@ __all__ = [
     'DATABASE_POOL_SIZE',
     'DATABASE_ACQUIRE_TIMEOUT',
     'DATABASE_RECYCLE_AFTER',
+    'DATABASE_CLOSE_IDLE_AFTER',
     'DATABASE_TCP_USER_TIMEOUT',
     'CLUSTER_STORED_VALUE_LIMIT_BYTES',
     'CLUSTER_REPEAT_RECORDS',
@@ -54,6 +55,7 @@ __all__ = [
 DATABASE_POOL_SIZE: Final[int] = 15
 DATABASE_ACQUIRE_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
 DATABASE_RECYCLE_AFTER: Final[timedelta] = timedelta(seconds=1800)
+DATABASE_CLOSE_IDLE_AFTER: Final[timedelta] = timedelta(seconds=600)
 DATABASE_TCP_USER_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
 CLUSTER_STORED_VALUE_LIMIT_BYTES: Final[int] = 8388608
 CLUSTER_REPEAT_RECORDS: Final[timedelta] = timedelta(seconds=86400)
@@ -68,14 +70,14 @@ WORKER_CLAIM_LEASE: Final[timedelta] = timedelta(seconds=60)
 WORKER_BEAT_INTERVAL: Final[timedelta] = timedelta(seconds=30)
 WORKER_SELF_STOP_AFTER: Final[timedelta] = timedelta(seconds=120)
 WORKER_LIVENESS_MARGIN: Final[timedelta] = timedelta(seconds=30)
-WORKER_SHUTDOWN_WAIT_LIMIT: Final[timedelta] = timedelta(seconds=300)
+WORKER_SHUTDOWN_WAIT_LIMIT: Final[timedelta] = timedelta(seconds=25)
 SCHEDULER_CHECK_INTERVAL: Final[timedelta] = timedelta(seconds=1)
 WORKFLOW_MAX_STEPS_PER_SEGMENT: Final[int] = 1000
 QUEUE_DEFAULT_PRIORITY: Final[int] = 50
 WIRE_META_MAXIMUM: Final[int] = 7517423
 CONTEXT_WIRE_META_MAXIMUM: Final[int] = 92910527
 TEST_WIRE_META_MAXIMUM: Final[int] = 256
-STORED_VALUE_MAXIMUM: Final[int] = 268435456
+STORED_VALUE_MAXIMUM: Final[int] = 267386880
 GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18446744073709551615
 OUTPUT_CHUNK_BYTES_MAXIMUM: Final[int] = 65536
 RECORDED_VALUE_MAXIMUM: Final[int] = 1048576

@@ -51,7 +51,6 @@ The table compares 1 s with 1 min: PostgreSQL 18, one worker, tasks only, 10 min
 | Most dead rows in `perennial_attempt_queue` at 250 tasks/s | 2,533 | 38,608 |
 | Most dead rows in `perennial_attempt_queue` at 30 tasks/s | 1,039 | 5,379 |
 | Largest size of `perennial_attempt_queue` at 250 tasks/s | 0.4 MiB | 5.3 MiB |
-| Pages of one scan of `perennial_feed_pending` at 250 tasks/s | 14 | 181 |
 | Planning time for each task, one task at a time, one every 30 ms | 0.388 ms | 0.052 ms |
 
 The same comparison for durable functions: one worker with 8 shared async children, 96 open runs with 10 queued steps each, 5 minutes for each setting, about 107,000 steps.
@@ -61,6 +60,14 @@ The same comparison for durable functions: one worker with 8 shared async childr
 | Pages of one claim of wake-ups (about 3 wake-ups) | 86 | 80 |
 | Pages of one claim of tasks (about 17 tasks) | 406 | 361 |
 | Plans that the server makes for each queued step | 9.3 | 7.7 |
+
+## The Event Feed
+
+The sequencer moves the event groups from `perennial_feed_pending` to the feed. One transaction of it (a pass) takes at most 100,000 writing transactions. It skips the pages of the groups that it has moved. For this it summarises the new pages itself, at most once a second, so a pass stays short also when no vacuum runs.
+
+With 20,000 groups per second for 10 minutes and autovacuum off for the table, a pass took 14 ms (median), also at the end, beside 12 million moved rows (PostgreSQL 18, one worker).
+
+The table still needs autovacuum: only a vacuum gives the space of the moved rows back to the table. An old snapshot, for example of a long `pg_dump`, makes the table larger, because vacuum removes no row that the snapshot can see. It does not stop the feed. The table does not shrink by itself afterwards, but its space is used again.
 
 ## Verify That Vacuum Keeps Up
 

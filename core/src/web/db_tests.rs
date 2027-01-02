@@ -9,23 +9,25 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::{
-    AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
-    WebHandlerConfig, WebUiConfig,
+    AccessGrant, Actions, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict,
+    WebHandler, WebHandlerConfig, WebUiConfig,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::empty_definitions;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_tests::wire_sends_test_support::{
     client_on, client_with_definitions_and_codec,
 };
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::fault_proxy::TaskFaultProxy;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The longest that one request may take while the database is cut: the
 /// pool's own bound for a unit of work, with slack for the retries inside it.
@@ -76,6 +78,7 @@ pub(super) fn handler_of(client: crate::client::ClientCore) -> WebHandler {
     WebHandler::new(
         Arc::new(client),
         WebHandlerConfig {
+            hosts: ServedHosts::Every,
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
             client_version: "test".to_owned(),
@@ -111,6 +114,7 @@ pub(super) async fn get_as(
         raw_query: query,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     };
@@ -162,6 +166,7 @@ pub(super) async fn post_bytes(
         raw_query: None,
         intent_header: Some(super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
+        host: None,
         body,
         base_path: String::new(),
     };
@@ -305,7 +310,7 @@ async fn a_sent_task_run_is_listed_and_its_detail_shows_a_size_and_no_value() {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(
         list["entries"][0]["task_run_id"],
-        crate::text_forms::TaskRunIdText(id)
+        perennial_core_model::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("the API text")
     );
@@ -466,16 +471,26 @@ async fn a_handler_of_a_client_serves_the_database_of_the_client_and_reports_its
     let fx = TaskSendFixture::new().await;
     let client = Arc::new(client_on(fx.pool.url()));
     let (status, queues) = get(
-        &WebHandler::from_client(Arc::clone(&client), false),
+        &WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, false),
         "/api/queues",
     )
     .await;
     assert_eq!((status, queues), (StatusCode::OK, serde_json::json!([])));
 
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), false)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(
+        Arc::clone(&client),
+        ServedHosts::Every,
+        false,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "DISABLED", "{meta}");
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), true)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(
+        Arc::clone(&client),
+        ServedHosts::Every,
+        true,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "ENABLED", "{meta}");
 }

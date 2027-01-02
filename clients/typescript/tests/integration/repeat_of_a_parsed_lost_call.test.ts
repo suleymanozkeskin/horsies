@@ -12,6 +12,7 @@ import {
   Instant,
   Once,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -50,7 +51,7 @@ const flow = defineDurableFunction({
   output: h.object({ at: h.instant() }),
   errors: [Refused],
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
 });
 
@@ -60,7 +61,7 @@ const pipeline = defineGraph({
   input: h.object({ at: h.instant(), refuse: h.bool() }),
   output: h.object({ at: h.instant() }),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
 });
 
@@ -72,7 +73,7 @@ const waiter = defineDurableFunction({
   input: h.object({ at: h.instant(), refuse: h.bool() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
   signals: [Nudge],
 });

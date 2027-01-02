@@ -96,7 +96,7 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('import', value.key, facts_of(attempt))
         return perennial.Ok(Imported(key=value.key))
 
-    @perennial.durable_function('flt04_batch_import', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('flt04_batch_import', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def batch_import(ctx: perennial.AsyncWorkflowContext, value: BatchIn) -> perennial.WorkflowResult[Batched]:
         pending = [await ctx.start_step(import_item, ImportIn(key=f'{value.batch_id}:{item}')) for item in value.items]
         outcomes = await ctx.wait_all_list(pending)

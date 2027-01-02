@@ -596,7 +596,7 @@ def _book_transfer(
 ) -> perennial.DurableFunction[TransferIn, Transferred, Never]:
     if mode.blocking:
 
-        @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def book_transfer(ctx: perennial.WorkflowContext, value: TransferIn) -> perennial.WorkflowResult[Transferred]:
             match ctx.run_database_step(transfer, value):
                 case perennial.Completed(done):
@@ -606,7 +606,7 @@ def _book_transfer(
 
         return book_transfer
 
-    @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def async_book_transfer(ctx: perennial.AsyncWorkflowContext, value: TransferIn) -> perennial.WorkflowResult[Transferred]:
         match await ctx.run_database_step(transfer, value):
             case perennial.Completed(done):
@@ -639,7 +639,7 @@ def _seal_entry(
 ) -> perennial.DurableFunction[PostingRef, Sealed, Never]:
     if mode.blocking:
 
-        @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def seal_entry(ctx: perennial.WorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Sealed]:
             ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
             match ctx.run_inline_step(seal, value):
@@ -650,7 +650,7 @@ def _seal_entry(
 
         return seal_entry
 
-    @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def async_seal_entry(ctx: perennial.AsyncWorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Sealed]:
         ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
         match await ctx.run_inline_step(seal, value):
@@ -670,7 +670,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def reconcile(ctx: perennial.WorkflowContext, value: ReconcileIn) -> perennial.WorkflowResult[Reconciled]:
             match ctx.run_step(reconcile_step, value):
                 case perennial.Completed(done):
@@ -682,7 +682,7 @@ def program(mode: Mode) -> Program:
                     raise AssertionError(f'unexpected match value: {other!r}')
     else:
 
-        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def reconcile(ctx: perennial.AsyncWorkflowContext, value: ReconcileIn) -> perennial.WorkflowResult[Reconciled]:
             match await ctx.run_step(reconcile_step, value):
                 case perennial.Completed(done):
@@ -699,7 +699,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def post_ledger(ctx: perennial.WorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Posted]:
             fee = ctx.run_inline_step(compute_fee, value)
             fx = ctx.run_inline_step(quote_fx, value)
@@ -720,7 +720,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def post_ledger(ctx: perennial.AsyncWorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Posted]:
             fee = await ctx.run_inline_step(compute_fee, value)
             fx = await ctx.run_inline_step(quote_fx, value)

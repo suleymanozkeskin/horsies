@@ -51,7 +51,7 @@ async def _other_task(attempt: perennial.AsyncAttempt, value: int) -> perennial.
     RECEIVER_NAME,
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=DAY,
+    deadline=perennial.RunDeadline.after(DAY),
     retention=PURGED_AFTER,
     signals=(_Go,),
 )
@@ -77,7 +77,7 @@ async def _signal_in_step(tx: perennial.AsyncCallerTransaction, receiver: str) -
 
 
 @perennial.durable_function(
-    'other_runs_signals_in_step', version=1, execution=perennial.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+    'other_runs_signals_in_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DAY), retention=ONE_DAY
 )
 async def _signals_in_step(ctx: perennial.AsyncWorkflowContext, receiver: str) -> perennial.WorkflowResult[str]:
     match await ctx.run_database_step(_signal_in_step, receiver):
@@ -88,7 +88,7 @@ async def _signals_in_step(ctx: perennial.AsyncWorkflowContext, receiver: str) -
 
 
 @perennial.durable_function(
-    'other_runs_asker', version=1, execution=perennial.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+    'other_runs_asker', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DAY), retention=ONE_DAY
 )
 async def _asker(ctx: perennial.AsyncWorkflowContext, run: str) -> perennial.WorkflowResult[list[str]]:
     """Asks the run of its input to end and to move to version 2, signals it, and gives the definition that each answer

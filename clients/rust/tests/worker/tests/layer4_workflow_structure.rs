@@ -1,5 +1,5 @@
 //! Layer 4: workflow graph structures (diamond, quorum fan-out, AnyOf join,
-//! failure propagation) on a live v0.9 worker.
+//! failure propagation) on a live worker.
 
 use std::time::Duration;
 

@@ -41,6 +41,15 @@ export function readThrown(cause: unknown): Thrown {
   return { kind: "ERROR", name: factText(() => error.name), message: factText(() => error.message) };
 }
 
+/** Whether `thrown` is an instance of `type`. A value that cannot be asked (a revoked `Proxy`) is none. Never throws. */
+export function isThrown<T>(thrown: unknown, type: abstract new (...args: never[]) => T): thrown is T {
+  try {
+    return thrown instanceof type;
+  } catch {
+    return false;
+  }
+}
+
 /** The facts of `cause`. A value that is not an `Error` has the name `NotAnError`. Never throws. */
 export function thrownFacts(cause: unknown): ThrownFacts {
   const thrown = readThrown(cause);

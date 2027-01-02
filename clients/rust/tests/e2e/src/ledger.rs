@@ -13,10 +13,14 @@
 //!
 //! A body of an async task calls the async functions. A body of a blocking task calls the `_blocking` functions: each
 //! runs its async twin on a thread of its own, so it never blocks and never meets the runtime of the seat.
+//!
+//! A body finds the scenario database with [`url_of_process`]: in a worker process it is in the environment; a test
+//! that runs the bodies on the test runtime in its own process names it with [`use_database_in_this_process`].
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -24,6 +28,26 @@ use tokio_postgres::NoTls;
 
 /// The variable that names the scenario database in a worker process (set by the harness).
 pub const DATABASE_URL_VARIABLE: &str = "DATABASE_URL";
+
+/// Where the bodies of this process find the scenario database.
+enum BodyDatabase {
+    /// In the environment, [`DATABASE_URL_VARIABLE`]: a worker process that the harness started.
+    Environment,
+    /// Named by the test that runs the bodies on the test runtime in its own process. Such a test does not set the
+    /// environment: a change of the environment while other threads of the process run is a data race.
+    Named(String),
+}
+
+/// The scenario database of the bodies of this process. A test changes it only between two scenarios.
+static BODY_DATABASE: RwLock<BodyDatabase> = RwLock::new(BodyDatabase::Environment);
+
+/// Name `url` as the scenario database of the bodies that run in this process, in the place of the environment: for a
+/// test that runs them on the test runtime. A later call replaces it.
+pub fn use_database_in_this_process(url: &str) {
+    *BODY_DATABASE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = BodyDatabase::Named(url.to_owned());
+}
 
 /// Time between two reads of a gate. Short against every step time of the scenarios (seconds).
 pub const GATE_POLL: Duration = Duration::from_millis(100);
@@ -229,10 +253,17 @@ impl BodyAttempt {
     }
 }
 
-fn url_of_process() -> Result<String, LedgerError> {
-    match std::env::var(DATABASE_URL_VARIABLE) {
-        Ok(url) if !url.is_empty() => Ok(url),
-        Ok(_) | Err(_) => Err(LedgerError::UrlMissing),
+/// The scenario database of the bodies of this process: the one that [`use_database_in_this_process`] named, else the
+/// one of the environment.
+///
+/// Errors: [`LedgerError::UrlMissing`] when neither names one.
+pub fn url_of_process() -> Result<String, LedgerError> {
+    match &*BODY_DATABASE.read().unwrap_or_else(PoisonError::into_inner) {
+        BodyDatabase::Named(url) => Ok(url.clone()),
+        BodyDatabase::Environment => match std::env::var(DATABASE_URL_VARIABLE) {
+            Ok(url) if !url.is_empty() => Ok(url),
+            Ok(_) | Err(_) => Err(LedgerError::UrlMissing),
+        },
     }
 }
 

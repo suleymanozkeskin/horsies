@@ -2,6 +2,7 @@ mod call_field
 mod code
 mod convert
 mod defect
+mod failure
 mod ids
 mod kind
 mod subject
@@ -34,7 +35,6 @@ use REFUSAL_DETAIL_MAXIMUM_BYTES
 use RefusalCode
 use RefusalDetail
 use RefusalKind
-use RefusalOf
 use RefusalSubject
 use RegisteredName
 use RegisteredNameRefused
@@ -52,4 +52,6 @@ use UnclassifiedSqlState
 use WhyUnknown
 use WirePath
 use WorkflowRunId
+use convert::worker_start
 use defect_of_panic
+use install_defect_panic_hook

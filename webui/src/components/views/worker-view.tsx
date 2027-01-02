@@ -19,6 +19,7 @@ import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
+import { commandAccess } from '@/lib/command-access';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { readClock } from '@/lib/read-clock';
 import { LIVE_LIST_REFRESH_MS, SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
@@ -87,7 +88,7 @@ function RunsOnIt({ workerId, onOpen }: { workerId: number; onOpen: (run: RunToO
 function WorkerHead({ worker, databaseTime, receivedMs }: { worker: Worker; databaseTime: string; receivedMs: number }): ReactNode {
   const clock = readClock(databaseTime, receivedMs, useNow());
   const { meta } = useMeta();
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
+  const access = commandAccess(meta);
   const { snapshot, liveness } = worker;
   const { color, hint } = livenessLook(liveness);
   const isUp = liveness.kind === 'live' || liveness.kind === 'draining';
@@ -113,7 +114,7 @@ function WorkerHead({ worker, databaseTime, receivedMs }: { worker: Worker; data
           <CommandButton
             label="Drain worker"
             hint="Ask this worker to stop its claims and end its running attempts. It ends by itself."
-            enabled={canAct}
+            access={access}
             isFinal
             subject={`worker ${worker.worker_id}`}
             title={`Drain worker ${worker.worker_id}`}

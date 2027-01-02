@@ -48,7 +48,7 @@ const REAPER_PASS_INTERVAL_MS = harness.REAPER_PASS_INTERVAL_MS;
 /** From the last beat of W1 to the first retry of its attempts at the earliest: the death span and the settle span. */
 const RECOVERY_SPAN_MS = DEATH_SPAN_MS + SETTLE_SPAN_MS;
 
-/** `WorkerLivenessTiming::death_span` of `core/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s. */
+/** `WorkerLivenessTiming::death_span` of `core/worker/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s. */
 const RECOVERY_BOUND_MS =
   RECOVERY_SPAN_MS + 3 * REAPER_PASS_INTERVAL_MS + harness.durationMs(harness.STEP_BOUND);
 

@@ -29,6 +29,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -171,7 +172,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -181,7 +182,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -191,7 +192,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Hold],
   });
@@ -202,7 +203,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -212,7 +213,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -222,7 +223,7 @@ export function program(mode: Mode): Program {
     input: h.object({ name: h.string() }),
     output: h.object({ name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Hold],
   });
@@ -255,7 +256,7 @@ export function program(mode: Mode): Program {
       ends: h.array(h.array(h.string())),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

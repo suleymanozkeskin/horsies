@@ -6,7 +6,7 @@
 //! (`StopCheck::BeforeTheCall`, or `advance_with_input`, which looks itself). The record of an
 //! answer that the body has already is written also after a stop (`StopCheck::AnswerIsKnown`).
 //!
-//! Each function of `src/workflow_engine/durable/` that names one of these is in a list
+//! Each function of `src/durable/` that names one of these is in a list
 //! below. A function that is new there, or that changes its place, makes the scan red, and
 //! its author decides: a call that begins a step belongs into [`LOOKS_WITH_THE_LOCK`]; a look
 //! before the call needs a reason, because a stop can commit between that look and the lock
@@ -19,8 +19,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The folder of the durable context, below the folder of the crate.
-const FOLDER: &str = "src/workflow_engine/durable";
+use crate::core_crates::place_in_the_core;
+
+/// The folder of the durable context, from the source folder of its crate.
+const FOLDER: &str = "durable";
 
 /// How deep the scan follows folders below [`FOLDER`]. The folder has 3 levels today. A
 /// folder below the bound fails the scan; it is not left out.
@@ -53,13 +55,14 @@ const LOOKS_WITH_THE_LOCK: [&str; 10] = [
     "frontier/step_batch.rs::write_group_in",
 ];
 
-/// The functions that look before the call. A recorded send and a recorded start begin no
-/// step of this run; the refusal of an input and a step without a body write no step that a
-/// stop could meet between the look and a lock.
-const LOOKS_BEFORE_THE_CALL: [&str; 4] = [
-    "recorded_calls/send_start.rs::send",
-    "recorded_calls/send_start.rs::start",
-    "recorded_calls/signal_or_start.rs::refuse_input",
+/// The functions that look before the call. `refused_before_the_call` is the refusal of an
+/// input of a recorded send, start or signal_or_start: it looks only when the call ends
+/// unrecorded, and that look writes nothing (its transaction rolls back) and only chooses the
+/// error of the call; a refusal that is recorded is written under the run lock of
+/// `fence_with_run_locks`, whose fence refuses a paused or ending run. A step without a body
+/// writes no step that a stop could meet between the look and a lock.
+const LOOKS_BEFORE_THE_CALL: [&str; 2] = [
+    "recorded_calls/send_start.rs::refused_before_the_call",
     "step_without_body.rs::step_without_body",
 ];
 
@@ -132,7 +135,7 @@ fn function_begun_by(line: &str) -> Option<&str> {
 
 /// The functions of [`FOLDER`] that name `mark` outside a comment, as `<file>::<function>`.
 fn functions_that_name(mark: &str) -> BTreeSet<String> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(FOLDER);
+    let folder = place_in_the_core(FOLDER);
     let mut found = BTreeSet::new();
     for (file, path) in sources(&folder) {
         let source = fs::read_to_string(&path).expect("read a source file");

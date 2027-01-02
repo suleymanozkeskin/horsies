@@ -179,7 +179,7 @@ async def _int_db_batch_step(tx: perennial.AsyncCallerTransaction, base: int) ->
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_simple_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -193,7 +193,7 @@ async def _int_simple_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_parallel_steps_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -216,7 +216,7 @@ async def _int_parallel_steps_flow(ctx: perennial.AsyncWorkflowContext, x: int) 
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     patches=(PATCH_V2,),
 )
@@ -237,7 +237,7 @@ async def _int_replay_flow(ctx: perennial.AsyncWorkflowContext, seed: str) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     signals=(_PingSig, _TightSig),
 )
@@ -263,7 +263,7 @@ async def _int_signal_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_end_request_flow(ctx: perennial.AsyncWorkflowContext, tag: str) -> perennial.WorkflowResult[str]:
@@ -279,7 +279,7 @@ async def _int_end_request_flow(ctx: perennial.AsyncWorkflowContext, tag: str) -
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     max_steps_per_segment=5,
 )
@@ -303,7 +303,7 @@ _SEGMENT_REFUSALS_SEEN: list[str] = []
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_segment_refusal_flow(ctx: perennial.AsyncWorkflowContext, remaining: int) -> perennial.WorkflowResult[int]:
@@ -327,7 +327,7 @@ _CMD_FLOW_FAIL: dict[str, bool] = {'crash': False}
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_cmd_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> perennial.WorkflowResult[str]:
@@ -342,7 +342,7 @@ async def _int_cmd_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_db_batch_flow(ctx: perennial.AsyncWorkflowContext, base: int) -> perennial.WorkflowResult[list[str]]:
@@ -356,7 +356,7 @@ async def _int_db_batch_flow(ctx: perennial.AsyncWorkflowContext, base: int) -> 
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     end_hooks=(perennial.EndHook.task(_int_end_hook, start_within=timedelta(minutes=5)),),
     check_inputs=(3,),
@@ -977,7 +977,7 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
         created = perennial.AsyncPerennial.create(_INT_DEFS, database=perennial.Database(url=db_url))
         assert isinstance(created, perennial.Ok), created
         async with created.value as app:
-            asgi = app.ops.web_ui(allow_commands=False)
+            asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
 
             async def _call(method: str, path: str, body: bytes = b'') -> tuple[int, bytes]:
                 status_code = 0
@@ -1012,7 +1012,7 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
                         'path': path,
                         'raw_path': path.encode('ascii'),
                         'query_string': b'',
-                        'headers': [(b'content-type', b'application/json')],
+                        'headers': [(b'host', b'localhost'), (b'content-type', b'application/json')],
                         'root_path': '',
                     },
                     _recv,

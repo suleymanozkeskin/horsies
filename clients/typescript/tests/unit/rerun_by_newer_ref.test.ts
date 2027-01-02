@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../perennial/src/index.ts";
+import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok, RunDeadline } from "../../perennial/src/index.ts";
 import type { CallerConnection } from "../../perennial/src/index.ts";
 import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../perennial/src/sets.ts";
 import { createPerennialApp } from "../../perennial/src/engine/app.ts";
@@ -23,7 +23,7 @@ function reportOf(version: number) {
     input: h.int(),
     output: h.int(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.hours(1),
+    deadline: RunDeadline.after(Duration.hours(1)),
     retention: Retention.days(1),
   });
 }
@@ -75,7 +75,7 @@ function appOf(inTransaction: object, answer: object = {}) {
     oldestTransactionLine: () => Promise.reject(new Error("the stand-in core has no database")),
     configFindings: () => ({ kind: "value", value: [] }),
     serve: () => Promise.reject(new Error("the stand-in core serves no worker")),
-    close: () => Promise.resolve({ kind: "value", value: "" }),
+    close: () => Promise.resolve({ kind: "value", value: { kind: "NEVER_CONNECTED" } }),
     withGiveUpAfter: () => ({ kind: "value", value: core }),
   };
 

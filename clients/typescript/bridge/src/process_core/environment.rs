@@ -21,7 +21,6 @@
 //!   keeps one such hook, the last one registered.
 
 use std::collections::HashSet;
-use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread::ThreadId;
@@ -34,6 +33,7 @@ use napi_derive::napi;
 use crate::call::guard::sync_call;
 use crate::call::thrown::Envelope;
 use crate::logging::bridge::{running_log, DrainOutcome};
+use perennial_core::telemetry::logs::write_line;
 
 /// The Node-API environments that registered this addon in the process.
 static ENVIRONMENTS: AtomicU32 = AtomicU32::new(0);
@@ -108,7 +108,7 @@ pub fn environment_closed(thread: ThreadId) {
     log.sink().switch_to_stderr();
     let outcome = log.wait_for_drain(ENVIRONMENT_LOG_DRAIN_BOUND);
     if let Some(line) = undrained_line(outcome) {
-        let _write_failure_ignored = writeln!(std::io::stderr(), "{line}");
+        let _write_failure_ignored = write_line(&mut std::io::stderr(), line);
     }
 }
 

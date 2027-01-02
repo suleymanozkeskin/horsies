@@ -235,11 +235,8 @@ async fn a_durable_function_reads_the_deadline_end_of_another_run() {
         async |runtime| {
             let app = runtime.app();
             let target = started(
-                app.start(
-                    Sleeper::call(2)
-                        .deadline(perennial::RunDeadline::After(Duration::from_secs(600))),
-                )
-                .await,
+                app.start(Sleeper::call(2).deadline(Duration::from_secs(600)))
+                    .await,
                 "start the sleeper",
             );
             let watcher = started(

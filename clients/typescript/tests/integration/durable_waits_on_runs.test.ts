@@ -14,6 +14,7 @@ import {
   Duration,
   GraphRunRef,
   Retention,
+  RunDeadline,
   TaskRunRef,
   TestRuntime,
   WorkflowRunId,
@@ -70,7 +71,7 @@ const endingFlow = defineDurableFunction({
   output: h.int(),
   errors: [REJECTED],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(5),
+  deadline: RunDeadline.after(Duration.hours(5)),
   retention: RETENTION,
 });
 
@@ -81,7 +82,7 @@ const endingGraph = defineGraph({
   input: h.none(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(5),
+  deadline: RunDeadline.after(Duration.hours(5)),
   retention: RETENTION,
 });
 
@@ -106,7 +107,7 @@ const watchEnd = defineDurableFunction({
   input: WATCH_END_INPUT,
   output: END_FACTS,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(5),
+  deadline: RunDeadline.after(Duration.hours(5)),
   retention: RETENTION,
   otherTargets: [ending, endingFlow, endingGraph],
 });
@@ -143,7 +144,7 @@ const watched = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(5),
+  deadline: RunDeadline.after(Duration.hours(5)),
   retention: RETENTION,
   signals: [ADVANCE],
   published: [STAGE],
@@ -171,7 +172,7 @@ const watchChange = defineDurableFunction({
   }),
   output: CHANGE_FACTS,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(5),
+  deadline: RunDeadline.after(Duration.hours(5)),
   retention: RETENTION,
   otherTargets: [watched],
 });

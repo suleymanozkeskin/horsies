@@ -19,8 +19,10 @@ use super::task_table::{
     Attempt, Canceller, Deadline, HowEnded, OtherRun, Place, Stop, TaskAt, TaskState,
 };
 use super::task_world::{TaskSubject, TaskWorld};
-use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
-use crate::core::lifecycle::AttemptQueueState;
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode,
+};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 const LOST_CODE: &str = BuiltInCode::AttemptLostWithWorker.as_str();
 const EXPIRED_BEFORE_ATTEMPT_CODE: &str = DeadlineCause::DeadlinePassedBeforeAttempt.as_str();

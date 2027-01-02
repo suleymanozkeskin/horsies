@@ -31,8 +31,8 @@ use tokio_postgres::Client;
 use super::super::harness::BLOCKED_POLL_INTERVAL;
 use super::walk::{default_move, AtGate, Choice, Move, Previous};
 use super::Pair;
-use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
-use crate::db::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
+use perennial_core_db::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
+use perennial_core_db::db::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 
 /// How a session of an order ended.
 #[derive(Debug)]

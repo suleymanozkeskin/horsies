@@ -3,7 +3,17 @@
 //!
 //! A Rust program is its own binary. Its `main` gives the definitions and the config to [`create_and_run`]:
 //!
-//! ```ignore
+//! ```no_run
+//! use perennial::{Config, Database, Definitions};
+//!
+//! fn definitions() -> Definitions {
+//!     Definitions::new()
+//! }
+//!
+//! fn config() -> Config {
+//!     Config::new(Database::new("postgresql://127.0.0.1/app"))
+//! }
+//!
 //! fn main() -> std::process::ExitCode {
 //!     perennial::cli::create_and_run(definitions(), config())
 //! }
@@ -28,6 +38,7 @@ use perennial_core::check::{
 };
 
 use crate::blocking::Client;
+use crate::mirror::deploy_code_to_core;
 use crate::{
     CheckPassed, Config, ConfigProblem, Definitions, InvalidConfig, LiveCheckAnswer, Timestamp,
     WorkerExitCode, WorkerStopCause, WorkerStopped,
@@ -298,7 +309,9 @@ fn report_live(
         ),
         Err(OpsReadReason::DeployError(reason)) => render_live_check_not_run(
             &static_core,
-            NotRunCause::DeployRefusal,
+            NotRunCause::DeployRefusal(
+                deploy_code_to_core(crate::DeployCode::from(reason.code)).cause_passes(),
+            ),
             reason.code.text(),
             &reason.detail,
         ),
@@ -353,6 +366,20 @@ fn report_serve(
     match answer {
         Ok(_stopped) => WorkerExitCode::Stopped,
         Err(reason) => WorkerExitCode::of_serve_reason(reason),
+    }
+}
+
+/// The `worker` command. A panic that goes through `serve` is a defect that ended the worker (repeated defects of a child
+/// process slot, a service loop that died): the line `WORKER_DEFECT: <cause>` on standard error and `WorkerDefect` (70),
+/// as in Python and TypeScript. A build whose panics abort ends the process with the signal instead.
+fn run_worker(app: &dyn CliApp, streams: &mut Streams<'_>) -> WorkerExitCode {
+    match catch_unwind(AssertUnwindSafe(|| app.serve())) {
+        Ok(answer) => report_serve(&answer, streams),
+        Err(payload) => {
+            let cause = crate::panics::payload_text(payload.as_ref());
+            streams.complain(&format!("WORKER_DEFECT: {cause}\n"));
+            WorkerExitCode::WorkerDefect
+        }
     }
 }
 
@@ -440,7 +467,7 @@ fn execute(
             AppOfCommand::Refused(invalid) => report_refused(invalid, streams).number(),
         },
         Ok(Command::Worker) => match app {
-            AppOfCommand::Created(app) => report_serve(&app.serve(), streams).number(),
+            AppOfCommand::Created(app) => run_worker(*app, streams).number(),
             AppOfCommand::Refused(invalid) => {
                 let _check_exit = report_refused(invalid, streams);
                 WorkerExitCode::ConfigInvalid.number()
@@ -453,17 +480,19 @@ fn execute(
 ///
 /// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 2 when the worker config
 ///   is missing; 3 for a deployment problem, which includes a stored schema that serves only newer builds, at start or
-///   while the worker runs; 4 when the database is unreachable (`WorkerExitCode::of_serve_reason`). A liveness
-///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
+///   while the worker runs; 9 for a deployment problem whose cause can pass with no change of the deployment; 4 for a
+///   transient cause (`WorkerExitCode::of_serve_reason`). A liveness self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
 ///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 7 for findings only, 8 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
 ///   (`[DEFAULT] <option> (<subject>): <value>`) and the times of a lost worker (`[WORKER]`, when the config has a
 ///   worker) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 7 or 8 as
-///   above, 4 when a transient fault stopped the live check, 3 when the deployment refused it. The warnings of the core
+///   above, 4 when a transient fault stopped the live check, 3 or 9 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
+/// - A panic that goes through `serve` (a defect, for example repeated defects of a child process slot) ends the worker
+///   with 70 and the line `WORKER_DEFECT: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
@@ -474,7 +503,7 @@ fn execute(
 pub fn run(client: Client) -> ExitCode {
     crate::calls::serve_pending_child(&client.inner);
     let status = execute_process_arguments(&AppOfCommand::Created(&client));
-    client.close();
+    let _logged_when_unfinished = client.close();
     status
 }
 
@@ -493,10 +522,13 @@ pub fn create_and_run(definitions: Definitions, config: Config) -> ExitCode {
             perennial_core::host::ChildMode::Worker => {
                 execute_process_arguments(&AppOfCommand::Refused(&invalid))
             }
-            perennial_core::host::ChildMode::Child(_)
-            | perennial_core::host::ChildMode::BadArguments(_) => {
+            perennial_core::host::ChildMode::Child(_) => {
                 eprintln!("the program of the child: {invalid}");
                 ExitCode::from(WorkerExitCode::ConfigInvalid.number())
+            }
+            perennial_core::host::ChildMode::BadArguments(refused) => {
+                eprintln!("the program of the child: {invalid}");
+                crate::child::end_with_refused_arguments(&refused)
             }
         },
     }
@@ -806,7 +838,7 @@ mod tests {
             stderr,
             "[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
-             \x20\x20= fix: Set the value inside the bound of its field; the detail states the field and the value.\n\
+             \x20\x20= fix: Correct the value that the detail names: inside the bound of its field, or in the form that the field takes.\n\
              [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
              \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
@@ -842,7 +874,7 @@ mod tests {
             assert!(answer.is_err(), "the port has no server: {answer:?}");
             tracing::warn!(target: "perennial.broker", "a warning of the core");
             tracing::info!(target: "perennial.broker", "an info line of the core");
-            client.close();
+            let _closed = client.close();
             return;
         }
         let ran = std::process::Command::new(std::env::current_exe().expect("the test binary"))
@@ -957,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_check_that_could_not_run_exits_4_for_a_transient_fault_and_3_for_a_refusal() {
+    fn a_live_check_that_could_not_run_exits_by_its_cause() {
         let mut transient = app(Ok(passed(Vec::new())));
         transient.live = Err(OpsReadReason::TransientError(TransientError {
             code: OpsReadTransient::DatabaseUnreachable,
@@ -980,6 +1012,18 @@ mod tests {
             stderr,
             "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
+        let mut may_clear = app(Ok(passed(Vec::new())));
+        may_clear.live = Err(OpsReadReason::DeployError(DeployError {
+            code: OpsReadDeploy::DatabaseServerDiskFull,
+            subject: subject_of(crate::CallName::CheckLive),
+            detail: "no space".to_owned(),
+        }));
+        let (status, _, stderr) = ran(&may_clear, "check --live");
+        assert_eq!(status, 9);
+        assert_eq!(
+            stderr,
+            "deploy error (DATABASE_SERVER_DISK_FULL): no space\n"
+        );
     }
 
     #[test]
@@ -991,7 +1035,7 @@ mod tests {
             detail: "no route".to_owned(),
         }));
         let (status, _, stderr) = ran(&transient, "worker");
-        assert_eq!(status, WorkerExitCode::DatabaseUnreachable.number());
+        assert_eq!(status, WorkerExitCode::TransientError.number());
         assert_eq!(
             stderr,
             "worker transient error (DATABASE_UNREACHABLE): no route\n"
@@ -1088,6 +1132,88 @@ mod tests {
         let stderr = String::from_utf8(stderr).expect("UTF-8 output");
         assert_eq!((status, stdout.is_empty()), (70, true), "{stderr}");
         assert_eq!(stderr, "CHECK_CRASHED: the check broke\n");
+    }
+
+    /// An app whose `serve` panics, as a defect of the engine does in the client.
+    struct DefectInServe;
+
+    impl CliApp for DefectInServe {
+        fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
+            panic!("no check runs here")
+        }
+        fn lost_worker_line(&self) -> LostWorkerLine {
+            LostWorkerLine::NoWorker
+        }
+        fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+            panic!("no live check runs here")
+        }
+        fn oldest_transaction_line(&self) -> String {
+            panic!("no live check runs here")
+        }
+        fn serve(&self) -> Result<WorkerStopped, ServeReason> {
+            panic!("slot 0 hit 3 defects in a row")
+        }
+    }
+
+    /// The exit status and the standard error of `worker` on [`DefectInServe`].
+    fn worker_of_a_defect() -> (u8, String) {
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let status = execute(
+            &AppOfCommand::Created(&DefectInServe),
+            "prog",
+            &words("worker"),
+            &mut Streams {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        (status, String::from_utf8(stderr).expect("UTF-8 output"))
+    }
+
+    /// Before, the panic went through the command, and the process ended with the code of a panic (101).
+    #[test]
+    fn a_defect_that_ends_the_worker_exits_70_and_names_the_cause() {
+        let (status, stderr) = worker_of_a_defect();
+        assert_eq!(status, 70, "{stderr}");
+        assert_eq!(stderr, "WORKER_DEFECT: slot 0 hit 3 defects in a row\n");
+        assert_eq!(WorkerExitCode::WorkerDefect.number(), 70);
+    }
+
+    const WORKER_DEFECT_PROBE_ENV: &str = "PERENNIAL_TEST_WORKER_DEFECT_PROBE";
+    const WORKER_DEFECT_PROBE_TEST: &str = "cli::tests::worker_defect_probe";
+
+    /// The body of the worker defect probe: in a process of its own, the `worker` command on an app whose `serve`
+    /// panics, then the exit of the process with the status of the command. Without the variable this test returns at
+    /// once.
+    #[test]
+    fn worker_defect_probe() {
+        if std::env::var_os(WORKER_DEFECT_PROBE_ENV).is_none() {
+            return;
+        }
+        let (status, _stderr) = worker_of_a_defect();
+        std::process::exit(i32::from(status));
+    }
+
+    /// The process of a `worker` command that a defect ended exits 70, the code of the core (`WORKER_DEFECT`).
+    #[test]
+    fn the_process_of_a_worker_that_a_defect_ended_exits_with_the_code_of_the_core() {
+        let exit = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                WORKER_DEFECT_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(WORKER_DEFECT_PROBE_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs")
+            .code();
+        let core = perennial_core::client::WorkerExitCode::WorkerDefect.code();
+        assert_eq!(exit, Some(core));
+        assert_eq!(core, 70);
     }
 
     #[test]

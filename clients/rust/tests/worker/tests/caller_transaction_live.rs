@@ -1,4 +1,4 @@
-//! A held call of a caller's transaction on a live v0.9 worker: the commit of the transaction sends the relay notice
+//! A held call of a caller's transaction on a live worker: the commit of the transaction sends the relay notice
 //! of the held `signal_or_start`, and the worker applies it at that notice, round after round. A start and a start batch
 //! with no key are written in the transaction: their runs execute after a commit, and a rollback leaves no run.
 

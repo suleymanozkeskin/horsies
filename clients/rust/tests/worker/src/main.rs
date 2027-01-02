@@ -1,5 +1,5 @@
 //! The test worker binary: serves workers, worker children, schedulers, and
-//! live checks for the Rust E2E suite (v0.9.0).
+//! live checks for the Rust E2E suite.
 //!
 //! - `perennial-test-worker worker --profile <name>`
 //! - `perennial-test-worker scheduler`

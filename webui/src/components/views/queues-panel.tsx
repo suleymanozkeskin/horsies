@@ -12,6 +12,7 @@ import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Chip, Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { useFleet } from '@/hooks/use-fleet';
 import { useNow } from '@/hooks/use-now';
+import type { CommandAccess } from '@/lib/command-access';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { queueLoads, WAITS, type Count, type CoverageGap, type QueueLoad, type Wait } from '@/lib/queue-load';
 import { statusLabel } from '@/lib/status-utils';
@@ -140,7 +141,7 @@ export interface QueueChoice {
 export type ServedBy = (queue: string) => { workers: number; seats: number } | null;
 
 interface RowProps {
-  canAct: boolean;
+  access: CommandAccess;
   choice: QueueChoice;
   servedBy: ServedBy;
 }
@@ -154,7 +155,7 @@ function ServedWords({ served }: { served: { workers: number; seats: number } })
   );
 }
 
-function QueueRow({ queue, most, canAct, choice, servedBy }: { queue: QueueLoad; most: number } & RowProps): ReactNode {
+function QueueRow({ queue, most, access, choice, servedBy }: { queue: QueueLoad; most: number } & RowProps): ReactNode {
   const { name, oldestMs, gaps, pausedAt } = queue;
   const isPaused = pausedAt !== null;
   const isSelected = choice.selected === name;
@@ -188,7 +189,7 @@ function QueueRow({ queue, most, canAct, choice, servedBy }: { queue: QueueLoad;
         <CommandButton
           label={isPaused ? 'Resume' : 'Pause'}
           hint={isPaused ? 'Workers claim from this queue again.' : 'No worker claims from this queue until you resume it. Running work finishes.'}
-          enabled={canAct}
+          access={access}
           isMain={isPaused}
           subject={`queue ${name}`}
           title={`${isPaused ? 'Resume' : 'Pause'} the queue ${name}`}

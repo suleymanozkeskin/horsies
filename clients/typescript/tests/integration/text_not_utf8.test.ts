@@ -12,6 +12,7 @@ import {
   Duration,
   Once,
   Queue,
+  RunDeadline,
   SchedulePattern,
   TestRuntime,
   WorkflowRunId,
@@ -54,7 +55,7 @@ const target = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.object({ tag: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   signals: [ping, keyedPing],
 });
@@ -65,7 +66,7 @@ const sender = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.object({ answers: h.array(h.string()) }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
 });
 

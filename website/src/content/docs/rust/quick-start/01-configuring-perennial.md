@@ -48,7 +48,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 - `Definitions::new().task::<T>()` adds a queued task. `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedules(ScheduleSet::new(name).schedule(schedule))` add the other kinds. A definition that another definition uses must be listed: `check` and `create` refuse it otherwise.
 - `Definitions::default_retention(Retention::days(7))` sets the retention of every definition that chose none. The default is 7 days.
 - `Client::create` checks the config and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem in `invalid.problems`, each with its place in the code. A client with no `worker` only sends, reads and commands; a client with a `worker` can also `serve()`.
-- `Database::new(url)` accepts builder calls including `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.log_statements(bool)` and `.pooler_session_url(url)` for a direct listener session URL behind a transaction pooler.
+- `Database::new(url)` accepts builder calls including `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.close_idle_after(idle_close)`, `.tcp_user_timeout(duration)`, `.log_statements(bool)` and `.pooler_session_url(url)` for a direct listener session URL behind a transaction pooler.
 - `app.close().await` closes the connections. There is no close on drop.
 
 ## Queues and Retention
@@ -76,7 +76,7 @@ The worker process groups are chosen by `Config::worker(worker)`:
 `Worker::new(name).shared_async(..)` adds a shared async group; `.shared_thread(..)` and `.isolated(..)` add the
 other groups. A worker needs a group for each mode that a served task uses, or an isolated group, which serves a task
 of every mode (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). When
-`Definitions` holds a workflow, the worker also needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))`.
+`Definitions` holds a workflow, the worker also needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))`. A wake-up is one turn in which a worker moves a workflow run forward, and `wake_up_crash_limit` is the count of failed wake-ups in a row that quarantines one run. A quarantined run runs no wake-up until `app.unblock` after a fix of the cause.
 
 Other `Config` calls are `.scheduler(..)`, `.telemetry(..)`, `.app_database(..)`, `.value_codec(..)`,
 `.refuse_sends_and_starts()` and `.give_up_after(duration)`. A `duration` is `std::time::Duration`; all lengths are

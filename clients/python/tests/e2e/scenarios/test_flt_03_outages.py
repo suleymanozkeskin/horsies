@@ -53,13 +53,13 @@ SHORT_OUTAGE: Final = BEAT_INTERVAL
 """The short outage: one beat interval, so it always meets a beat, and the liveness of a worker survives it."""
 OUTAGE_AFTER_BEAT: Final = timedelta(milliseconds=300)
 """The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat, 1 s after that one,
-and its retry 250 ms later (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) meet the
+and its retry 250 ms later (`BEAT_RETRY_FIRST_DELAY` of core/worker/src/worker/runner_beats.rs, doubled each time) meet the
 outage. The next retries come 1.75 s and 2.75 s after the beat, both before the self-stop (3 s): the first one lands
 with more than 1 s left, and on a slow machine the second one is still in time."""
 LONG_OUTAGE: Final = timedelta(seconds=8)
 """The long outage (the catalog): above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself."""
 SELF_STOPPED_BY_LIVENESS_EXIT: Final = 5
-"""The exit code `SELF_STOPPED_BY_LIVENESS` of `perennial worker` (core/src/worker/run_end.rs; `WorkerExitCode`)."""
+"""The exit code `SELF_STOPPED_BY_LIVENESS` of `perennial worker` (core/worker/src/worker/run_end.rs; `WorkerExitCode`)."""
 
 # The specification of FLT-03 (catalog entry), written from the scenario: the region reports its keys in code order; the
 # five steps of the first wave each lose one attempt to the long outage and run again; `region-b` runs once.

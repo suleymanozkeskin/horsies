@@ -15,6 +15,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
   RunFilter,
   TestRuntime,
   defineDurableFunction,
@@ -222,6 +223,8 @@ describe("frozen v10 programs on the test runtime", () => {
 
         getSpecProgramState().reportMode = "SOURCE_UNAVAILABLE";
 
+        // A lost reply of its own: a keyed send that lost none leaves an arm, and the close of the runtime reports it.
+        rt.loseNextReply("SEND");
         const failing = await rt.app.send(tasksMod.generateReport, { reportId: "r-err", format: "PDF" });
 
         assert.equal(failing.kind, "SENT", `expected SENT, got ${failing.kind}`);
@@ -421,7 +424,7 @@ describe("frozen v10 programs on the test runtime", () => {
         input,
         output,
         execution: "SHARED_ASYNC",
-        deadline: Duration.hours(1),
+        deadline: RunDeadline.after(Duration.hours(1)),
         queue: repairQueue,
         retention: Retention.days(7),
       });

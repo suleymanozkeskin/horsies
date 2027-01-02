@@ -343,8 +343,8 @@ type AnyTaskRunRef = TaskRunRef<unknown, unknown, unknown>;
 
 type AnyWorkflowRunRef = WorkflowRunRef<unknown, unknown, unknown>;
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export type PROCESS_LOSS_CODESValueType = readonly RetryableBuiltInCode[];
 
 type Declared<E> = E extends unknown ? E & { readonly ok: false } : never;

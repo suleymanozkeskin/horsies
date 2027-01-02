@@ -377,7 +377,7 @@ SELECT y56_check('U2 a due time 31 days away is refused before any write', y56_d
 SELECT y56_check('T1 the production perennial_now is the transaction time', perennial_now() = now());
 SELECT y56_check('T2 perennial_clock_timestamp moves inside a transaction', perennial_clock_timestamp() <= clock_timestamp());
 SELECT y56_check('T3 the production bodies are SQL of one SELECT with no FROM (inlined)',
-    (SELECT bool_and(prosrc IN ('SELECT now()', 'SELECT clock_timestamp()') AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'sql'))
+    (SELECT bool_and(prosrc IN ('SELECT pg_catalog.now()', 'SELECT pg_catalog.clock_timestamp()') AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'sql'))
      FROM pg_proc WHERE proname IN ('perennial_now', 'perennial_clock_timestamp')
        AND pronamespace = current_schema()::regnamespace));
 -- T3 reads the functions of its own schema ( runs this file in a database whose schema eq

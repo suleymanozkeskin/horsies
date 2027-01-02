@@ -21,6 +21,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
 } from "../../../../perennial/src/index.ts";
@@ -112,7 +113,7 @@ export function program(): Program {
     input: h.object({ orderId: h.string() }),
     output: h.object({ effect: h.string(), orderId: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Paid],
   });
@@ -147,7 +148,7 @@ export function program(): Program {
     input: h.object({ orderId: h.string() }),
     output: h.object({ effect: h.string(), orderId: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

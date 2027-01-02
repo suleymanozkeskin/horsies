@@ -11,6 +11,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   WorkflowRunId,
 } from "../../perennial/src/index.ts";
 
@@ -22,7 +23,7 @@ export const WAITING_WORKFLOW = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ note: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   signals: [RESUME_SIGNAL],
 });
@@ -33,7 +34,7 @@ export const STARTING_WORKFLOW = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ started: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -43,7 +44,7 @@ export const SIGNAL_BY_ID_WORKFLOW = defineDurableFunction({
   input: h.object({ targetRunId: h.string(), note: h.string() }),
   output: h.object({ outcome: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   otherTargets: [WAITING_WORKFLOW],
 });

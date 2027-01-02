@@ -176,7 +176,7 @@ def def_last_step(attempt: perennial.Attempt, value: Num) -> perennial.TaskResul
     'lv_chain',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     check_inputs=(1, 2),
 )
@@ -210,7 +210,7 @@ async def reads_marker(attempt: perennial.AsyncAttempt, marker: PathOnly) -> per
     'lv_left_work_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     check_inputs=(PathOnly(path='/tmp/unused'),),
 )
@@ -515,7 +515,7 @@ async def child_hook_pid(attempt: perennial.AsyncAttempt, value: int) -> perenni
     'lv_timeout_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     check_inputs=(Hold(seconds=1, path='/tmp/unused'),),
 )
@@ -532,7 +532,7 @@ BODY_SPAN_ID = 0x00F067AA0BA902B7
     'lv_trace_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def trace_child(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
@@ -545,7 +545,7 @@ async def trace_child(ctx: perennial.AsyncWorkflowContext, value: int) -> perenn
     'lv_trace_parent',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def trace_parent(ctx: perennial.AsyncWorkflowContext, traced: Traced) -> perennial.WorkflowResult[str]:
@@ -573,7 +573,7 @@ async def trace_parent(ctx: perennial.AsyncWorkflowContext, traced: Traced) -> p
     'lv_graph_under_durable',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def graph_under_durable(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:

@@ -125,7 +125,7 @@ def program() -> Program:
         return perennial.Ok(value)
 
     @perennial.durable_function(
-        'claim_order_call_with_options', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE
+        'claim_order_call_with_options', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def call_with_options(
         ctx: perennial.AsyncWorkflowContext, value: NamedLikeOptions

@@ -28,6 +28,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -217,7 +218,7 @@ export function program(mode: Mode): Program {
     input: h.object({ job: h.string() }),
     output: h.object({ job: h.string(), pages: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -250,7 +251,7 @@ export function program(mode: Mode): Program {
     input: h.object({ job: h.string() }),
     output: h.object({ job: h.string(), node: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

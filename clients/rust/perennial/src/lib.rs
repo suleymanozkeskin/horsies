@@ -328,7 +328,7 @@ pub(crate) mod sealed {
         pub name: &'static str,
         pub version: u16,
         pub encoded_input: &'a crate::json_values::EncodedInput,
-        pub deadline: Option<crate::RunDeadline>,
+        pub deadline: Option<std::time::Duration>,
         pub priority: Option<u8>,
         /// The names that `among` gave.
         pub candidates: Option<&'a [&'static str]>,
@@ -394,6 +394,7 @@ below_large_error!(
 mod panics;
 mod producer_metrics;
 mod trace_context;
+mod web_access;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second
 /// `ctx.reply` to one signal, a call of the outer client inside a worker child process, a node value used outside a

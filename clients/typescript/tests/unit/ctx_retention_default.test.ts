@@ -13,6 +13,7 @@ import {
   defineTask,
   Once,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/engine/definitions.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
 import { Duration } from "../../perennial/src/engine/units.ts";
@@ -58,7 +59,7 @@ describe("the retention of a new run of a durable context", () => {
     input: item,
     output: item,
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
   });
 
   const approval = defineSignal({

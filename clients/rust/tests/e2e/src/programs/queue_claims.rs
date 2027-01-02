@@ -37,7 +37,7 @@ const WAKE_UP_SEATS: u32 = 4;
 const LONG_CLAIM_LEASE: Duration = Duration::from_secs(10 * 60);
 
 /// Above the time between two full recovery passes of a worker (30 s, the default `check_interval` of
-/// `core/src/core/config/recovery.rs`) and the claim lease together. The death span is above it.
+/// `core/model/src/core/config/recovery.rs`) and the claim lease together. The death span is above it.
 const PATIENT_SELF_STOP_AFTER: Duration = Duration::from_secs(2 * 60);
 
 /// Shorter than the gate wait of `Hold`: a patient worker that stops ends the held attempt soon.

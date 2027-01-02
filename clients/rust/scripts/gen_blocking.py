@@ -30,6 +30,7 @@ SURFACES = [
     ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
+    ("client.rs", "impl Tasks {"),
     ("client.rs", "impl Limits {"),
     ("client.rs", "impl Feed {"),
     ("client.rs", "impl Ops {"),
@@ -127,6 +128,12 @@ impl BlockingRuntime {
 }
 
 /// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`crate::DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
@@ -309,6 +316,13 @@ pub struct Queues {
     runtime: BlockingRuntime,
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    inner: crate::Tasks,
+    runtime: BlockingRuntime,
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -338,6 +352,7 @@ pub struct Client {
     runtime: BlockingRuntime,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -350,6 +365,7 @@ impl Client {
         Client {
             schedules: Schedules { inner: inner.schedules().clone(), runtime: runtime.clone() },
             queues: Queues { inner: inner.queues().clone(), runtime: runtime.clone() },
+            tasks: Tasks { inner: inner.tasks().clone(), runtime: runtime.clone() },
             limits: Limits { inner: inner.limits().clone(), runtime: runtime.clone() },
             feed: Feed { inner: inner.feed().clone(), runtime: runtime.clone() },
             ops: Ops { inner: inner.ops().clone(), runtime: runtime.clone() },
@@ -449,7 +465,7 @@ TEMPLATES = {
         "shared: Arc::clone(&self.shared), app_database: self.app_database.clone(), runtime: self.runtime.clone() }"
     ),
     ("Client", "create"): "crate::Client::create(definitions, config).map(Client::of)",
-    ("Client", "with_give_up_after"): "Client::of(self.inner.with_give_up_after(bound))",
+    ("Client", "with_give_up_after"): "self.inner.with_give_up_after(bound).map(Client::of)",
     ("Client", "transaction"): (
         "CallerTransaction { connection: ConnectionAdapter { connection }, "
         "route: crate::client::TransactionRoute::Client(Arc::clone(&self.inner.shared)), "
@@ -461,6 +477,7 @@ TEMPLATES = {
     ),
     ("Client", "schedules"): "&self.schedules",
     ("Client", "queues"): "&self.queues",
+    ("Client", "tasks"): "&self.tasks",
     ("Client", "limits"): "&self.limits",
     ("Client", "feed"): "&self.feed",
     ("Client", "ops"): "&self.ops",
@@ -574,7 +591,7 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
         return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
     # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
     # have a template, so the generator names it as not written.
-    blocking_words = ("Client", "Transaction", "CallsNow", "CallsAfterCommit", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp", "UnfinishedWait")
+    blocking_words = ("Client", "Transaction", "CallsNow", "CallsAfterCommit", "Schedules", "Queues", "Tasks", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp", "UnfinishedWait")
     if any(word in returns for word in blocking_words):
         unwritten.append(f"{owner}::{name}")
         return NO_TEMPLATE

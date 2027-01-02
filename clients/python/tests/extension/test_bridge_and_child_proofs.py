@@ -18,11 +18,14 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
 import perennial
 import perennial._core as _core
+from perennial.core.worker.child_loop import LoopOfTheChild
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 
@@ -42,6 +45,29 @@ def test_core_bridge_basics_and_async_blocking() -> None:
     loop_hb = _core.CoreHostLoop()
     loop_hb.turned()
     assert _core.protocol_numbers().protocol_version >= 14
+
+
+class _LoopThatNotesItsReaders(asyncio.SelectorEventLoop):
+    """A loop that notes on which thread a reader was added."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads_of_readers: list[int] = []
+
+    # SAFETY: the signature of asyncio: a descriptor or an object that has one, and a callback with its arguments.
+    def add_reader(self, fd: Any, callback: Callable[..., Any], *args: Any) -> None:
+        self.threads_of_readers.append(threading.get_ident())
+        super().add_reader(fd, callback, *args)
+
+
+def test_the_queue_of_the_loop_of_a_child_opens_on_the_thread_of_the_loop() -> None:
+    """The core host runs on a second thread while the loop runs, and only the thread of a loop may add a reader to it."""
+    loop = _LoopThatNotesItsReaders()
+    try:
+        _ = _core.CoreHostLoop(LoopOfTheChild(loop, threading.get_ident()))
+        assert loop.threads_of_readers == [threading.get_ident()]
+    finally:
+        loop.close()
 
 
 def test_core_bridge_defect_class_and_errors() -> None:

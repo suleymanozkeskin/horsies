@@ -13,6 +13,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunFilter,
   RunLimit,
   TestRuntime,
@@ -53,7 +54,7 @@ const slowChild = defineDurableFunction({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
 });
 
@@ -70,7 +71,7 @@ const parentFlow = defineDurableFunction({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
   otherTargets: [doubleTask, slowChild],
 });
@@ -104,7 +105,7 @@ const stepGraph = defineGraph({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
 });
 
@@ -143,7 +144,7 @@ const limitedChild = defineGraph({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
   runLimit: CHILD_CAP,
 });
@@ -165,7 +166,7 @@ const refusedParent = defineDurableFunction({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
   otherTargets: [limitedTask, limitedChild],
 });
@@ -208,7 +209,7 @@ const lateGraph = defineGraph({
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
 });
 

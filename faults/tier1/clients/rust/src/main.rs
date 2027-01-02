@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use perennial::{Client, WebUi, WebUiRequest};
+use perennial::{Client, WebAccess, WebUi, WebUiRequest};
 use perennial_fault_worker::{build_client, run_ctl};
 
 #[derive(Clone)]
@@ -91,6 +91,9 @@ async fn serve_ui(
     served
 }
 
+/// The names under which the lab reaches this process: its service in the compose file, and the host of a local run.
+const SERVED_HOSTS: [&str; 3] = ["web-rust", "localhost", "127.0.0.1"];
+
 fn run_web_mount(args: &[String]) -> ExitCode {
     let mut host = "0.0.0.0".to_owned();
     let mut port: u16 = 8081;
@@ -124,7 +127,10 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ui = Arc::new(app.ops().web_ui(true));
+    let ui = Arc::new(
+        app.ops()
+            .web_ui(WebAccess::open_to_every_caller(SERVED_HOSTS), true),
+    );
     let bind_addr = format!("{host}:{port}");
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -140,48 +146,6 @@ fn run_web_mount(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("perennial-fault-rust web-mount failed: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run_metrics(args: &[String]) -> ExitCode {
-    let mut listen = "0.0.0.0:9102".to_owned();
-    let mut idx = 0usize;
-    while idx < args.len() {
-        match args[idx].as_str() {
-            "--metrics-listen" if idx + 1 < args.len() => {
-                listen = args[idx + 1].clone();
-                idx += 2;
-            }
-            other => {
-                eprintln!("perennial-fault-rust metrics unknown arg: {other}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let app = match build_client(None, None) {
-        Ok(app) => app,
-        Err(error) => {
-            eprintln!("perennial-fault-rust metrics build_app failed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let ui = Arc::new(app.ops().web_ui(false));
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(error) => {
-            eprintln!("perennial-fault-rust metrics runtime failed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(serve_ui(app, ui, &listen, "")) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("perennial-fault-rust metrics failed: {error}");
             ExitCode::FAILURE
         }
     }
@@ -317,7 +281,6 @@ fn main() -> ExitCode {
     if let Some((first, rest)) = args.split_first() {
         match first.as_str() {
             "web-mount" => return run_web_mount(rest),
-            "metrics" => return run_metrics(rest),
             "worker" => return run_worker(rest),
             "ctl" => return run_ctl_main(rest),
             other => {
@@ -326,6 +289,6 @@ fn main() -> ExitCode {
             }
         }
     }
-    eprintln!("usage: perennial-fault-rust <worker|web-mount|metrics|ctl> ...");
+    eprintln!("usage: perennial-fault-rust <worker|web-mount|ctl> ...");
     ExitCode::from(2)
 }

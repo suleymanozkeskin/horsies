@@ -31,7 +31,9 @@ The code examples on this page are Python.
 | `Execution.ISOLATED`, `async def` or `def` body | isolated | a child process that serves one run at a time | `IsolatedProcesses` |
 
 - A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
-- An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
+- An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it. An idle child that ran something is also replaced when a waiting run needs a new child process: for example the last attempt of an isolated task with retries, or [the test of a suspected task](#a-task-that-crashes-shared-child-processes).
+- Python: a `def` body runs on a thread that lives longer than the body. A `threading.local` value that the body sets is there for a later body on the same thread, as in every thread pool.
+- Python: a body starts with each context variable at its default, also when another body, the start hook or the import of your app set it.
 - A shared thread task takes no cancel grace, because a thread cannot be cancelled.
   - Python: a `def` body of a shared task with `cancel_grace` is refused with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
   - TypeScript: the type of `"SHARED_THREAD"` has no `cancelGrace` key.
@@ -62,7 +64,7 @@ A worker gives a run more isolation than it asked for, never less.
   - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
   - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/perennial/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
 - `AsyncPerennial.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
-- The retry of an attempt that ended with `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
+- The retry of an attempt that ended with a code of the table [Where the Next Attempt Runs](#where-the-next-attempt-runs) runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves retries on `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 
@@ -212,15 +214,20 @@ With the worker running (`perennial worker app:app`), `python producer.py` print
 render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch: completed fetched
-fetch_then_die: ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 hash_blocking: TASK_STUCK
 ```
+
+The first crash of `fetch_then_die` was alone in a fresh child, so the task runs alone from then on (see [A Task That Crashes Shared Child Processes](#a-task-that-crashes-shared-child-processes)). Its second run goes to the isolated child, which has run nothing since `render` crashed the one before it.
 
 | Event | Code of the run | Why |
 |-------|-----------------|-----|
 | A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
 | A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
+| A child goes above its memory limit | None: its runs end as usual | The worker reads the memory after a run ends, gives the child no new run and replaces it. No client of 0.10.0 gives `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`. |
+| A child ends at a defect of Perennial before any body began in it (exit 86), or sends a frame of another protocol version | `ATTEMPT_LOST_SEAT_DEFECT` for every run | Perennial is the cause. No run is blamed, and the runs do not leave their seats. |
+| A child ends at a defect of Perennial after a body began in it (its core stopped, 80; the engine of a wake-up panicked, 84; a frame of the worker does not read, 72), or sends a frame that breaks the protocol | As a death of the child: `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` for a run alone in a fresh child | A body can have caused it, so the lone run of a fresh child is blamed, and the end keeps the exit. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
 | An isolated body is still running at its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace` (5 seconds with `LEAVE_TO_BODY`). Then the worker kills the child. |
@@ -238,12 +245,39 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 | Code of the attempt | The next attempt runs |
 |---------------------|-----------------------|
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | Once in an isolated child process |
-| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
 | Every other code | On a seat of its own mode |
 
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
 
 A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `perennial check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
+
+### A Task That Crashes Shared Child Processes
+
+The rules above follow one run. Perennial also follows the task, because a new run of a crashing task would end its neighbours again.
+
+A crash of a shared child process with two or more runs in it does not name its cause: every task with a run in the process is a suspect. Perennial finds the cause with a test:
+
+1. After the crash, the next attempt of each suspected task runs alone in a new child process. The move happens before the body starts, so no body runs twice. A task has as many tests at once as it had crashes, and its other attempts share a process meanwhile.
+2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
+3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes must pass more tests: 1, 2, 4, up to 32. After 32 passed tests it starts again at 1. A crash in a process that did not run the task changes nothing for it.
+
+A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, the cause `CRASHED_ALONE`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
+
+A task that runs alone shares a process again after 100 attempts in a row that end without a crash. After a repair, you do not have to wait for them:
+
+| | Python | TypeScript | Rust |
+|---|---|---|---|
+| Read where the attempts of a task run | `app.tasks.state(name)` | `app.tasks.state(name)` | `app.tasks().state(name)` |
+| Let the task share a process again | `app.tasks.share_again(name, reason=)` | `app.tasks.shareAgain(name, { reason })` | `app.tasks().share_again(name, reason)` |
+| Let each new attempt run alone, until you share the task again | `app.tasks.run_alone(name, reason=)` | `app.tasks.runAlone(name, { reason })` | `app.tasks().run_alone(name, reason)` |
+
+- A run in the crashed process still ends as its retry policy says. A run without a retry for `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` ends failed, because a second run could repeat its effects.
+- A task that runs alone can fall behind. A worker without an isolated group runs one such attempt at a time. Add `isolated=IsolatedProcesses(count=...)` to the worker.
+- `perennial check --live` reports the task as `TASK_RUNS_ALONE`. The metric is `perennial.tasks.not_shared`, and the feed has the event `TaskPlacementChangedEvent`.
+- A crash that needs two tasks together is not found: each task passes its tests alone. The crashes stay in the feed as `ChildProcessIncidentEvent`.
+- The wake-ups of a workflow keep the rule for one run. A workflow is not tested by its name.
+- `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off for the whole database. Then only the rules for one run apply. `app.tasks.run_alone` still works.
 
 ## When a Seat Is Free Again
 
@@ -277,8 +311,8 @@ The body of a durable function follows the same rule in each wake-up. See [How a
 
 `recycle_above_memory_bytes` (TypeScript `recycleAboveMemoryBytes`, Rust `.recycle_above_memory_bytes(bytes)`) retires a child process when its resident memory reaches the size. Each group has its own setting. With no setting, memory never recycles a child.
 
-- The child reads its resident memory when a run ends, and sends the size with the end of the run. There is no timer: a child that runs nothing reads no size.
-- A run in progress is not stopped. An isolated child retires after the run that reached the size. A shared child takes no new run, its other runs finish in their own time (each within its timeout), and then it retires.
+- The child reads its resident memory when a run ends, and sends the size with the end of the run. There is no timer: a child that runs nothing is not recycled. At the start of the worker, each child also reads its size once. A limit at or below that size refuses the start with `CHILD_BASELINE_OVER_LIMIT`.
+- A run in progress is not stopped. An isolated child retires after the run that reached the size. A shared child takes no new run, its other runs finish in their own time (each within its timeout), and then it retires. When one of its runs is stuck, the worker kills the child when only stuck runs remain, or after `max_drain_time` at the latest.
 - A size that the child cannot read never recycles it.
 - The worker starts a new child in the place of the retired one.
 

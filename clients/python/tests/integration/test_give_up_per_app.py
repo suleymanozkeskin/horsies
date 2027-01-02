@@ -63,7 +63,7 @@ async def test_the_returned_app_is_a_client_of_the_core_and_close_on_it_closes_t
         # The worker child, the web UI and the command line take the client object itself.
         # SAFETY: the test reads the private client of the app to check its class; it calls nothing on it.
         assert type(returned._core) is _core.CoreClient  # pyright: ignore[reportPrivateUsage]
-        _ = returned.ops.web_ui(allow_commands=False)
+        _ = returned.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         await returned.close()
         with pytest.raises(perennial.PerennialDefect):
             _ = await rt.app.send(_echo, 'after close')

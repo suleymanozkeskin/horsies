@@ -23,6 +23,7 @@ import {
   implement,
   ok,
   outcomesOf,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -339,7 +340,7 @@ export function program(mode: Mode): Program {
       taxChain: h.string(),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -456,7 +457,7 @@ export function program(mode: Mode): Program {
     input: h.object({ invoiceId: h.string() }),
     output: h.int(),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -475,7 +476,7 @@ export function program(mode: Mode): Program {
     input: h.object({ invoiceId: h.string() }),
     output: h.int(),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

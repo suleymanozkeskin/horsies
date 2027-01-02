@@ -17,7 +17,6 @@
 //! - It ends only when the channel closes. The sender lives in a static, so
 //!   it runs for the life of the process.
 
-use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -28,6 +27,7 @@ use super::js_sink::{self, Handed, NotTaken, SINK_ANSWER_BOUND};
 use super::levels::{RecordLevel, LEVELS};
 use super::names::LoggerName;
 use crate::process_core::panic_rule::{background_task_panicked, take_panic_cause, PanicReport};
+use perennial_core::telemetry::logs::write_line;
 
 /// Most records handed to the sink at a time.
 pub const FORWARD_BATCH: usize = 256;
@@ -123,10 +123,9 @@ fn settle_batch(sink: &LogSink, batch: &[CoreLogRecord], handed: Handed) {
         Handed::Abandoned => sink.records_abandoned(batch.len()),
         Handed::NoJavaScriptSink => write_stderr(batch),
         Handed::NotTaken(reason) => {
-            let _write_failure_ignored = writeln!(
-                std::io::stderr(),
-                "{}",
-                not_taken_notice(current_format(), batch.len(), &reason)
+            let _write_failure_ignored = write_line(
+                &mut std::io::stderr(),
+                not_taken_notice(current_format(), batch.len(), &reason),
             );
             write_stderr(batch);
         }
@@ -148,7 +147,7 @@ fn not_taken_notice(format: LogFormatKind, count: usize, reason: &NotTaken) -> S
 fn write_stderr(batch: &[CoreLogRecord]) {
     let mut stderr = std::io::stderr().lock();
     for record in batch {
-        let _write_failure_ignored = writeln!(stderr, "{}", record_line(record));
+        let _write_failure_ignored = write_line(&mut stderr, record_line(record));
     }
 }
 

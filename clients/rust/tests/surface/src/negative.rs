@@ -896,8 +896,10 @@ pub mod sealed_end_run_cancelled {
 pub mod sealed_id {
     use perennial::TaskRunId;
     /// An id comes from an answer or from `parse` (E0451).
-    pub fn case(text: String) -> TaskRunId {
-        TaskRunId { text }
+    pub fn case() -> TaskRunId {
+        TaskRunId {
+            core: unreachable!(),
+        }
     }
 }
 
@@ -2387,5 +2389,15 @@ pub mod run_of_an_attempt_is_an_id {
     /// A raw id is `run_id()`; a field or an accessor `run` gives a run ref (E0599).
     pub fn case(attempt: &Attempt) -> &TaskRunId {
         attempt.run()
+    }
+}
+
+#[cfg(feature = "start_without_a_deadline")]
+pub mod start_without_a_deadline {
+    use crate::fixtures::*;
+    use perennial::{DurableFunction, DurableFunctionCall, RunDeadline};
+    /// Only a definition says that its runs have no deadline: a start takes a length (E0308).
+    pub fn case(order: Order) -> DurableFunctionCall<Order, Receipt, OrderError> {
+        Fulfill::call(order).deadline(RunDeadline::NoDeadline)
     }
 }

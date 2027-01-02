@@ -124,7 +124,7 @@ def _hold_the_thread_once(trace: Trace) -> None:
     'bs_a_durable_body_blocks_the_loop_once',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=WEEK,
 )
 async def a_durable_body_blocks_the_loop_once(ctx: perennial.AsyncWorkflowContext, trace: Trace) -> perennial.WorkflowResult[int]:
@@ -144,7 +144,7 @@ async def inline_blocks_the_loop_once(attempt: perennial.AsyncAttempt, trace: Tr
     'bs_an_inline_step_blocks_the_loop_once',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=WEEK,
 )
 async def an_inline_step_blocks_the_loop_once(ctx: perennial.AsyncWorkflowContext, trace: Trace) -> perennial.WorkflowResult[int]:
@@ -481,7 +481,7 @@ async def names_its_traced_tasks(attempt: perennial.AsyncAttempt, value: int) ->
     'bs_a_durable_body_names_its_traced_tasks',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=WEEK,
 )
 async def a_durable_body_names_its_traced_tasks(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[list[str]]:

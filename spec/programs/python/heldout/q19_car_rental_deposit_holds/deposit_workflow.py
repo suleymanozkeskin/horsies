@@ -62,7 +62,7 @@ def not_completed_reason(ended: RunEndReason) -> str:
     "car_rental_deposit_hold",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=35),
+    deadline=perennial.RunDeadline.after(timedelta(days=35)),
     queue=RENTAL_QUEUE,
     retention=Retention.days(180),
     signals=(CarReturned,),

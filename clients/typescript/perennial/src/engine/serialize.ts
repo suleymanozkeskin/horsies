@@ -46,7 +46,9 @@ import { getAddon, unwrapSync } from "./bridge.ts";
 import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
+  IdleCloseInternal,
   OutputLimitInternal,
+  StoredValueLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
@@ -74,9 +76,11 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  IdleClose,
   MatchKey,
   Schema,
   ValueCodec,
+  StoredValueLimit,
 } from "./types.ts";
 
 /** What each fault of the members of a `ctx.waitFirst` says. */
@@ -269,6 +273,16 @@ function serializeCap(cap: CapInternal): unknown {
     : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
 }
 
+/** The stored value limit of the cluster as declared, or the default of the core. Pure. */
+function serializeStoredValueLimit(limit: StoredValueLimit | undefined): unknown {
+  if (limit === undefined) {
+    return { kind: "AT_MOST_BYTES", bytes: CLIENT_DEFAULTS.cluster.storedValueLimitBytes };
+  }
+
+  // SAFETY: a stored value limit is made by `StoredValueLimit`, which builds a `StoredValueLimitInternal`.
+  return (limit as unknown as StoredValueLimitInternal)._limit;
+}
+
 /** The output limit of a task as declared, or `null` for none: the core applies its default. Pure. */
 function serializeOutputLimit(limit: OutputLimitInternal | undefined): unknown {
   if (limit === undefined) {
@@ -307,6 +321,12 @@ function mergePublishedNames(
   merged: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
   version: readonly { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
 ): void {
+  const heldCounts = new Map<string, number>();
+
+  for (const entry of merged) {
+    heldCounts.set(entry.name, (heldCounts.get(entry.name) ?? 0) + 1);
+  }
+
   const listed = new Map<string, number>();
 
   for (const entry of version) {
@@ -314,8 +334,11 @@ function mergePublishedNames(
   }
 
   for (const entry of version) {
-    if (merged.filter((held) => held.name === entry.name).length < (listed.get(entry.name) ?? 0)) {
+    const held = heldCounts.get(entry.name) ?? 0;
+
+    if (held < (listed.get(entry.name) ?? 0)) {
       merged.push(entry);
+      heldCounts.set(entry.name, held + 1);
     }
   }
 }
@@ -518,7 +541,7 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
   const cap = cluster?.clusterCap as unknown as CapInternal | undefined;
 
   return {
-    stored_value_limit: cluster?.storedValueLimitBytes ?? CLIENT_DEFAULTS.cluster.storedValueLimitBytes,
+    stored_value_limit: serializeStoredValueLimit(cluster?.storedValueLimit),
     cluster_cap: cap === undefined ? { kind: "UNLIMITED" } : serializeCap(cap),
     worker_snapshot_days: declaredDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
     ),
@@ -529,6 +552,7 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
       cluster?.lockEntriesForOtherApps ?? CLIENT_DEFAULTS.cluster.lockEntriesForOtherApps,
+    suspected_tasks: cluster?.suspectedTasks ?? "TEST_ALONE",
     site: null,
   };
 }
@@ -1108,7 +1132,7 @@ export function serializeDefinitions(
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
         retention: durDef._retention !== undefined ? serializeRetention(durDef._retention) : null,
-        run_deadline_us: durDef._deadline !== null ? declaredMicros(durDef._deadline, "deadline") : null,
+        run_deadline_us: durDef._deadline._length !== null ? declaredMicros(durDef._deadline._length, "deadline") : null,
         body: {
           kind: "DURABLE_FUNCTION",
           max_steps_per_segment: durDef._maxStepsPerSegment,
@@ -1313,7 +1337,7 @@ export function serializeDefinitions(
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
-        run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
+        run_deadline_us: graphDef._deadline._length !== null ? declaredMicros(graphDef._deadline._length, "deadline") : null,
         body: { kind: "GRAPH", check_input_count: checkInputCountOf(impl) },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
@@ -1459,6 +1483,32 @@ export function serializeDefinitions(
   };
 }
 
+/** Whether `value` was built by `IdleClose`. Pure. */
+function isBuiltIdleClose(value: IdleClose): value is IdleCloseInternal {
+  return "_close" in value;
+}
+
+/** The wire form of `Database.closeIdleAfter`; absent: the default wait. Defect: a value that `IdleClose` did not
+ * build. */
+function serializeIdleClose(value: IdleClose | undefined): Record<string, unknown> {
+  if (value === undefined) {
+    return { kind: "AFTER", wait_us: CLIENT_DEFAULTS.database.closeIdleAfterSeconds * MICROS_PER_SECOND };
+  }
+
+  if (!isBuiltIdleClose(value)) {
+    throw new PerennialDefect("IdleClose", "database.closeIdleAfter: expected IdleClose.NEVER or IdleClose.after(duration)");
+  }
+
+  const close = value._close;
+
+  switch (close.kind) {
+    case "NEVER":
+      return { kind: "NEVER" };
+    case "AFTER":
+      return { kind: "AFTER", wait_us: durationToMicros(close.wait, "database.closeIdleAfter") };
+  }
+}
+
 /** Serialize `Database` settings into `DatabaseDto` JSON. */
 export function serializeDatabaseConfig(database: Database): Record<string, unknown> {
   return {
@@ -1469,6 +1519,7 @@ export function serializeDatabaseConfig(database: Database): Record<string, unkn
     ),
     recycle_after_us: durationOrDefaultUs(database.recycleAfter, CLIENT_DEFAULTS.database.recycleAfterSeconds, "database.recycleAfter",
     ),
+    close_idle_after: serializeIdleClose(database.closeIdleAfter),
     tcp_user_timeout_us: durationOrDefaultUs(database.tcpUserTimeout, CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds, "database.tcpUserTimeout",
     ),
     log_statements: database.logStatements ?? false,

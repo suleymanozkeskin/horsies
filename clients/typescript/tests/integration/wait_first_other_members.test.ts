@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retry, TestRuntime, WorkflowRunId } from "perennial-engine";
+import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retry, RunDeadline, TestRuntime, WorkflowRunId } from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -35,7 +35,7 @@ const sleeper = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(2),
+  deadline: RunDeadline.after(Duration.days(2)),
 });
 
 const RACE_INPUT = h.object({ childOnly: h.bool(), unfinished: h.enumOf(["LET_RUN", "STOP"]) });
@@ -46,7 +46,7 @@ const race = defineDurableFunction({
   input: RACE_INPUT,
   output: h.object({ answer: h.string(), child: h.string(), childEnd: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(2),
+  deadline: RunDeadline.after(Duration.days(2)),
 });
 
 const stepAtTime = defineDurableFunction({
@@ -55,7 +55,7 @@ const stepAtTime = defineDurableFunction({
   input: h.none(),
   output: h.object({ answer: h.string(), stepEnd: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(3),
+  deadline: RunDeadline.after(Duration.days(3)),
 });
 
 const listRace = defineDurableFunction({
@@ -64,7 +64,7 @@ const listRace = defineDurableFunction({
   input: h.none(),
   output: h.object({ index: h.int(), answer: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(3),
+  deadline: RunDeadline.after(Duration.days(3)),
 });
 
 const DEFINITIONS = Definitions({

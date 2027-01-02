@@ -10,24 +10,27 @@ use super::{
     fixture, go_arrives, raises, step_through_the_run_lock, turn_under_the_lock, GO, GRAPH, HELD,
     HOUR, PEER, QUARANTINED, STATE_CHANGE, STEP_CHANGE, VERSION_MOVED, VERSION_MOVE_REFUSED,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
-use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::workflow_engine::durable::{
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::wake_up::{
+    keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
+    FreshConfirmationOutcome, FreshConfirmationRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind,
+};
+use perennial_core_durable::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
-use crate::workflow_engine::signals::request_end;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{
-    keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    FreshConfirmationOutcome, FreshConfirmationRequest, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpExitFacts, WakeUpFailureKind,
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
 };
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
+use perennial_core_store::workflow_engine::signals::request_end;
+use perennial_core_store::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpExitFacts};
 
 fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
@@ -121,7 +124,7 @@ async fn a_wake_up_that_records_a_timer_writes_times_read_under_the_lock() {
         "got {waiting:?}"
     );
     h.advance_clock(3_601).await;
-    let timed_out = ["step ended_at 2", "outcome of step 2", STEP_CHANGE];
+    let timed_out = ["step ended_at 2", STEP_CHANGE];
     let outcome =
         turn_under_the_lock(&h, run, "the time limit", &timed_out, sleeps_then_waits).await;
     assert!(

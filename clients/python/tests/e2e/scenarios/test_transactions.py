@@ -36,6 +36,7 @@ from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.helpers_h import wait_suspended_in
 from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
+from tests.e2e.scenarios.topology import application_url
 from tests.integration.test_pt_web_shell import asgi_get
 from tests.json_support import json_list, json_object
 
@@ -59,7 +60,7 @@ async def place_order(
 ) -> Placed:
     """One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
     graph that the transaction writes, a keyed send; then the commit or the rollback of the application."""
-    async with await psycopg.AsyncConnection.connect(url) as connection:
+    async with await psycopg.AsyncConnection.connect(application_url(url)) as connection:
         async with app.transaction(connection) as tx:
             await connection.execute('INSERT INTO e2e_orders (order_id) VALUES (%s)', (order_id,))
             ref = OrderRef(order_id=order_id)
@@ -234,7 +235,7 @@ async def test_txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_w
         assert not first.alive() and first.leaked_children() == []
 
         order = OrderRef(order_id='o1')
-        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+        async with await psycopg.AsyncConnection.connect(application_url(scenario.url)) as connection:
             await _keep_the_transaction_open(connection)
             async with app.transaction(connection) as tx:
                 sent = await tx.now.send(prog.confirm_email, order)
@@ -329,7 +330,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
 
         order = OrderRef(order_id='o1')
         key = perennial.Once('receipt-o1', keep=timedelta(hours=1))
-        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+        async with await psycopg.AsyncConnection.connect(application_url(scenario.url)) as connection:
             await _keep_the_transaction_open(connection)
             signals: dict[str, perennial.HeldCall] = {}
             async with app.transaction(connection) as tx:
@@ -390,13 +391,13 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
 HOLD_OUTBOX_DELETE: Final = """
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
 FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
 """
-"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database."""
+"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database, for longer than all waits of phase 1."""
 
 
 @dataclass(frozen=True)
@@ -526,6 +527,16 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             first_end = await app.wait(first[0].started.run, max_wait=STEP_BOUND)
             # guarantee: O18p
             assert first_end == perennial.Completed(storefront.Done(effect='checkout', cart_id='c00')), first_end
+            # The relay gives the held delete up at its work deadline and applies the email row next. The kill takes an
+            # email that runs, and an email has no retry. So its end comes first.
+
+            async def c00_email_found() -> bool | None:
+                state = await app.state(first[0].sent.run)
+                return True if isinstance(state, perennial.Found) else None
+
+            await wait_until(c00_email_found, bound=STEP_BOUND, what='c00: the poll relay applied the email send')
+            first_email = await app.wait(first[0].sent.run, max_wait=STEP_BOUND)
+            assert first_email == perennial.Completed(storefront.Done(effect='email', cart_id='c00')), first_email
             # guarantee: O19p
             assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
             for held in first[1:]:
@@ -614,7 +625,7 @@ ANSWER_READ_PAUSE: Final = timedelta(milliseconds=20)
 longer by as much; every time that the test compares holds for any pause."""
 SAFETY_PASS_EVERY: Final = timedelta(seconds=5)
 """The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
-core/src/worker/relay/wake.rs)."""
+core/worker/src/worker/relay/wake.rs)."""
 PASS_MARGIN: Final = timedelta(seconds=1)
 """What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
 same margin). The longest measured time from the commit of a call until it was applied, with three test processes at once
@@ -625,7 +636,7 @@ ROUNDS: Final = 3
 """Engine tuning: the calls that the test measures for each relay wake. Each one alone decides."""
 WORKER_SESSIONS: Final = 'e2e_relay_worker'
 """The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
-for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs)."""
+for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs)."""
 
 
 @contextlib.asynccontextmanager
@@ -910,7 +921,7 @@ async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_ser
 async def _relays_on_the_workers_page(app: perennial.AsyncPerennial, pid: int) -> dict[str, datetime]:
     """The app databases without a LISTEN that the workers route of the web UI shows for the worker process `pid`, each
     with the time since when."""
-    status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/workers')
+    status, _, body = await asgi_get(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), '/api/workers')
     assert status == 200, body[:500]
     listed = [json_object(item) for item in json_list(json_object(json.loads(body))['workers'])]
     [snapshot] = [found for found in (json_object(item['snapshot']) for item in listed) if found['pid'] == pid]

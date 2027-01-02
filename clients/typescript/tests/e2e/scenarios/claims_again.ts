@@ -10,7 +10,7 @@ import * as helpersI from "./helpers_i.ts";
 import * as harness from "./harness.ts";
 import type { WorkerOutage } from "./worker_outage.ts";
 
-/** The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of core/src/worker/config.rs). */
+/** The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of core/worker/src/worker/config.rs). */
 const CLAIM_POLL_INTERVAL_MS = 5_000;
 
 /** Cut `worker`, which claimed `run` ahead of its busy seats, from the database until its claim lease ended and another

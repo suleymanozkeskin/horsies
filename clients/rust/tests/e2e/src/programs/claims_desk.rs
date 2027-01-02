@@ -559,7 +559,7 @@ pub fn claim_call(
         }
     };
     match deadline {
-        Some(after) => call.deadline(RunDeadline::After(after)),
+        Some(after) => call.deadline(after),
         None => call,
     }
 }

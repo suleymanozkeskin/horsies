@@ -185,6 +185,8 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.union([...])` | a union of the member types | One of two or more records. See [Unions](#unions). |
 | `h.recursive<T>(name, build)` | `T` | A schema that holds itself. See [Recursive Types](#recursive-types). |
 
+Define a schema one time, at the top of a module. The first read of a value under a schema makes a plan of the schema, which takes about 0.1 ms for 60 fields. A schema that a body builds again at each call pays that at each read.
+
 ### Unions
 
 `h.union` takes two or more records. A member is `h.object`, or `h.recursive` whose body is `h.object`.
@@ -275,7 +277,7 @@ See [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/).
 | The body returns | The value against the output schema. A declared error against its data schema. | The attempt ends with `RETURN_TYPE_MISMATCH`. |
 | A stored value is read | The stored value against the schema. | The attempt ends with `STORED_INPUT_UNREADABLE`, or the read gives `NOT_READ`. |
 
-Each schema of `h` has a JSON form, so each type that a definition declares crosses the wire. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
+Each schema of `h` has a JSON form, so each type that a definition declares crosses the wire. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. In a durable body, `ctx.signal` and `ctx.signalOrStart` refuse such a payload with the `INVALID_CALL` code `VALUE_TOO_LARGE`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
 
 ## Next Steps
 

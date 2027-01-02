@@ -17,6 +17,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type {
   Attempt,
@@ -495,7 +496,7 @@ const RUNS_THE_STEP_THAT_ENDS_AT_ONCE = implement(ENDS_AT_ONCE, async () => ok(n
 type Steps = NonNullable<Parameters<typeof defineDurableFunction>[0]["otherTargets"]>;
 
 function durableFunction(name: string, otherTargets: Steps): DurableFunctionDefinition<Place, null, never> {
-  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5), otherTargets });
+  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), otherTargets });
 }
 
 /** The durable function that runs the step of `bodyCase` with `runStep`. A step that the time limit of its wake-up stops
@@ -795,6 +796,11 @@ export function seatKindOf({ body }: BodyEndCase): ExecutionKind {
     case "ISOLATED_TASK":
       return "ISOLATED";
   }
+}
+
+/** Whether the isolated child process of a case stays. */
+export function keepsItsIsolatedProcess(bodyCase: BodyEndCase): boolean {
+  return seatKindOf(bodyCase) === "ISOLATED" && bodyCase.child === "STAYS";
 }
 
 /** The task of the runs that wait for a seat of the kind `kind`. More of them wait all the time than the worker has seats,

@@ -18,6 +18,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type TaskRunId,
@@ -117,7 +118,7 @@ export function program(mode: Mode): Program {
     input: h.object({ ref: h.string(), hold: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -127,7 +128,7 @@ export function program(mode: Mode): Program {
     input: h.object({ ref: h.string(), hold: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

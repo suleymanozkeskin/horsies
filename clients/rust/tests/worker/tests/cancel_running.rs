@@ -1,4 +1,4 @@
-//! Cancelling a RUNNING task on a live v0.9 worker across execution modes and
+//! Cancelling a RUNNING task on a live worker across execution modes and
 //! `OnStopRequest` policies (`KillAfterGrace` vs `LeaveToBody`).
 
 use std::time::{Duration, Instant};

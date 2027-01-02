@@ -366,7 +366,9 @@ export type ShownValue =
   | { kind: 'too_large_to_show'; bytes: number }
   | { kind: 'erased' }
   /** The value codec of the app does not read the stored form. */
-  | { kind: 'unreadable' };
+  | { kind: 'unreadable' }
+  /** The value was the result of a task run whose record is gone. */
+  | { kind: 'removed' };
 
 /** The latest value that a run published under one name. */
 export interface PublishedValue {

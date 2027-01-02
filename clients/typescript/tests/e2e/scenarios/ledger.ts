@@ -344,6 +344,13 @@ export async function recordStart(
   });
 }
 
+/** Record a start and give its 1-based number among the starts of this body and key. */
+export async function recordCountedStart(body: string, key: string, facts: AttemptFacts): Promise<number> {
+  await recordStart(body, key, facts);
+
+  return (await bodyStarts(databaseUrl(), body)).filter((start) => start.key === key).length;
+}
+
 export async function applyEffect(effect: string, key: string, facts: AttemptFacts): Promise<void> {
   await applyEffectAt(databaseUrl(), effect, key, facts);
 }

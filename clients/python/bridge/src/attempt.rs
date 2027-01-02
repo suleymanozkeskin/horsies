@@ -18,6 +18,8 @@ use perennial_core::host::{
     EndPathEntry, EndPathRefused, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt,
     TestRunPlace,
 };
+use perennial_core::operations::wire::families::attempts::refuse_attempt_call;
+use perennial_core::operations::wire::run::OnFullQueue;
 use perennial_core::operations::wire::{WireCall, WireReply};
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::RunId;
@@ -26,7 +28,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::bridge::blocking::{call_blocking_within, BlockingBound};
-use crate::bridge::completion_queue::call_async;
+use crate::bridge::completion_queue::{call_async_at_once, call_async_unless_full, full_loop};
 use crate::bridge::CallKind;
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
@@ -90,13 +92,16 @@ fn required_i32(value: u64, what: &str) -> i32 {
 /// Cancel the asyncio future `wait`, on the thread of its own loop: at once
 /// when that loop runs here, else at the next turn of that loop.
 fn cancel_wait(py: Python<'_>, wait: &Bound<'_, PyAny>) -> PyResult<()> {
-    let own_loop = wait.call_method0("get_loop")?;
+    let own_loop = wait.call_method0(pyo3::intern!(py, "get_loop"))?;
     let running = py
         .import("asyncio.events")?
-        .call_method0("_get_running_loop")?;
+        .call_method0(pyo3::intern!(py, "_get_running_loop"))?;
     let _cancelled = match own_loop.is(&running) {
-        true => wait.call_method0("cancel")?,
-        false => own_loop.call_method1("call_soon_threadsafe", (wait.getattr("cancel")?,))?,
+        true => wait.call_method0(pyo3::intern!(py, "cancel"))?,
+        false => own_loop.call_method1(
+            pyo3::intern!(py, "call_soon_threadsafe"),
+            (wait.getattr(pyo3::intern!(py, "cancel"))?,),
+        )?,
     };
     Ok(())
 }
@@ -346,7 +351,7 @@ impl CoreAttempt {
     fn wait_stop_request_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let core = core_for_call(py).map_err(refusal_error)?;
         let signal = self.cancel_signal.clone();
-        let wait = call_async(
+        let wait = call_async_at_once(
             py,
             core,
             "CoreAttempt.wait_stop_request_async",
@@ -408,7 +413,7 @@ impl CoreAttempt {
     /// whose encode takes long keeps its seat. A stop of the run changes nothing
     /// here: the core drops what the encode gives. A stand-in of a queued task
     /// has no run, and nothing is counted.
-    fn end_path_step(&self) {
+    pub(crate) fn end_path_step(&self) {
         const ONE_PIECE: u64 = 1;
         let _stop_or_no_run = match &self.async_run {
             Some(run) => Ok(run.end_path_step(ONE_PIECE)),
@@ -428,12 +433,16 @@ impl CoreAttempt {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
-        call_async(
+        call_async_unless_full(
             py,
             core,
             "CoreAttempt.run_wire_async",
-            CallKind::Write,
-            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
+            (CallKind::Write, call),
+            |call, limit| match refuse_attempt_call(call, ClientFamily::Python, full_loop(limit)) {
+                OnFullQueue::Refused(reply) => Some(PyWireReply(reply)),
+                OnFullQueue::Starts => None,
+            },
+            move |call| async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
     }
 
@@ -450,7 +459,7 @@ impl CoreAttempt {
             "CoreAttempt.run_wire_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
+            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
     }
 }
@@ -462,31 +471,34 @@ fn attempt_origin_to_py<'py>(
     let d = PyDict::new(py);
     match origin {
         AttemptOrigin::SentByCaller => {
-            d.set_item("kind", "SENT_BY_CALLER")?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_CALLER")?;
         }
         AttemptOrigin::ScheduledFire {
             schedule,
             fire_time,
         } => {
-            d.set_item("kind", "SCHEDULED_FIRE")?;
-            d.set_item("schedule", schedule)?;
-            d.set_item("fire_time_us", fire_time.timestamp_micros())?;
+            d.set_item(pyo3::intern!(py, "kind"), "SCHEDULED_FIRE")?;
+            d.set_item(pyo3::intern!(py, "schedule"), schedule)?;
+            d.set_item(
+                pyo3::intern!(py, "fire_time_us"),
+                fire_time.timestamp_micros(),
+            )?;
         }
         AttemptOrigin::SentByRun { run, step } => {
-            d.set_item("kind", "SENT_BY_RUN")?;
-            d.set_item("run_id", run.uuid().to_string())?;
-            d.set_item("run_kind", run_id_kind(*run))?;
-            d.set_item("step", *step)?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_RUN")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.uuid().to_string())?;
+            d.set_item(pyo3::intern!(py, "run_kind"), run_id_kind(*run))?;
+            d.set_item(pyo3::intern!(py, "step"), *step)?;
         }
         AttemptOrigin::RerunOf { source } => {
-            d.set_item("kind", "RERUN_OF")?;
-            d.set_item("source_id", source.uuid().to_string())?;
-            d.set_item("source_kind", run_id_kind(*source))?;
+            d.set_item(pyo3::intern!(py, "kind"), "RERUN_OF")?;
+            d.set_item(pyo3::intern!(py, "source_id"), source.uuid().to_string())?;
+            d.set_item(pyo3::intern!(py, "source_kind"), run_id_kind(*source))?;
         }
         AttemptOrigin::EndHookOf { run, step } => {
-            d.set_item("kind", "END_HOOK_OF")?;
-            d.set_item("run_id", run.uuid().to_string())?;
-            d.set_item("step", *step)?;
+            d.set_item(pyo3::intern!(py, "kind"), "END_HOOK_OF")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.uuid().to_string())?;
+            d.set_item(pyo3::intern!(py, "step"), *step)?;
         }
     }
     Ok(d)

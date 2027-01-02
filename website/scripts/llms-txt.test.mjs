@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { MAX_SUMMARY_CHARACTERS, buildFiles, readFrontMatter, readPages, readSidebar, shortSummary } from './llms-txt.mjs';
+import { MAX_SUMMARY_CHARACTERS, buildFiles, readCurrentFiles, readFrontMatter, readPages, readSidebar, shortSummary, staleFiles } from './llms-txt.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,5 +125,47 @@ describe('shortSummary', () => {
 		const long = `First sentence. ${'word '.repeat(100)}`;
 		expect(shortSummary(long)).toBe('First sentence.');
 		expect(shortSummary('x '.repeat(MAX_SUMMARY_CHARACTERS)).length).toBeLessThanOrEqual(MAX_SUMMARY_CHARACTERS + 3);
+	});
+});
+
+describe('staleFiles', () => {
+	const files = new Map([
+		['llms.txt', 'all\n'],
+		['rust/llms.txt', 'rust\n'],
+	]);
+
+	test('files equal to the generated text are not stale', () => {
+		const current = new Map([
+			['llms.txt', { kind: 'present', text: 'all\n' }],
+			['rust/llms.txt', { kind: 'present', text: 'rust\n' }],
+		]);
+		expect(staleFiles(files, current)).toEqual([]);
+	});
+
+	test('a file with another text is different', () => {
+		const current = new Map([
+			['llms.txt', { kind: 'present', text: 'all\n' }],
+			['rust/llms.txt', { kind: 'present', text: 'an old summary\n' }],
+		]);
+		expect(staleFiles(files, current)).toEqual([{ path: 'rust/llms.txt', cause: 'different' }]);
+	});
+
+	test('a file that does not exist is missing', () => {
+		const current = new Map([
+			['llms.txt', { kind: 'missing' }],
+			['rust/llms.txt', { kind: 'present', text: 'rust\n' }],
+		]);
+		expect(staleFiles(files, current)).toEqual([{ path: 'llms.txt', cause: 'missing' }]);
+	});
+});
+
+describe('readCurrentFiles', () => {
+	test('reads a present file and names an absent one missing', () => {
+		const directory = mkdtempSync(join(tmpdir(), 'llms-txt-'));
+		mkdirSync(join(directory, 'rust'));
+		writeFileSync(join(directory, 'rust', 'llms.txt'), 'rust\n');
+		const current = readCurrentFiles(['llms.txt', 'rust/llms.txt'], directory);
+		expect(current.get('llms.txt')).toEqual({ kind: 'missing' });
+		expect(current.get('rust/llms.txt')).toEqual({ kind: 'present', text: 'rust\n' });
 	});
 });

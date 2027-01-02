@@ -257,7 +257,7 @@ SAMPLE_CLAIM = ClaimInput(
     "process_insurance_claim",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=2),
+    deadline=perennial.RunDeadline.after(timedelta(hours=2)),
     queue=CLAIMS_QUEUE,
     retention=Retention.days(365),
     check_inputs=(SAMPLE_CLAIM,),

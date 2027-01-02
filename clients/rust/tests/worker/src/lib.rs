@@ -1,4 +1,4 @@
-//! The app of the Rust end-to-end worker tests (v0.9.0).
+//! The app of the Rust end-to-end worker tests.
 //!
 //! The same crate is the test binary's library and the tests' harness:
 //! - [`instance`]: the app instances and the worker profiles;

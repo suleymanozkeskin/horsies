@@ -73,7 +73,7 @@ def receiver_program() -> ReceiverProgram:
         return perennial.Ok(ReceiverOut(text=value.input.awaited))
 
     @perennial.durable_function(
-        'obs01_receiver', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Letter,),
+        'obs01_receiver', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Letter,),
         end_hooks=(perennial.EndHook.task(receiver_ended),),
     )
     async def receiver(ctx: perennial.AsyncWorkflowContext, value: ReceiverIn) -> perennial.WorkflowResult[ReceiverOut]:

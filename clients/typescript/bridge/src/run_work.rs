@@ -43,10 +43,13 @@ use napi::bindgen_prelude::{BigInt, FnArgs, FromNapiValue, Function, ToNapiValue
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
-use perennial_core::host::{current_run, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK};
+use perennial_core::host::{
+    current_run, run_cancel_signal, ClientEnd, HostWait, HostWork, HostWorkRefused, RunHandle,
+    MAX_RUN_WORK,
+};
 use tokio::sync::oneshot;
 
-use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall};
+use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall, NotRunCause};
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::{bigint_of_u64, u64_of_bigint};
@@ -272,6 +275,39 @@ pub(crate) enum NoBodyAnswer {
     CallFailed(CallbackFailure),
 }
 
+impl NoBodyAnswer {
+    /// The end that the client gives to the run of a body that gave no answer.
+    /// Pure.
+    pub(crate) fn client_end(&self) -> ClientEnd {
+        match self {
+            Self::NotStarted(_) => ClientEnd::BeforeBodyStart,
+            Self::CallFailed(failure) => client_end_of_callback(failure),
+        }
+    }
+}
+
+/// The end that the client gives to the run of a body whose call into
+/// JavaScript gave no answer for `failure`: a call that never reached
+/// JavaScript ran no body; an environment that ended while a call waited may
+/// have ended a body that ran; every other cause is a defect of the package or
+/// of the bridge. Pure.
+pub(crate) fn client_end_of_callback(failure: &CallbackFailure) -> ClientEnd {
+    match failure {
+        CallbackFailure::NotRun {
+            cause: NotRunCause::QueueFull,
+        } => ClientEnd::BeforeBodyStart,
+        CallbackFailure::NotRun {
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ChildProcessEnded,
+        CallbackFailure::NoAnswer { .. }
+        | CallbackFailure::Threw { .. }
+        | CallbackFailure::Panicked { .. }
+        | CallbackFailure::AnswerRefused { .. }
+        | CallbackFailure::NodeApiRefused { .. }
+        | CallbackFailure::OnJavaScriptThread => ClientEnd::ClientDefect,
+    }
+}
+
 impl fmt::Display for NoBodyAnswer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -300,10 +336,42 @@ where
     Invocation: ToNapiValue + 'static,
     Answer: FromNapiValue + Send + 'static,
 {
+    // Outside a run (a stand-in of a test) no time limit runs.
+    let host_wait = run_cancel_signal()
+        .ok()
+        .map(|signal| signal.waits_for_its_host());
+    answer_of_the_body(dispatcher, name, host_wait, invocation).await
+}
+
+/// [`body_answer`] for the body of a database step, whose timeout is not the one of
+/// the run around it: `host_wait` is the wait of the step for the JavaScript thread.
+pub(crate) async fn step_body_answer<Invocation, Answer>(
+    dispatcher: &JsCallback<Invocation, Answer>,
+    name: &str,
+    host_wait: HostWait,
+    invocation: impl FnOnce(Option<BigInt>) -> Invocation,
+) -> Result<Answer, NoBodyAnswer>
+where
+    Invocation: ToNapiValue + 'static,
+    Answer: FromNapiValue + Send + 'static,
+{
+    answer_of_the_body(dispatcher, name, Some(host_wait), invocation).await
+}
+
+async fn answer_of_the_body<Invocation, Answer>(
+    dispatcher: &JsCallback<Invocation, Answer>,
+    name: &str,
+    host_wait: Option<HostWait>,
+    invocation: impl FnOnce(Option<BigInt>) -> Invocation,
+) -> Result<Answer, NoBodyAnswer>
+where
+    Invocation: ToNapiValue + 'static,
+    Answer: FromNapiValue + Send + 'static,
+{
     let work = BodyWork::of_current_run(name).map_err(NoBodyAnswer::NotStarted)?;
     let token = work.as_ref().map(BodyWork::token);
     let call = dispatcher
-        .start_call(invocation(token))
+        .start_call_of(invocation(token), host_wait)
         .map_err(NoBodyAnswer::CallFailed)?;
     BodyCall {
         open: Some((call, work)),

@@ -20,7 +20,6 @@ use perennial_core::operations::caller::{
 use perennial_core::operations::wire::families::caller::InCaller;
 use perennial_core::operations::wire::families::caller::database::CallerDatabaseWire;
 
-use crate::calls::reason_of_invalid;
 use crate::client::CallerConnection;
 use crate::definitions::{Once, PerennialError, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::CallName;
@@ -629,15 +628,14 @@ pub(crate) async fn held_answer<D: crate::outcomes::HeldCall>(
     use crate::held_apply::AppliedOrRefused;
     use crate::outcomes::HeldAnswer;
     use perennial_core::operations::sends::keyed::{CallAnswer as CoreCallAnswer, CallAnswerState};
-    use perennial_core::operations::wire::families::sends::requests::CallAnswerRequest;
-    let text = call.to_string();
-    let call_text = match wire::text(CallName::HeldAnswer, "call", &text) {
-        Ok(text) => text,
-        Err(invalid) => return Err(reason_of_invalid(invalid)),
+    use perennial_core::operations::wire::families::sends::requests::{
+        CallAnswerRequest, HeldCallWireText,
     };
     let runner = crate::link::CallRunner::client(link.clone());
     match link
-        .run::<CoreCallAnswer>(CallAnswerRequest { call: call_text })
+        .run::<CoreCallAnswer>(CallAnswerRequest {
+            call: HeldCallWireText(call.to_string()),
+        })
         .await
     {
         Ok(CallAnswerState::Applied(outcome)) => Ok(HeldAnswer::Resolved(

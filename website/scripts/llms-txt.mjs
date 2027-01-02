@@ -15,9 +15,15 @@
  * MAX_SUMMARY_CHARACTERS is cut at its last sentence end that fits, or at a word.
  * The files hold no API claim and no date, so they follow the pages.
  *
- * Usage: bun scripts/llms-txt.mjs
- * Exit codes: 0 the files were written; 2 a sidebar slug has no page, a page
- * has no title, the sidebar cannot be read, or a file cannot be written.
+ * Usage:
+ *   bun scripts/llms-txt.mjs          # write the three files
+ *   bun scripts/llms-txt.mjs --check  # compare the three files; write nothing
+ *
+ * Exit codes:
+ *   0  the files were written, or `--check` found each file equal to the pages
+ *   1  `--check` found a file missing or different from the generated text
+ *   2  a sidebar slug has no page, a page has no title, the sidebar cannot be
+ *      read, a file cannot be read or written, or an argument is not known
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -326,8 +332,54 @@ export function readPages(sidebar, docsDirectory) {
 	return { kind: 'read', pages };
 }
 
+/** @typedef {{ kind: 'present', text: string } | { kind: 'missing' }} CurrentFile */
+/** @typedef {{ path: string, cause: 'missing' | 'different' }} StaleFile */
+
 /**
- * Writes the three files. Exits with 2 and a message on a refusal.
+ * The file at each path under `publicDirectory`, as it is now. Reads files.
+ * A file that does not exist is `missing`; any other read error is thrown.
+ *
+ * @param {readonly string[]} paths the paths under `public/`
+ * @param {string} publicDirectory
+ * @returns {Map<string, CurrentFile>}
+ */
+export function readCurrentFiles(paths, publicDirectory) {
+	/** @type {Map<string, CurrentFile>} */
+	const current = new Map();
+	for (const path of paths) {
+		const target = join(publicDirectory, path);
+		current.set(path, existsSync(target) ? { kind: 'present', text: readFileSync(target, 'utf8') } : { kind: 'missing' });
+	}
+	return current;
+}
+
+/**
+ * The files that differ from the generated text, in the order of `files`. Pure.
+ *
+ * @param {ReadonlyMap<string, string>} files the generated text of each path
+ * @param {ReadonlyMap<string, CurrentFile>} current the file of each path as it is now
+ * @returns {StaleFile[]}
+ */
+export function staleFiles(files, current) {
+	/** @type {StaleFile[]} */
+	const stale = [];
+	for (const [path, text] of files) {
+		const file = current.get(path) ?? { kind: 'missing' };
+		switch (file.kind) {
+			case 'missing':
+				stale.push({ path, cause: 'missing' });
+				break;
+			case 'present':
+				if (file.text !== text) stale.push({ path, cause: 'different' });
+				break;
+		}
+	}
+	return stale;
+}
+
+/**
+ * Writes the three files, or with `--check` compares them. Exits with 2 and a
+ * message on a refusal, and with 1 when `--check` finds a stale file.
  *
  * @returns {void}
  */
@@ -337,16 +389,42 @@ function main() {
 		console.error(`llms-txt: ${cause}`);
 		process.exit(2);
 	};
+	const args = process.argv.slice(2);
+	const unknown = args.filter((arg) => arg !== '--check');
+	if (unknown.length > 0) return refuse(`unknown arguments ${unknown.join(' ')}; the only argument is --check`);
+	const check = args.includes('--check');
 	const sidebarOutcome = readSidebar(readFileSync(CONFIG_PATH, 'utf8'));
 	if (sidebarOutcome.kind === 'refused') return refuse(sidebarOutcome.cause);
 	const pagesOutcome = readPages(sidebarOutcome.sidebar, DOCS_DIRECTORY);
 	if (pagesOutcome.kind === 'refused') return refuse(pagesOutcome.cause);
 	const built = buildFiles(sidebarOutcome.sidebar, pagesOutcome.pages);
 	if (built.kind === 'refused') return refuse(built.cause);
+	if (check) {
+		/** @type {Map<string, CurrentFile>} */
+		let current;
+		try {
+			current = readCurrentFiles([...built.files.keys()], PUBLIC_DIRECTORY);
+		} catch (error) {
+			return refuse(`cannot read a file under public/: ${String(error)}`);
+		}
+		const stale = staleFiles(built.files, current);
+		if (stale.length === 0) {
+			console.log('llms-txt: the three files equal the pages');
+			return;
+		}
+		for (const file of stale) console.error(`llms-txt: public/${file.path} is ${file.cause}`);
+		console.error('llms-txt: run bun run llms:generate');
+		process.exitCode = 1;
+		return;
+	}
 	for (const [path, text] of built.files) {
 		const target = join(PUBLIC_DIRECTORY, path);
-		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, text);
+		try {
+			mkdirSync(dirname(target), { recursive: true });
+			writeFileSync(target, text);
+		} catch (error) {
+			return refuse(`cannot write public/${path}: ${String(error)}`);
+		}
 	}
 }
 

@@ -14,7 +14,7 @@
 //! replaced by the text of the string constant `NAME` of the crate; the body
 //! of a dollar-quoted string in it is read as SQL too. A write is
 //! `INSERT INTO <table> (<columns>) VALUES (..) | SELECT ..`, or
-//! `UPDATE <table> SET ..` that sets the partition key, on any of the 15
+//! `UPDATE <table> SET ..` that sets the partition key, on any of the 14
 //! partitioned tables or their child partitions:
 //!
 //! - Task family (`covered_task_range`, `CoveredTaskRange`; a workflow range covers
@@ -27,7 +27,7 @@
 //!     key `task_run_id`
 //! - Workflow family (`covered_workflow_range`, `CoveredWorkflowRange`):
 //!   - `perennial_workflow_runs`: key `id`
-//!   - `perennial_workflow_run_steps`, `perennial_workflow_run_step_outcomes`,
+//!   - `perennial_workflow_run_steps`,
 //!     `perennial_workflow_run_signals`, `perennial_workflow_run_signal_replies`,
 //!     `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`,
 //!     `perennial_workflow_run_events`: key `workflow_run_id`
@@ -56,6 +56,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use crate::core_crates::{core_crates, CoreCrate};
+
 /// The deepest directory level under `src/` or `tests/` that the file walk
 /// enters.
 const MAX_DIRECTORY_DEPTH: usize = 16;
@@ -77,7 +79,9 @@ const SQL_TESTS_DIR: &str = "src/sql_tests/";
 
 /// Other guard suites, relative to the crate: their SQL fixtures are text
 /// data that the guard reads, and no test runs them against a database.
-const OTHER_GUARD_FILES: [&str; 2] = [
+/// PostgreSQL only parses the samples of `sql_of_source.rs`.
+const OTHER_GUARD_FILES: [&str; 3] = [
+    "tests/common/sql_of_source.rs",
     "tests/leaf_lock_order.rs",
     "tests/workflow_run_state_writers.rs",
 ];
@@ -142,9 +146,9 @@ struct PartitionedTable {
     key: &'static str,
 }
 
-/// All 15 partitioned tables in the 0.9.0 schema: 6 task fact tables,
-/// 8 workflow fact tables, and 1 event feed table.
-const PARTITIONED_TABLES: [PartitionedTable; 15] = [
+/// All 14 partitioned tables in the schema: 6 task fact tables,
+/// 7 workflow fact tables, and 1 event feed table.
+const PARTITIONED_TABLES: [PartitionedTable; 14] = [
     // Task family (6 tables)
     PartitionedTable {
         parent: "perennial_task_runs",
@@ -176,7 +180,7 @@ const PARTITIONED_TABLES: [PartitionedTable; 15] = [
         family: Family::Task,
         key: "task_run_id",
     },
-    // Workflow family (8 tables)
+    // Workflow family (7 tables)
     PartitionedTable {
         parent: "perennial_workflow_runs",
         family: Family::Workflow,
@@ -184,11 +188,6 @@ const PARTITIONED_TABLES: [PartitionedTable; 15] = [
     },
     PartitionedTable {
         parent: "perennial_workflow_run_steps",
-        family: Family::Workflow,
-        key: "workflow_run_id",
-    },
-    PartitionedTable {
-        parent: "perennial_workflow_run_step_outcomes",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
@@ -227,8 +226,8 @@ const PARTITIONED_TABLES: [PartitionedTable; 15] = [
 
 impl PartitionedTable {
     /// Resolve `name` (lower case, unqualified) to its partitioned table
-    /// specification if it is one of the 15 parents or a child partition
-    /// (`<parent>_*`). All 15 parent names are prefix-free with respect to
+    /// specification if it is one of the 14 parents or a child partition
+    /// (`<parent>_*`). All 14 parent names are prefix-free with respect to
     /// each other and to every unpartitioned table in the schema.
     fn of_name(name: &str) -> Option<PartitionedTable> {
         PARTITIONED_TABLES.iter().copied().find(|entry| {
@@ -786,8 +785,9 @@ fn decoded_string(literal: &proc_macro2::Literal) -> Option<String> {
     }
 }
 
-/// Whether the attribute group `#[..]` is `cfg(test)` or
-/// `cfg(all(test, ..))`.
+/// Whether the attribute group `#[..]` is `cfg(test)`, `cfg(all(test, ..))`, or the
+/// gate `cfg(any(test, feature = "test-support"))` of a fixture that is open to the
+/// tests of another crate.
 fn is_cfg_test(attribute: &proc_macro2::Group) -> bool {
     let tokens: Vec<TokenTree> = attribute.stream().into_iter().collect();
     let [TokenTree::Ident(cfg), TokenTree::Group(condition)] = tokens.as_slice() else {
@@ -800,6 +800,10 @@ fn is_cfg_test(attribute: &proc_macro2::Group) -> bool {
             [single] => names_test(single),
             [TokenTree::Ident(all), TokenTree::Group(terms)] if all == "all" => {
                 terms.stream().into_iter().any(|tree| names_test(&tree))
+            }
+            [TokenTree::Ident(any), TokenTree::Group(terms)] if any == "any" => {
+                let compact: String = terms.stream().to_string().split_whitespace().collect();
+                compact == "test,feature=\"test-support\""
             }
             _ => false,
         }
@@ -1265,11 +1269,6 @@ fn tally_file(
 
 // ---------------------------------------------------------------- the files
 
-/// The crate folder.
-fn crate_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
 fn read_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
@@ -1361,31 +1360,46 @@ fn is_excluded(name: &str) -> bool {
         || name.starts_with(SQL_TESTS_DIR)
 }
 
-/// The rule over the active crate: the active module tree of `src/` reachable
-/// from `src/lib.rs`, plus `tests/`. Deferred modules not wired into
+/// The name of `path` in the rule: its path from the folder `root` of its crate.
+fn name_in_the_crate(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .expect("a scanned file is in the crate")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// The rule over each crate of the core: the active module tree of `src/` reachable
+/// from `src/lib.rs`, plus `tests/` when the crate has it. Deferred modules not wired into
 /// `src/lib.rs` are skipped until re-enabled.
-fn tally_crate() -> Tally {
-    let root = crate_root();
-    let mut sources = module_tree(&root);
-    let mut test_files = Vec::new();
-    rust_files(&root.join("tests"), 0, &mut test_files);
-    for path in test_files {
-        let file = read_source(&read_text(&path), true);
-        sources.insert(path, file);
+fn tally_core() -> Tally {
+    let mut sources: BTreeMap<PathBuf, (String, SourceFile)> = BTreeMap::new();
+    for CoreCrate { root, .. } in core_crates() {
+        let mut files = module_tree(&root);
+        let tests = root.join("tests");
+        let mut test_files = Vec::new();
+        if tests.is_dir() {
+            rust_files(&tests, 0, &mut test_files);
+        }
+        for path in test_files {
+            let file = read_source(&read_text(&path), true);
+            files.insert(path, file);
+        }
+        sources.extend(files.into_iter().map(|(path, file)| {
+            let name = name_in_the_crate(&root, &path);
+            (path, (name, file))
+        }));
     }
     let mut items: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, text) in sources.values().flat_map(|file| file.string_items.iter()) {
+    for (name, text) in sources
+        .values()
+        .flat_map(|(_, file)| file.string_items.iter())
+    {
         items.entry(name.clone()).or_default().insert(text.clone());
     }
     let mut tally = Tally::default();
-    for (path, file) in &sources {
-        let name = path
-            .strip_prefix(&root)
-            .expect("a scanned file is in the crate")
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !is_excluded(&name) {
-            tally_file(&name, file, &items, &mut tally);
+    for (name, file) in sources.values() {
+        if !is_excluded(name) {
+            tally_file(name, file, &items, &mut tally);
         }
     }
     tally
@@ -1393,7 +1407,7 @@ fn tally_crate() -> Tally {
 
 #[test]
 fn every_partition_seed_of_test_code_is_the_clock_or_goes_through_a_guard() {
-    let tally = tally_crate();
+    let tally = tally_core();
 
     let report: Vec<String> = tally
         .findings
@@ -1516,12 +1530,12 @@ fn seeds_at_the_clock_guarded_seeds_and_code_outside_tests_pass() {
     assert_eq!(tally.guarded_writes.get("feed"), Some(&1), "{tally:?}");
 }
 
-/// Every one of the 15 partitioned tables (and a child leaf of each) is
+/// Every one of the 14 partitioned tables (and a child leaf of each) is
 /// caught when unguarded, accepted when guarded by either guard name of its
 /// family, and rejected when guarded only by another family's guard.
 #[test]
 fn every_partitioned_table_and_guard_pair_enforces_family_isolation() {
-    assert_eq!(PARTITIONED_TABLES.len(), 15);
+    assert_eq!(PARTITIONED_TABLES.len(), 14);
     let all_families = [Family::Task, Family::Workflow, Family::Feed];
 
     for spec in PARTITIONED_TABLES {

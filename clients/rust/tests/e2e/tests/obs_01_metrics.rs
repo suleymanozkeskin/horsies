@@ -217,7 +217,7 @@ struct CatalogMetric {
 
 const CATALOG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../core/src/telemetry/catalog_snapshot.txt"
+    "/../../../../core/telemetry/src/telemetry/catalog_snapshot.txt"
 );
 
 /// The metrics of the catalog snapshot, by their Prometheus name.
@@ -823,7 +823,12 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     let worker_pid = scenario.workers.pid(worker);
     let app = producer(observed_metrics::receiver_definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
-    let web = app.ops().web_ui(false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async {
+            Ok(perennial::WebAccessLevel::ViewAndCommand)
+        }),
+        false,
+    );
 
     let started = when_range_open(async || {
         app.start(observed_metrics::receiver_call(ReceiverIn {

@@ -74,7 +74,7 @@ async def _create_codes(definitions: perennial.Definitions, url: str) -> list[st
 
 def _name_under_two_forms() -> perennial.Definitions:
     durable = perennial.durable_function(
-        'ccc_two_forms', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET
+        'ccc_two_forms', version=1, **_WF_EXEC, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET
     )(_durable_body)
 
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
@@ -85,7 +85,7 @@ def _name_under_two_forms() -> perennial.Definitions:
         'ccc_two_forms',
         version=2,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='x', value=1),),
     )(build)
@@ -233,7 +233,7 @@ Expected = tuple[str, str, str]
 
 def _negative_run_deadline() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
     durable = perennial.durable_function(
-        'ccc_negative_deadline', version=1, **_WF_EXEC, deadline=timedelta(seconds=-5), retention=_RET
+        'ccc_negative_deadline', version=1, **_WF_EXEC, deadline=perennial.RunDeadline.after(timedelta(seconds=-5)), retention=_RET
     )(_durable_body)
     detail = '`run_deadline` is -5000000; a duration is above zero'
     return (), (durable,), ('DURATION_NOT_ABOVE_ZERO', 'workflow ccc_negative_deadline version 1', detail)
@@ -254,7 +254,7 @@ def _signal_with_two_limits() -> tuple[tuple[Any, ...], tuple[Any, ...], Expecte
             'ccc_signal_limits',
             version=version,
             **_WF_EXEC,
-            deadline=timedelta(minutes=5),
+            deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
             retention=_RET,
             signals=(_signal_class('ccc.approval', limit),),
         )(_durable_body)

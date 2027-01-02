@@ -1,4 +1,4 @@
-//! Attempt lifecycle records on a live v0.9 worker: each ended attempt exposes
+//! Attempt lifecycle records on a live worker: each ended attempt exposes
 //! its attempt number, claim count, and monotonic timestamps through
 //! `client.attempts(&run)`, both with notice handlers off and on.
 

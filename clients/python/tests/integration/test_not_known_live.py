@@ -29,7 +29,7 @@ class SendInput:
     'nk_target',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(30),
     signals=(GreetPayload,),
 )
@@ -45,7 +45,7 @@ async def _target(ctx: perennial.AsyncWorkflowContext, _: str) -> perennial.Work
     'nk_sender_by_id',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     other_targets=(_target,),
 )

@@ -5,8 +5,8 @@ use std::time::Duration;
 use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, RunDeadline, RunStop, StopRequestAnswer, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    GraphRunRef, GraphSpec, NoError, RunStop, StopRequestAnswer, Task, TaskRunRef, TaskSpec,
+    Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -273,7 +273,7 @@ pub fn pipeline_call(
         Mode::SharedThread => panic!("CTL-01 runs on async bodies (isolated and shared_async)"),
     };
     match deadline {
-        Some(after) => call.deadline(RunDeadline::After(after)),
+        Some(after) => call.deadline(after),
         None => call,
     }
 }

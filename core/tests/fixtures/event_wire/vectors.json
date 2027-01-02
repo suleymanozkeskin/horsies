@@ -1,5 +1,5 @@
 {
-  "contract_version": 29,
+  "contract_version": 30,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -830,6 +830,36 @@
           [
             "Reason",
             "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "task_placement_changed",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "images.resize",
+          [
+            "CrashedAlone",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "task_placement_changed_by_operator",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "images.resize",
+          [
+            "SharedAgainByOperator",
+            "fixed in build 214"
           ],
           1700000000123456789
         ]
@@ -2438,6 +2468,80 @@
       ]
     },
     {
+      "name": "form_TaskPlacementChangeNotice_BlockedEventLoop",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "BlockedEventLoop",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_PassedMemoryLimitAlone",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "PassedMemoryLimitAlone",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_RanWithoutCrash",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "RanWithoutCrash"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_SetAloneByOperator",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "SetAloneByOperator",
+            "a text"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_Stuck",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "Stuck",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "form_WorkflowEndCauseNotice_BuiltIn",
       "wire": [
         "FeedNotice",
@@ -2481,6 +2585,42 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_AFTER_BODY_RETURNED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
       "wire": [
         "FeedNotice",
@@ -2493,6 +2633,60 @@
             [
               "BuiltIn",
               "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_BEFORE_BODY_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_BEFORE_BODY_START"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_CLIENT_DEFECT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_CLIENT_DEFECT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_NOT_HELD_BY_WORKER"
             ]
           ]
         ]
@@ -2625,6 +2819,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_CHILD_DEPTH_LIMIT_REACHED",
       "wire": [
         "FeedNotice",
@@ -2745,6 +2957,24 @@
             [
               "BuiltIn",
               "RESULT_DOES_NOT_READ_BACK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_ENCODE_RAISED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_ENCODE_RAISED"
             ]
           ]
         ]
@@ -3785,36 +4015,6 @@
       ]
     },
     {
-      "name": "code_DeployCode_CHILD_SLOT_DEFECTS_REPEATED",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "Deploy",
-            "CHILD_SLOT_DEFECTS_REPEATED"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
       "name": "code_DeployCode_CHILD_START_HOOK_FAILED",
       "wire": [
         "FeedNotice",
@@ -4415,6 +4615,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_DATABASE_SCHEMA_MISSING",
       "wire": [
         "FeedNotice",
@@ -4589,6 +4819,36 @@
           [
             "Deploy",
             "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SERVER_CERTIFICATE_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SERVER_CERTIFICATE_REFUSED"
           ],
           1700000000123456789
         ]
@@ -5609,36 +5869,6 @@
           [
             "Deploy",
             "WORKER_PLACEMENT_NOT_ON_LINUX"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
-      "name": "code_DeployCode_WORKER_STOPPED_DURING_CHECK",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "Deploy",
-            "WORKER_STOPPED_DURING_CHECK"
           ],
           1700000000123456789
         ]
@@ -6875,36 +7105,6 @@
       ]
     },
     {
-      "name": "code_InvalidCallCode_TEST_DATABASE_IN_USE",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "InvalidCall",
-            "TEST_DATABASE_IN_USE"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
       "name": "code_InvalidCallCode_TEST_DATABASE_IS_PRODUCTION",
       "wire": [
         "FeedNotice",
@@ -7951,6 +8151,25 @@
       ]
     },
     {
+      "name": "code_SeatEndCode_MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_SeatEndCode_NEW_SEGMENT",
       "wire": [
         "FeedNotice",
@@ -7961,6 +8180,25 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "NEW_SEGMENT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NOT_HELD_BY_WORKER",
             [
               "BuiltIn",
               "UNHANDLED_EXCEPTION"
@@ -8499,6 +8737,31 @@
       ]
     },
     {
+      "name": "code_WakeUpEndCode_MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_WakeUpEndCode_NEW_SEGMENT",
       "wire": [
         "FeedNotice",
@@ -8513,6 +8776,31 @@
             1,
             1,
             "NEW_SEGMENT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "NOT_HELD_BY_WORKER",
             [
               "Absent"
             ],

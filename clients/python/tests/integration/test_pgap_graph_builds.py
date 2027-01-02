@@ -84,7 +84,7 @@ def _parent(g: perennial.GraphBuilder, data: Plan) -> perennial.GraphEnd[int]:
 
 
 @perennial.durable_function(
-    'pgap_gb_flow', version=1, execution=perennial.Execution.SHARED, deadline=None, retention=WEEK,
+    'pgap_gb_flow', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, retention=WEEK,
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, data: Guarded) -> perennial.WorkflowResult[int]:
     _ = ctx

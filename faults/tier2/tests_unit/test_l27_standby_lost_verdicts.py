@@ -38,7 +38,6 @@ from faults.runner.model import Requirement, RunnerKind
 from faults.runner.resolve import _extract_fault_row_markers
 from faults.tier1.app.config import (
     END_SEND_LONGEST_WAIT_MS,
-    FINALIZING_MARKER_END_S,
     WORST_END_AFTER_DEADLINE_MS,
     end_send_wait_s,
     load_profile_timing,
@@ -102,12 +101,12 @@ def _clean_l27_task_end_obs() -> L27TaskEndObservation:
         standby_absent_during_observe=True,
         waiter_sample_count=40,
         waiter_sample_failed=False,
-        cancelled_waiters_count=2,
-        bounded_cancelled_waiters_count=2,
+        cancelled_waiters_count=0,
+        bounded_cancelled_waiters_count=0,
         waiters_ended_too_early_count=0,
-        waiters_exceeded_deadline_plus_e_count=0,
-        cancel_to_reply_samples_s=(0.04, 0.05),
-        primary_locally_committed_count=L27_END_TASK_COUNT,
+        waiters_exceeded_deadline_plus_e_count=2,
+        cancel_to_reply_samples_s=(),
+        primary_locally_committed_count=0,
         end_window_metrics_scraped=True,
         finalize_retries_delta=2 * L27_END_TASK_COUNT,
         held_ends_while_stopped=L27_END_TASK_COUNT,
@@ -145,26 +144,27 @@ def _clean_l27_standby_lost_obs() -> L27StandbyLostObservation:
         syncrep_wait_observed=True,
         end_waiter_sample_count=50,
         end_waiter_sample_failed=False,
-        end_cancelled_waiters_count=1,
-        end_bounded_cancelled_waiters_count=1,
+        end_cancelled_waiters_count=0,
+        end_bounded_cancelled_waiters_count=0,
         end_waiters_ended_too_early_count=0,
-        end_waiters_exceeded_deadline_plus_e_count=0,
-        end_cancel_to_reply_samples_s=(0.04,),
+        end_waiters_exceeded_deadline_plus_e_count=1,
+        end_cancel_to_reply_samples_s=(),
         producer_waiter_sample_count=50,
         producer_waiter_sample_failed=False,
-        producer_cancelled_waiters_count=L27_PRODUCER_SEND_COUNT,
-        producer_bounded_cancelled_waiters_count=L27_PRODUCER_SEND_COUNT,
+        producer_waiters_seen_count=L27_PRODUCER_SEND_COUNT,
+        producer_cancelled_waiters_count=0,
+        producer_bounded_cancelled_waiters_count=0,
         producer_waiters_ended_too_early_count=0,
         producer_waiters_exceeded_deadline_plus_e_count=0,
-        producer_cancel_to_reply_samples_s=(0.03, 0.04, 0.05),
+        producer_cancel_to_reply_samples_s=(),
         producer_sends_attempted=L27_PRODUCER_SEND_COUNT,
         producer_sends_succeeded=0,
         producer_sends_retryable_errors=L27_PRODUCER_SEND_COUNT,
         producer_sends_non_retryable_errors=0,
         producer_sends_other_errors=0,
         producer_error_causes=('NoCause', 'NoCause', 'NoCause'),
-        producer_primary_committed_count=L27_PRODUCER_SEND_COUNT,
-        end_primary_committed_locally=True,
+        producer_primary_committed_count=0,
+        end_primary_committed_locally=False,
         end_window_metrics_scraped=True,
         finalize_retries_delta=2,
         held_ends_pre_kill=1,
@@ -182,7 +182,6 @@ def _clean_l27_standby_lost_obs() -> L27StandbyLostObservation:
         child_unbeat_span_s=10.3,
         max_child_unbeat_span_s=24.0,
         proxy_outage_s=5.4,
-        liveness_regain_bound_s=25.0,
         end_held_total_s=7.2,
         held_span_s=25.0,
         worker_alive_zero_restarts=True,
@@ -217,7 +216,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert fast.failover_end_observe_s == 2.5
     assert fast.task_end_observe_s <= fast.held_span_s - fast.min_span_headroom_s
     assert fast.failover_end_observe_s <= fast.held_span_s - fast.min_span_headroom_s
-    assert fast.syncrep_wait_timeout_s == FINALIZING_MARKER_END_S + 15.0
+    assert fast.syncrep_wait_timeout_s == fast.primary_local_commit_poll_timeout_s + 15.0
     assert fast.terminal_wait_s == round(
         fast.end_write_deadline_s
         + fast.worst_end_after_deadline_s
@@ -230,8 +229,8 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     default = derive_l27_standby_lost_bounds(def_t)
     assert default.end_write_deadline_ms == 30_000
     assert default.end_write_deadline_s == 30.0
-    assert default.held_span_s == def_t.held_span_s == 95.0
-    assert default.max_child_unbeat_span_s == 120.0
+    assert default.held_span_s == def_t.held_span_s == 120.0
+    assert default.max_child_unbeat_span_s == 90.0
     assert default.end_waiter_min_s == 29.6
     assert default.end_waiter_max_s == 40.0
     assert default.task_end_observe_s == round(2.0 * 30.0 + end_send_wait_s(1) + end_send_wait_s(2) + 4.0, 3)
@@ -239,7 +238,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert default.task_end_observe_s <= default.held_span_s - default.min_span_headroom_s
     assert default.failover_end_observe_s <= default.held_span_s - default.min_span_headroom_s
 
-    too_tight = replace(fast_t, finalizing_stale_threshold_ms=10_000)
+    too_tight = replace(fast_t, running_stale_threshold_ms=20_000)
     with pytest.raises(ValueError, match='task_end_observe_s'):
         derive_l27_standby_lost_bounds(too_tight)
 
@@ -249,7 +248,8 @@ def test_decide_l27_task_end_green_and_setup_failed() -> None:
     assert green.verdict is Verdict.GREEN
     assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
     assert green.fault_proof is not None and 'standby_stopped=True' in green.fault_proof
-    assert 'c2r_s=[0.04, 0.05]' in green.fault_proof
+    # The core cancels no wait of a commit, so a green run has no cancelled waiter.
+    assert 'cancelled=0' in green.fault_proof and 'c2r_s=[]' in green.fault_proof
 
     sf = decide_l27_task_end_verdict(replace(_clean_l27_task_end_obs(), setup_failed=True))
     assert sf.verdict is Verdict.SETUP_FAILED
@@ -269,7 +269,6 @@ def test_decide_l27_task_end_green_and_setup_failed() -> None:
         ('no_syncrep_wait', {'syncrep_wait_observed': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN),
         ('event_read_failed_stopped', {'event_read_failed_while_stopped': True}, Tier2VerdictReason.EVENT_FILE_READ_FAILED),
         ('event_read_failed_return', {'event_read_failed_after_return': True}, Tier2VerdictReason.EVENT_FILE_READ_FAILED),
-        ('no_primary_local_commit', {'primary_locally_committed_count': 1}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
         ('end_window_scrape_failed', {'end_window_metrics_scraped': False}, Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
         ('standby_did_not_return', {'standby_returned_sync': False}, Tier2VerdictReason.STANDBY_RETURN_NOT_PROVEN),
         ('post_return_scrape_failed', {'post_return_metrics_scraped': False}, Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN),
@@ -302,9 +301,9 @@ def test_decide_l27_task_end_inconclusive_before_red(
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('waiter_exceeded_deadline_plus_e', {'waiters_exceeded_deadline_plus_e_count': 1}),
-        ('waiter_ended_too_early', {'waiters_ended_too_early_count': 1}),
-        ('only_one_bounded_waiter', {'bounded_cancelled_waiters_count': 1}),
+        ('no_commit_waits_past_deadline_plus_e', {'waiters_exceeded_deadline_plus_e_count': 0}),
+        ('a_commit_ended_without_the_standby', {'cancelled_waiters_count': 1}),
+        ('an_end_is_visible_on_the_primary', {'primary_locally_committed_count': 1}),
         ('retries_met_only_first_sends', {'finalize_retries_delta': L27_END_TASK_COUNT}),
         ('retries_below_per_task_replay', {'finalize_retries_delta': 2 * L27_END_TASK_COUNT - 1}),
         ('ack_while_standby_stopped', {'ack_while_standby_stopped': 1}),
@@ -395,9 +394,8 @@ def test_decide_l27_standby_lost_acknowledged_loss_is_red_even_if_retries_zero()
         ('end_waiter_sample_failed', {'end_waiter_sample_failed': True}, Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN),
         ('producer_waiter_samples_zero', {'producer_waiter_sample_count': 0}, Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN),
         ('sends_not_attempted', {'producer_sends_attempted': 2}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
-        ('sends_not_committed_locally', {'producer_primary_committed_count': 2}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
+        ('sends_not_seen_waiting', {'producer_waiters_seen_count': 2}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
         ('no_syncrep_wait', {'syncrep_wait_observed': False}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
-        ('end_not_committed_locally', {'end_primary_committed_locally': False}, Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN),
         ('end_window_scrape_failed', {'end_window_metrics_scraped': False}, Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
         ('proxy_repoint_failed', {'proxy_repoint_verified': False}, Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
         ('post_prom_scrape_failed', {'post_promotion_metrics_scraped': False}, Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN),
@@ -430,12 +428,11 @@ def test_decide_l27_standby_lost_inconclusive_paths(
     [
         ('send_non_retryable_err', {'producer_sends_retryable_errors': 2, 'producer_sends_non_retryable_errors': 1}),
         ('send_other_err', {'producer_sends_retryable_errors': 2, 'producer_sends_other_errors': 1}),
-        ('producer_waiter_over_deadline_plus_e', {'producer_waiters_exceeded_deadline_plus_e_count': 1}),
-        ('producer_waiter_too_early', {'producer_waiters_ended_too_early_count': 1}),
-        ('producer_waiters_fewer_than_sends', {'producer_bounded_cancelled_waiters_count': 2}),
-        ('end_waiter_over_deadline_plus_e', {'end_waiters_exceeded_deadline_plus_e_count': 1}),
-        ('end_waiter_too_early', {'end_waiters_ended_too_early_count': 1}),
-        ('end_waiter_not_bounded', {'end_bounded_cancelled_waiters_count': 0}),
+        ('a_send_ended_without_the_standby', {'producer_cancelled_waiters_count': 1}),
+        ('a_send_is_visible_on_the_primary', {'producer_primary_committed_count': 1}),
+        ('no_end_waits_past_deadline_plus_e', {'end_waiters_exceeded_deadline_plus_e_count': 0}),
+        ('an_end_ended_without_the_standby', {'end_cancelled_waiters_count': 1}),
+        ('the_end_is_visible_on_the_primary', {'end_primary_committed_locally': True}),
         ('retries_zero', {'finalize_retries_delta': 0}),
         ('held_ends_zero', {'held_ends_pre_kill': 0}),
         ('span_ended', {'span_ended_delta': 1}),
@@ -815,8 +812,8 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
     assert isinstance(loaded, ManifestOk), loaded
     by_id = {e.id: e for e in loaded.value.entries if e.id in {'L27-task-end', 'L27-standby-lost'}}
     assert set(by_id.keys()) == {'L27-task-end', 'L27-standby-lost'}
-    assert by_id['L27-task-end'].cell == 'task-end-survives-outage/standby-lost'
-    assert by_id['L27-standby-lost'].cell == 'sync-replication-no-loss/standby-lost'
+    assert by_id['L27-task-end'].cell == 'L4/standby-lost'
+    assert by_id['L27-standby-lost'].cell == 'P13/standby-lost'
     for entry in by_id.values():
         assert entry.runner is RunnerKind.HARNESS_ROW
 

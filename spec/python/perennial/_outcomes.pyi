@@ -23,13 +23,14 @@ from ._codes import (
     WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy,
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
     OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid,
-    QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
+    TaskCommandDeploy, TaskCommandInvalid, TaskCommandTransient, TaskStateReadDeploy, TaskStateReadInvalid,
+    TaskStateReadTransient, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
     ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient,
     GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy,
     ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
     StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy,
     DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy,
-    InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
+    InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveDeploy, RecordedVersionMoveInvalid,
     RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
@@ -76,7 +77,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputPosition, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OnTest, OutputChunk, OutputPosition, Page, RunsAlone, SharesProcess, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -331,8 +332,8 @@ class NotSignaledOrStarted[R: Reason = Reason]:
 @final
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason]:
     """The call may have committed. `run` is the run a start would make. `retry` is `SAME_CALL_AGAIN` with a dedup key:
-    the same call again is safe, and a signal that was written answers `SignalDelivery.DUPLICATE`. Without one it is
-    `ONLY_AS_REPEAT`: `app.repeat` repairs it."""
+    the same call again is safe while the key names the run, and a signal that was written answers
+    `SignalDelivery.DUPLICATE`. Without one it is `ONLY_AS_REPEAT`: `app.repeat` repairs it."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> M: ...
@@ -1510,7 +1511,7 @@ type RecordedRequestEndOutcome = (
 type RecordedVersionMoveOutcome = (
     VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit]
     | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget
-    | NotApplied[InvalidCall[RecordedVersionMoveInvalid]]
+    | NotApplied[InvalidCall[RecordedVersionMoveInvalid]] | NotApplied[DeployError[RecordedVersionMoveDeploy]]
 )
 
 # Schedules, queues, limits, the feed, operations
@@ -1556,6 +1557,15 @@ type QueueCommandOutcome = (
     | NotApplied[DeployError[QueueCommandDeploy]] | NotApplied[TransientError[QueueCommandTransient]] | MaybeApplied
 )
 """`queues.pause` and `queues.resume`."""
+type TaskStateReadOutcome = (
+    Found[SharesProcess] | Found[OnTest] | Found[RunsAlone] | NotRead[InvalidCall[TaskStateReadInvalid]]
+    | NotRead[DeployError[TaskStateReadDeploy]] | NotRead[TransientError[TaskStateReadTransient]]
+)
+type TaskCommandOutcome = (
+    Applied | AlreadyInTargetState | NotApplied[InvalidCall[TaskCommandInvalid]]
+    | NotApplied[DeployError[TaskCommandDeploy]] | NotApplied[TransientError[TaskCommandTransient]] | MaybeApplied
+)
+"""`tasks.run_alone` and `tasks.share_again`."""
 type LimitSetMaxOpenOutcome = (
     MaxOpenChanged | NotApplied[InvalidCall[LimitSetMaxOpenInvalid]]
     | NotApplied[DeployError[LimitSetMaxOpenDeploy]] | NotApplied[TransientError[LimitSetMaxOpenTransient]] | MaybeApplied

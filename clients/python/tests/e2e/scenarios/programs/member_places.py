@@ -79,7 +79,7 @@ def program() -> Program:
         return perennial.Ok(Member(number=value.number))
 
     @perennial.durable_function(
-        'dur03_start_members', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE
+        'dur03_start_members', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def start_members(ctx: perennial.AsyncWorkflowContext, value: StartIn) -> perennial.WorkflowResult[AllEnded]:
         members = [await ctx.start_step(member, MemberIn(number=number)) for number in range(1, value.members + 1)]

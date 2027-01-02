@@ -13,7 +13,7 @@ Two questions choose the form:
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit()` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
-| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](/perennial/operations/send-in-your-transaction/#failover-of-an-app-database). |
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the Perennial
 database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a
@@ -23,7 +23,7 @@ it. The transaction has no call of its own. Perennial never commits or rolls bac
 `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
-`sqlx::Transaction`. Any type that implements `CallerConnection` works.
+`sqlx::Transaction`. Any type that implements `CallerConnection` works: its `CallerStatementError` says in `cause` whether the database refused the statement (`RefusedByDatabase`, with the `SqlState`), the connection is lost (`ConnectionLost`) or the driver failed with no answer of the database (`DriverFailed`). On `tokio_postgres::Transaction`, a parameter text that does not fit its type is refused by the server with SQLSTATE `22P02`, and the transaction is aborted.
 
 ## Send in the Caller's Transaction
 
@@ -67,6 +67,7 @@ pub async fn send_with_the_order(
 - The reason types of these calls and their exact code sets are in `perennial::sets` (`use perennial::sets::TxSendReason;`), not in the root of the crate. Each name has the same order of words: `Tx`, then `Keyed`, then `Batch`, then the call, then `Reason` (`TxKeyedBatchSendReason`).
 - `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - When the apply refuses a held call, Perennial writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/perennial/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
+- The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as [Sending Tasks](/perennial/rust/tasks/sending-tasks/) says.
 - `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `str::parse::<AnyHeldCall>` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
   ```rust
@@ -80,7 +81,8 @@ pub async fn send_with_the_order(
           FeedEvent::TaskRun(_)
           | FeedEvent::WorkflowRun(_)
           | FeedEvent::ChildProcessIncident { .. }
-          | FeedEvent::ScheduleFireRefused { .. } => None,
+          | FeedEvent::ScheduleFireRefused { .. }
+          | FeedEvent::TaskPlacementChanged { .. } => None,
       }
   }
   ```
@@ -126,6 +128,8 @@ The calls run in your transaction, so they take its isolation level. Begin it at
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `CallerTransactionFailed`. Roll back and run the whole transaction again.
 
 `perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
+Behind a pooler in transaction mode, change a setting with `SET LOCAL` only. A session-level `SET`, for example of `synchronous_commit`, stays on the server session and holds for the next client, which can be a worker of Perennial. See [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection).
 
 ## Separate App Database and Outbox
 

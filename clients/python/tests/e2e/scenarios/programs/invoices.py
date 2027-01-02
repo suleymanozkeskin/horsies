@@ -201,7 +201,7 @@ def program(mode: Mode) -> Program:
         return ScalarIn(invoice_id=value.invoice_id, label=label, base=base, parent=parent, gated=gated)
 
     @perennial.graph(
-        'grf01_invoice_dag', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'grf01_invoice_dag', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
     def invoice_dag(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[ReviewReport]:
@@ -253,7 +253,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=review, completes_when=perennial.AllOf(l3, review))
 
     @perennial.graph(
-        'grf01_solo_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'grf01_solo_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
     def solo_graph(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[int]:
@@ -261,7 +261,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=solo, completes_when=perennial.AllOf(solo))
 
     @perennial.graph(
-        'grf01_failing_chain', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'grf01_failing_chain', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
     def failing_chain(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[int]:

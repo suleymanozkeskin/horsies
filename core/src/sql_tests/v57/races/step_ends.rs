@@ -20,25 +20,27 @@ use uuid::Uuid;
 
 use super::harness::{count, in_flight_tables_written, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
-use crate::broker::claims::BeginAttemptOutcome;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
-use crate::broker::terminalization::{
-    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
-};
-use crate::broker::BrokerError;
-use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::core::lifecycle::AttemptFence;
-use crate::db::IsolationLevel;
-use crate::workflow_engine::child_cascade::ChildCommand;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::port_tests::run_end_support::{begin_claimed, claim_without_begin};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::child_cascade::ChildCommand;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::run_end::{begin_claimed, claim_without_begin};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::claims::BeginAttemptOutcome;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
+};
+use perennial_core_store::broker::BrokerError;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 
 /// A graph of two root task steps; it completes when both succeed.
 const TWO_STEPS: &str = "wf.two_steps";
@@ -98,10 +100,10 @@ pub(super) fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> En
         }),
         seat_end: Some(SeatEndCode::BodyEnded),
         exit_facts: None,
-        key: crate::broker::terminalization::RunKey::NoKey,
+        key: perennial_core_store::broker::terminalization::RunKey::NoKey,
         codec_root: Some(running.ctx.tree_root),
         kind: EndTaskRunKind::Completed {
-            result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"1")),
+            result: Some(perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1")),
         },
     }
 }

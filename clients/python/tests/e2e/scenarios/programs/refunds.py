@@ -84,14 +84,14 @@ def program() -> Program:
     flow_step = gated_task('ctl07_flow_step', 'flow', Mode.SHARED_ASYNC)
 
     @perennial.graph(
-        'ctl07_refund_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'ctl07_refund_batch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def refund_batch(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Refunded]:
         pay = g.task('pay', refund_node, value)
         return g.end(output=pay, completes_when=perennial.AllOf(pay))
 
-    @perennial.durable_function('ctl07_refund_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ctl07_refund_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def refund_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.run_step(flow_step, value):
             case perennial.Completed(done):

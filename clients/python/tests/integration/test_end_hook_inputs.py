@@ -52,7 +52,7 @@ async def step_hook(
     'hook_inputs_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     check_inputs=(Num(n=1),),
     end_hooks=(perennial.EndHook.task(run_hook),),
@@ -66,7 +66,7 @@ def hooked_graph(g: perennial.GraphBuilder, value: Num) -> perennial.GraphEnd[in
     'hook_inputs_durable',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     end_hooks=(perennial.EndHook.task(run_hook),),
 )
@@ -76,7 +76,7 @@ async def hooked_durable(ctx: perennial.AsyncWorkflowContext, value: Num) -> per
 
 
 @perennial.durable_function(
-    'hook_inputs_child', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'hook_inputs_child', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def long_child(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:
     await ctx.sleep(timedelta(minutes=50))
@@ -87,7 +87,7 @@ async def long_child(ctx: perennial.AsyncWorkflowContext, value: Num) -> perenni
     'hook_inputs_parent',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=2),
+    deadline=perennial.RunDeadline.after(timedelta(hours=2)),
     retention=WEEK,
     other_targets=(long_child, fail_task),
 )

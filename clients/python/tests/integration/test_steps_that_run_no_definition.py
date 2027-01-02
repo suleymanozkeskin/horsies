@@ -26,7 +26,7 @@ def _discount() -> int:
     'no_definition_order',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(_charge,),
 )

@@ -337,6 +337,7 @@ fn client_with_no_server() -> Client {
     )
     .expect("a client that never connects")
     .with_give_up_after(Duration::ZERO)
+    .expect("a whole bound")
 }
 
 #[tokio::test]

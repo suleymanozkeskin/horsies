@@ -54,7 +54,15 @@ async def start_pipeline(
     app: perennial.AsyncPerennial, prog: pipeline.Program, url: str, label: str, *, deadline: timedelta | None = None
 ) -> Tree:
     """Start one run and wait until every gated body of its tree stands at its gate; give the tree."""
-    started = await when_range_open(lambda: app.start(prog.pipeline, Label(label=label), deadline=deadline))
+
+    async def start_once() -> perennial.sets.StartOutcome[perennial.GraphRunRef[Label, pipeline.Published]]:
+        match deadline:
+            case None:
+                return await app.start(prog.pipeline, Label(label=label))
+            case length:
+                return await app.start(prog.pipeline, Label(label=label), deadline=length)
+
+    started = await when_range_open(start_once)
     assert isinstance(started, perennial.Started), started
     root = started.run
 
@@ -526,9 +534,16 @@ async def start_claim(
     """Start one claim, open the gate of its settle step (settle is held back by the pause, not by its gate), and wait
     until its two bodies (assess and verify) stand."""
     ledger.open_gate(url, gate_name('settle', label))
-    started = await when_range_open(
-        lambda: app.start(prog.claim, claims.ClaimIn(label=label, sleep_seconds=sleep_seconds), deadline=deadline)
-    )
+    value = claims.ClaimIn(label=label, sleep_seconds=sleep_seconds)
+
+    async def start_once() -> perennial.sets.StartOutcome[perennial.DurableRunRef[claims.ClaimIn, Any, Any]]:
+        match deadline:
+            case None:
+                return await app.start(prog.claim, value)
+            case length:
+                return await app.start(prog.claim, value, deadline=length)
+
+    started = await when_range_open(start_once)
     assert isinstance(started, perennial.Started), started
     run = started.run
 
@@ -598,6 +613,8 @@ async def drive_claim_three(
     wait matches is buffered first (the signal that the run never consumes)."""
     run = await start_claim(app, prog, url, 'C3', SHORT_SLEEP_SECONDS)
     ledger.open_gate(url, gate_name('assess', 'C3'))
+    # The effect of the body and the end of its step are two writes: a cancel between them leaves the effect of a cancelled step.
+    await wait_step(app, run, perennial.StepKind.TASK, True, 'C3: the assess step ended')
     await wait_step(app, run, perennial.StepKind.WAIT_FOR_FIRST, False, 'C3: the Evidence wait open')
     await pause_run(app, run, 'C3')
     if unmatched_evidence:

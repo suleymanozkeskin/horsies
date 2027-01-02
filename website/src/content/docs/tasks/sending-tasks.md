@@ -244,10 +244,10 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 A client whose clock is more than 5 minutes off the database clock is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE`.
 
-The app's `give_up_after` setting (5 seconds by default) limits the repeats, not the whole call. Within it, a call repeats a lost or failed database call, always with the same run id. After it, the call starts no other try and gives `NotSent` or `MaybeSent`. A try that has started is not cut, because a write that is cut can still commit. So a call can take longer than `give_up_after`, by the time of its last try. These limits hold for one try:
+The app's `give_up_after` setting (5 seconds by default) limits the repeats, not the whole call. It holds for the calls of the app. A call of `attempt.app`, from the body of a task, is one try: repair its `Maybe...` outcome with `attempt.app.repeat(maybe)`. Within it, a call repeats a lost or failed database call, always with the same run id. After it, the call starts no other try and gives `NotSent` or `MaybeSent`. A try that has started is not cut, because a write that is cut can still commit. So a call can take longer than `give_up_after`, by the time of its last try. These limits hold for one try:
 
 - **Connection:** the wait for a connection takes at most `acquire_timeout` (30 seconds by default). When the pool must open a connection, the connect is a part of this wait. Each host of the URL then has `connect_timeout` (10 seconds by default) for its TCP connection. See [Several Hosts in One URL](/perennial/configuration/remote-postgres/#several-hosts-in-one-url).
-- **Statement:** it has a limit too. The wait for the connection and the statements after it have 30 seconds together, or `acquire_timeout` when that is longer. Then the library cancels the statement, which takes at most 10 seconds more.
+- **Statement:** it has a limit too. The wait for the connection and the statements after it have 30 seconds together, or `acquire_timeout` when that is longer. Then the library cancels a read, or a statement inside a transaction, which takes at most 10 seconds more. It never cancels a `COMMIT`, or a single statement that writes with no transaction around it: the call then gets a `Maybe...` outcome at the deadline (see [Result Handling](/perennial/concepts/result-handling/)).
 
 With the defaults, a send whose last try has one such step takes at most 45 seconds: 5 for the repeats, 30 for the step and 10 for the cancel. Some tries have more steps, one after the other, each with these limits: the call reads the registration of the task or the version of the schema first, or the write needs a second way. The first call of a process also connects the app.
 
@@ -256,6 +256,13 @@ With the defaults, a send whose last try has one such step takes at most 45 seco
 `Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
 A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent(run)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the start bound as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
+
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(task, 'key-text')`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once(f'invite-{id}-{round}', keep=length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once(key, keep=timedelta(0))`. Each end of the run frees the key, also a completed one.
+- `app.rerun(run, reason=...)` makes a new run of a failed one, also inside the window. The key still names the first run.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 

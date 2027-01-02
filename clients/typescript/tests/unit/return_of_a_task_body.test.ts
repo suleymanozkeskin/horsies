@@ -131,11 +131,32 @@ describe("the return of a task body", () => {
     assert.match(lines[0] ?? "", /RangeError: the cause of it/u);
   });
 
-  test("ends the attempt with the defect of a question that failed", async () => {
+  // Before, this end was UNHANDLED_EXCEPTION: the body had returned, and the throw was of the package.
+  test("ends the attempt as a defect of the client when a question to the core fails after the return", async () => {
     const failed = () => ({ kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: "planned" } }) as const;
     const { answer } = await played(failed, async () => ok({ number: 7 }));
 
-    assert.equal(answer.kind, "UNHANDLED");
+    assert.equal(answer.kind, "CLIENT_DEFECT");
+    assert.match(answer.message ?? "", /the wrapper after the body returned threw/u);
     assert.match(answer.message ?? "", /CoreAttempt\.enterEndPath: planned/u);
+  });
+
+  // Before, this end was UNHANDLED_EXCEPTION, as if the body had thrown: the body had returned.
+  test("ends the attempt with RESULT_ENCODE_RAISED when the encode of the returned value throws", async () => {
+    const written = { number: 0 };
+
+    const throwing: Output = {
+      get number(): number {
+        written.number += 1;
+
+        throw new Error("a getter of the app");
+      },
+    };
+
+    const { answer } = await played(gives("ENTERED"), async () => ok(throwing));
+
+    assert.equal(answer.kind, "ENCODE_RAISED");
+    assert.match(answer.message ?? "", /the encode of the returned value threw Error: a getter of the app/u);
+    assert.ok(written.number > 0, "the encode read the value");
   });
 });

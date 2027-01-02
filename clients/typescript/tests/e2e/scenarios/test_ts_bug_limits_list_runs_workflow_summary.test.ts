@@ -8,6 +8,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
+  RunDeadline,
   RunLimit,
   TestRuntime,
   defineDurableFunction,
@@ -29,7 +30,7 @@ const LIMITED: DurableFunctionDefinition<{ readonly label: string }, null, never
   input: h.object({ label: h.string() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   runLimit: LIMIT,
 });
 

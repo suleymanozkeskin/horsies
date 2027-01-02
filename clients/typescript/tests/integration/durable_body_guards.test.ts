@@ -13,6 +13,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineGraph,
@@ -68,7 +69,7 @@ const guarded = defineDurableFunction({
   input: h.object({ how: CASES }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   otherTargets: [slowTask],
   signals: [ASK],
@@ -80,7 +81,7 @@ const guardedGraph = defineGraph({
   input: h.object({ throws: h.bool() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
 });
 

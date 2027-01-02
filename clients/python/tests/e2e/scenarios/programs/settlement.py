@@ -135,7 +135,7 @@ def program(mode: Mode) -> Program:
     )
 
     @perennial.graph(
-        'cmp04_ledger_check', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
+        'cmp04_ledger_check', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(Label(label='check'),)
     )
     def ledger_check(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         check = g.task('check', ledger_step, value)
@@ -144,7 +144,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'cmp04_settle_account', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
+            'cmp04_settle_account', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Hold,)
         )
         def settle_account(ctx: perennial.WorkflowContext, value: AccountIn) -> perennial.WorkflowResult[Settled, AccountFrozen]:
             label = Label(label=value.name)
@@ -170,7 +170,7 @@ def program(mode: Mode) -> Program:
                         case perennial.TimeReached():
                             return perennial.Ok(Settled(name=f'{value.name} expired'))
 
-        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def settle_accounts(ctx: perennial.WorkflowContext, value: Accounts) -> perennial.WorkflowResult[Settlement]:
             cancel = perennial.ChildAtParentEnd.CANCEL
             a1 = ctx.start_child(settle_account, AccountIn(name='a1', kind='complete'), when_parent_ends=cancel)
@@ -197,7 +197,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'cmp04_settle_account', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
+            'cmp04_settle_account', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Hold,)
         )
         async def settle_account(
             ctx: perennial.AsyncWorkflowContext, value: AccountIn
@@ -225,7 +225,7 @@ def program(mode: Mode) -> Program:
                         case perennial.TimeReached():
                             return perennial.Ok(Settled(name=f'{value.name} expired'))
 
-        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def settle_accounts(ctx: perennial.AsyncWorkflowContext, value: Accounts) -> perennial.WorkflowResult[Settlement]:
             cancel = perennial.ChildAtParentEnd.CANCEL
             a1 = await ctx.start_child(settle_account, AccountIn(name='a1', kind='complete'), when_parent_ends=cancel)

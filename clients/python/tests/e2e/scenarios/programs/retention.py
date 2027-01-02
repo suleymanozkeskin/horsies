@@ -114,10 +114,10 @@ def program() -> Program:
         'ret01_quick_task', execution=execution, timeout=BODY_TIMEOUT, retention=PROBE_CLASS
     )(task_body)
     lone_flow = perennial.durable_function(
-        'ret01_lone', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT
+        'ret01_lone', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), retention=SHORT
     )(flow_body)
     keyed_flow = perennial.durable_function(
-        'ret01_keyed_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=KEYED_CLASS
+        'ret01_keyed_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), retention=KEYED_CLASS
     )(flow_body)
 
     async def hold_body(ctx: perennial.AsyncWorkflowContext, value: RetIn) -> perennial.WorkflowResult[RetOut]:
@@ -133,7 +133,7 @@ def program() -> Program:
         'return': perennial.WorkflowResult[RetOut],
     }
     hold = perennial.durable_function(
-        'ret01_hold', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT,
+        'ret01_hold', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), retention=SHORT,
         signals=(Go,),
     )(hold_body)
 
@@ -147,7 +147,7 @@ def program() -> Program:
         'return': perennial.WorkflowResult[RetOut],
     }
     parent = perennial.durable_function(
-        'ret01_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT,
+        'ret01_parent', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), retention=SHORT,
         other_targets=(hold,),
     )(parent_body)
 

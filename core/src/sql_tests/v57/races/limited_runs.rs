@@ -24,27 +24,27 @@ use super::harness::{
     in_flight_tables_written, wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait,
 };
 use super::support::{checkout_statement, durable, pid_in};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
-};
-use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
-};
-use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::recorded_calls::{RecordedLimit, RecordedSend};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::recorded_calls::{RecordedLimit, RecordedSend};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::start::{
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
+    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+};
+use perennial_core_store::broker::expiry_and_orphans::run_wake_up_deadline_pass;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
+};
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDue, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::{
+use perennial_core_store::workflow_engine::start_statement::{
     apply_start_items_on_tx, start_workflow, StartLimitDisposition, StartMode,
     StartWorkflowItemOutcome,
 };
@@ -122,7 +122,7 @@ async fn send_limited(h: &GraphTestHarness, tag: &str) -> SendLimitDisposition {
 fn sends_limited(
     item: TaskSendItem,
     seen: Arc<Mutex<Option<RecordedSend>>>,
-) -> impl for<'a> FnOnce(&'a mut crate::workflow_engine::durable::DurableContext) -> DurableBodyFuture<'a>
+) -> impl for<'a> FnOnce(&'a mut perennial_core_durable::durable::DurableContext) -> DurableBodyFuture<'a>
 {
     move |ctx| {
         Box::pin(async move {
@@ -191,7 +191,9 @@ async fn a_frontier_that_sends_to_a_held_limit_key_waits_for_its_lock_before_any
 }
 
 /// A start of one run of [`LIMITED_GRAPH`].
-fn limited_start(h: &GraphTestHarness) -> crate::workflow_engine::start::PreparedWorkflowStart {
+fn limited_start(
+    h: &GraphTestHarness,
+) -> perennial_core_store::workflow_engine::start::PreparedWorkflowStart {
     let mut item = WorkflowStartItem::new(LIMITED_GRAPH, None, h.workflow_class_id, b"{}".to_vec());
     item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(ONE_PLACE));
     prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start")

@@ -67,17 +67,19 @@ Rules of a definition:
 - A task is a unit struct with `#[perennial::task]` on `impl Task for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
   The attribute is required: an impl without it does not compile (missing `TASK_ATTRIBUTE`). It denies `unused_must_use` on the body `run`.
 - A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>`: one typed input value.
-- A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure. A body that panics ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
+- A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure. A body that panics ends the attempt with `UNHANDLED_EXCEPTION`.
+  When the client, not the body, ends the attempt, the code names why: `AttemptLostBeforeBodyStart` (no body ran), `AttemptLostAsChildProcessEnded` (the child process ended while the body ran; the body may have run in part), `AttemptLostAfterBodyReturned` (the result was lost after the return), `ResultEncodeRaised` (the encode of the returned value failed, also by a panic in its `Serialize`) and `AttemptLostClientDefect` (a defect of the client). The first two are in `PROCESS_LOSS_CODES`. An attempt retries only when the retry policy lists its code.
 - A declared error is an enum with `#[derive(PerennialError, Serialize, Deserialize)]`.
   Each variant has `#[perennial(code = "CODE")]`, and the code is unique in the enum.
   The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes.
-  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
+  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant. The code names it, not the variant: `#[perennial(code = "PAYMENT_REFUSED")] CardDeclined` gives `PAYMENT_REFUSED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it. This matters for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content.
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days).
   Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   A length is whole microseconds.
+- A task has no end hook. For work that follows each end of a task, see "End hooks" in `workflows.md`.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound).
   Values are stored as JSON. A type that does not meet the bound does not compile.
@@ -152,12 +154,12 @@ impl Task for RenderReport {
   A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, the child process drops its future.
   An `async fn` body waits for a stop request with `attempt.wait_stop_request().await`, which gives its `StopRequested`. With no stop it does not end: put it in a `tokio::select!` beside the work or the sleep (a `Retry-After`). A blocking body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). At its timeout the body runs on and the child process takes no new run: the worker kills the child when only stuck runs remain in it, or `max_drain_time` later at the latest.
-- An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process.
+- An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process. On a shared async seat, the timeout counts from the begin of the body: the time that it waits for the runtime does not count.
 - A body that returned, and whose result Perennial could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
   or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
-- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `IsolatedProcesses` group keeps every shared seat for the other runs.
+- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`). With one run in it, the attempt ends with `AttemptCrashedItsChildProcess` when the child ran nothing before, and else with `AttemptLostWhenReusedChildProcessDied`. A child that ends at a defect of Perennial before any body began in it ends each run in it `AttemptLostSeatDefect`, and blames none. After a body began, such an end counts as a death of the child, because the body can have caused it. `PROCESS_LOSS_CODES` holds the `AttemptLost...` codes of this rule, and not `AttemptCrashedItsChildProcess`.
+  A run whose retry policy lists the code runs again in an isolated child. Each task that had a run in the crashed child is also tested: its next attempts run alone (`SuspectedTasks::TestAlone`, the default). A task that crashes there, blocks the runtime or does not stop runs alone until 100 attempts in a row end with no crash, or until `app.tasks().share_again`. See `monitoring.md`. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `IsolatedProcesses` group keeps every shared seat for the other runs.
   With the default `Retry::none()` the run ends failed.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See `configs.md`, `Worker and execution modes`.
 
@@ -207,9 +209,18 @@ pub fn steady_policy() -> Retry<ChargeError> {
   `TIMEOUT_CODES` are `TaskTimeout` and `TaskStuck`: a body that does not stop after its timeout ends with the second one, so write `on_built_in(TIMEOUT_CODES)` to retry after every timeout.
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[perennial::task]` denies `unused_must_use` on the task body `run`, and `#[perennial::workflow]` denies it on the `run` and `build` bodies it owns).
-- A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A policy that retries `AttemptCrashedItsChildProcess` or `AttemptPassedChildMemoryLimit` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- `AttemptLostNotHeldByWorker` is not in `PROCESS_LOSS_CODES`: the body has normally run to its end, and a failover of the database lost only the record of it. Name the code with `.on_built_in(..)` only when a second run of finished work is right.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
-- `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
+- `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token. After a database failover that lost the begin of an attempt (asynchronous replication), two runs of the body can have one token: the operation key still names one operation.
+
+### When a Worker Is Lost
+
+- **By default a body does not run again when its process is lost.** With `Retry::none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
+- This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
+- To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operation_key()` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (25 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor a longer stop time than `shutdown_wait_limit`: 30 s with the default. See `configs.md`.
+- Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
 
@@ -245,7 +256,7 @@ impl Task for SyncAccount {
 
 - `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
-- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
+- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order. The start bound of a task run, or the deadline of a workflow run, bounds this wait.
   `WhenFull::Refuse`: a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A send with a delay, and a send of `tx.now()`, is written also at a full limit: its run takes its place when it arrives, and at a full limit it then ends cancelled with `REFUSED_BY_RUN_LIMIT`.
   `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
@@ -264,7 +275,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. In a worker child, call only `attempt.app()`: a call of the outer client is a defect. |
-| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. Another size is a defect. It gives no outcome. One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `.output_limit(..)` in the spec sets another limit: `OutputLimit::AtMost(bytes)` or `OutputLimit::Unlimited`. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. Another size is a defect. It gives no outcome. One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `.output_limit(..)` in the spec sets another limit: `OutputLimit::AtMostBytes(bytes)` or `OutputLimit::Unlimited`. The limit counts the bytes of each chunk and 112 bytes more for each chunk. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. A value that does not encode, a value over the stored value limit and a name that the task does not declare are a defect (a panic) of the body. A write that fails for another cause is recorded, and the attempt goes on. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
@@ -335,8 +346,8 @@ pub async fn send_charge(app: &Client) -> String {
 - `SendOutcome::NotSent(reason)`: nothing was written, and nothing will be. `reason.code()` names the cause. `reason.retry()` says what must change before a second try works.
 - `SendOutcome::MaybeSent(maybe)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options are builder calls on the call: `.delay(duration_or_instant)`, `.start_by(StartBy::FirstAttempt(..))` or `StartBy::EveryAttempt(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`. `.retention(..)` must be one that a registered definition uses. Another one gives `NotSent` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
-- The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
-  Only after that does a call give `NotSent` or `MaybeSent`.
+- A call of the client repeats a lost write and retries a passing fault inside the call, within `give_up_after` (5 s by default), always with the same run id.
+  Only after that does it give `MaybeSent`, or `NotSent` for the passing fault. A call of `attempt.app()` is one try: it gives the `NotSent` or the `MaybeSent` at once. Repair its `MaybeSent` with `attempt.app().repeat(maybe)`.
 - `?` does not compile on a write outcome. This is on purpose: `?` would turn a lost reply into a failure.
 
 ### Keyed send: one run per key
@@ -363,7 +374,13 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(..)`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once::keep(format!("invite-{id}-{round}"), length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once::keep(key, Duration::ZERO)`. Each end of the run frees the key, also a completed one.
+- `app.rerun(&run, reason)` makes a new run of a failed one, also inside the window. The key still names the first run.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent`.
 - A lost reply of a keyed send gives `MaybeKeyedSent`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `AlreadySent` or `KeyConflict`.
@@ -429,14 +446,14 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 ## Lost replies
 
 A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun` (a command gives `MaybeApplied`).
-`maybe.reason.retry()` says the repair.
+`maybe.reason.retry()` says the repair. `maybe.reason.why()` says why the outcome is unknown: `ReplyLost`, `WorkEndedWithNoAnswer` (the log of the process has the cause), or a repeat that was refused.
 
 | `reason.retry()` | Repair |
 |---|---|
-| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
+| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. A `signal_or_start` whose signal has a dedup key takes only the same call again: `app.repeat` does not take its maybe (it does not compile). |
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
-| `RetryCondition::ReconcileByIds` | Only `app.repeat` and `app.held_answer` give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names. |
+| `RetryCondition::ReconcileByIds` | `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names (empty for a command that names no run; read the state of its target). |
 
 ```rust
 use perennial::{Client, SendOutcome};
@@ -461,7 +478,32 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
-- While the database does not answer, `app.repeat` gives the same `Maybe...` again: the first call may still have written the run. Call `app.repeat` again later.
+`app.repeat(maybe)` gives the outcome enum of the call with two other type parameters: the reasons of the repeat, and the reason of its maybe.
+So `answered => answered` beside `app.repeat(maybe).await` in one `match` does not compile. Give both outcomes to one generic function:
+
+```rust
+use perennial::{KeyedSendOutcome, Once, Reason, RunRef};
+
+/// The run id of a keyed send or of its repeat. `N` and `M` are the reasons, which differ between the two.
+fn run_id_of<R: RunRef, N: Reason, M: Reason>(outcome: KeyedSendOutcome<R, N, M>) -> Result<String, String> {
+    match outcome {
+        KeyedSendOutcome::Sent(sent) => Ok(sent.run.id().to_string()),
+        KeyedSendOutcome::AlreadySent(already) => Ok(already.run.id().to_string()),
+        KeyedSendOutcome::KeyConflict(conflict) => Err(format!("key names another request: {}", conflict.run.id())),
+        KeyedSendOutcome::NotSent(reason) => Err(format!("not sent: {}", reason.code())),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => Err(format!("still unknown: {}", maybe.reason.code())),
+    }
+}
+
+pub async fn send_once_and_repair(app: &Client, input: ChargeInput, key: Once) -> Result<String, String> {
+    match app.send_keyed(ChargeCard::call(input), key).await {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => run_id_of(app.repeat(maybe).await),
+        answered => run_id_of(answered),
+    }
+}
+```
+
+- While the database does not answer, `app.repeat` gives a `Maybe...` again: the first call may still have written the run. `app.repeat` does not take this second maybe (it does not compile). Keep a clone of the first maybe, or its `to_text()`, and repeat that again later.
 - `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`. `ChargeCard::parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TextOfAnotherKind`.
 - A write outcome is `#[must_use]`. A body may return the reason of a `NotSent` or the maybe of a keyed call with `Err(value.into())`: the attempt then fails with `FailedOutcomeReturned`, and the retry policy decides.
   The `Maybe` of an unkeyed call has no conversion into `AttemptStop`: it does not compile.
@@ -500,6 +542,7 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 - `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`.
   `rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
+- A cancel that finds no run gives the reason of the absence, as a read does. `RUN_NOT_FOUND_MAY_STILL_COMMIT`: an open transaction can still commit the run, so cancel again later. `RUN_NOT_FOUND`: the run never exists. `RUN_DROPPED_BY_RETENTION` and `RUN_DROPPED_OUTSIDE_RETENTION`: the run is gone.
 
 ## Caller transactions
 
@@ -510,7 +553,7 @@ A new run with no key is written in that transaction; every other call is held. 
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit()` | Perennial applies the call after your commit. The apply can refuse it: read its answer. |
-| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read: use synchronous replication on it, and promote its synchronous standby. `check --live` does not read its replication settings. |
 
 - `tx.now()` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
 - `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. Perennial applies it after the commit, and the apply can refuse it.
@@ -519,7 +562,7 @@ The transaction has no call of its own.
 Perennial never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
-Any type that implements `CallerConnection` works.
+Any type that implements `CallerConnection` works. The trait has two methods, each with a `Send` future: `execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>` gives the rows affected, and `query(..)` with the same arguments gives `Result<Vec<Vec<Option<String>>>, CallerStatementError>`, the columns of each row as text (`None` for NULL). Perennial does not check that such a connection has an open transaction: begin it first. Its `CallerStatementError { cause, message }` names a `DriverFailureCause`: `RefusedByDatabase { sqlstate: SqlState::parse("23505")? }`, `ConnectionLost`, or `DriverFailed` (no answer of the database). Give `ConnectionLost` for a lost connection: with `DriverFailed` for each statement, the call cannot prove that the transaction rolls back, and it panics with `PerennialDefect`.
 
 ```rust
 use perennial::{Client, Reason};
@@ -554,11 +597,12 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
   `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `perennial::sets`, with the other exact sets of the calls.
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
-- A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
+- A failed call leaves the caller transaction able only to roll back, also an `InvalidCall`. To go on, set a savepoint before the call and roll back to it. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
+  A failed statement gives `CallerTransactionFailed` with its cause. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (`DriverFailureCause::DriverFailed`: no answer of the database; `detail` has the text of the driver).
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`. The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as "Keyed send" says.
   `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
-  Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
+  Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). It gives an `OutboxInstallOutcome`: `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 
 ## The blocking client

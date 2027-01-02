@@ -116,7 +116,7 @@ async def strict_total(attempt: AsyncAttempt, input: StrictInput) -> TaskResult[
     "batch_report",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(BatchInput(names=("a", "bad")), BatchInput(names=())),
 )
 def batch_report(g: GraphBuilder, input: BatchInput) -> GraphEnd[str]:
@@ -191,7 +191,7 @@ async def announce(attempt: AsyncAttempt, input: AnnounceInput) -> TaskResult[st
     "release_gate",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     signals=(Go,),
     check_inputs=(GateInput(release="r1", failing=()),),
 )
@@ -400,8 +400,8 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | Argument | Meaning |
 |----------|---------|
 | `name`, `version` | The stored name and the version (1 to 32,767). |
-| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
-| `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
+| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. `SHARED` is an async seat of a shared child process (`SharedAsyncProcesses`), also though the builder is a plain `def`, so a worker with thread seats only does not serve the graph. `ISOLATED` is an isolated child process. The tasks of the nodes have their own `execution`. |
+| `deadline` | `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `perennial check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
 | `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `other_targets` | As for a durable function. For the targets of the nodes of a graph, see [Node Targets](#node-targets). |
@@ -444,7 +444,18 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
-`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook.
+`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit with `WhenFull.REFUSE`, a passed deadline, the nesting depth, an input above the stored value limit) ends as failed with no run, and its end hooks run too. At a full limit with `WhenFull.WAIT`, it waits for a place. A node that is skipped starts no hook.
+
+### Large Node Inputs
+
+The input of a node holds the values that it takes from other nodes. The stored input has at most the stored value limit (8 MiB by default). A node with a larger input ends as failed with `STEP_INPUT_REFUSED`.
+
+The worker makes the input in memory. It reads the values in parts of at most 8 MiB, or one larger value alone. One wake-up starts up to 64 nodes. It starts no further node when their finished inputs have more than 8 MiB together, and the next wake-up, due at once, goes on. So 64 nodes with inputs of 1 MiB take 8 wake-ups and not one.
+
+- **Without a value codec**, the text of one input has at most the stored value limit. The stored sizes tell the worker that an input is too large, so it does not read the rest of the values.
+- **With a value codec**, the size of the stored input is known only after the encoding. So the plain text of one input can have up to 1 GiB in memory, whatever the stored value limit is. A node with more plain text also ends as failed with `STEP_INPUT_REFUSED`.
+
+For large data, put it in an object store and give its key to the next node.
 
 ## Joins
 

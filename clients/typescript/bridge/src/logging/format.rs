@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use chrono::{DateTime, Utc};
 use napi_derive::napi;
-use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
+use perennial_core::client::LogFormat;
+use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LineRecord};
 
 use super::bridge::CoreLogRecord;
 use super::levels::RecordLevel;
@@ -45,6 +46,14 @@ impl LogFormatKind {
         match self {
             Self::TextLogs => TEXT_LOGS_CODE,
             Self::JsonLogs => JSON_LOGS_CODE,
+        }
+    }
+
+    /// The same format in the words of the core. Pure.
+    pub const fn log_format(self) -> LogFormat {
+        match self {
+            Self::TextLogs => LogFormat::Text,
+            Self::JsonLogs => LogFormat::Json,
         }
     }
 
@@ -136,14 +145,17 @@ pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
         .iter()
         .map(|field| (field.name, field.value.form()))
         .collect();
-    let line = LogRecord {
-        at: DateTime::<Utc>::from(record.created),
-        level: record.level.line_level(),
-        logger: record.logger.dotted_name().to_owned(),
-        message: record.message.clone(),
-        correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
-    };
-    render_json(&line, process)
+    let correlation = Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form)));
+    render_json(
+        LineRecord {
+            at: DateTime::<Utc>::from(record.created),
+            level: record.level.line_level(),
+            logger: record.logger.dotted_name(),
+            message: &record.message,
+            correlation: &correlation,
+        },
+        process,
+    )
 }
 
 #[cfg(test)]

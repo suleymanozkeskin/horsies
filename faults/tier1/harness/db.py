@@ -31,7 +31,7 @@ IDLE_IN_TRANSACTION_SESSION_TIMEOUT: Final = '30s'
 """The `idle_in_transaction_session_timeout` of each fault database.
 
 The source is the default worker `wake_up_time_limit` of 60 s (the fault workers declare no override;
-`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of `core/src/core/defaults.rs`). `check_live` requires the timeout strictly below
+`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of `core/model/src/core/defaults.rs`). `check_live` requires the timeout strictly below
 that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The server setting stays untouched; the harness
 sets this value per database with `ALTER DATABASE ... SET`."""
 
@@ -333,7 +333,6 @@ def truncate_all(db_url: str) -> None:
                     perennial.perennial_workflow_runs,
                     perennial.perennial_workflow_run_events,
                     perennial.perennial_workflow_run_steps,
-                    perennial.perennial_workflow_run_step_outcomes,
                     perennial.perennial_workflow_run_ready_steps,
                     perennial.perennial_workflow_run_wake_ups,
                     perennial.perennial_workflow_run_signals,
@@ -1281,29 +1280,6 @@ class ConnectionExhaustionHog:
         if close_errors:
             raise RuntimeError(f'Errors while releasing hog connections: {"; ".join(close_errors)}')
         return closed
-
-
-def list_advisory_lock_backend_pids(
-    db_url: str,
-    *,
-    application_name: str,
-) -> set[int]:
-    """Return active backend PIDs holding a granted advisory lock for ``application_name``."""
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT a.pid
-                FROM pg_locks l
-                JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.locktype = 'advisory'
-                  AND l.granted IS TRUE
-                  AND a.application_name = %s
-                  AND a.pid <> pg_backend_pid()
-                """,
-                (application_name,),
-            )
-            return {int(r[0]) for r in cur.fetchall()}
 
 
 _PG_DURATION_RE: Final = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$')

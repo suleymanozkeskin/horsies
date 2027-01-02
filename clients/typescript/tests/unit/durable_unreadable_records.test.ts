@@ -11,7 +11,7 @@ import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../pere
 import type { NativeDurableAnswer } from "../../perennial/src/engine/bridge.ts";
 import { ChangeOf, decodeStepOutcome, DurableLedger, PerennialSuspendSignal, UnreadableRecordSignal } from "../../perennial/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { ok } from "../../perennial/src/engine/results.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
@@ -44,7 +44,7 @@ const settle = defineDurableFunction({
   output: h.int(),
   errors: [DECLINED],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   published: [STAGE],
 });
 
@@ -407,18 +407,18 @@ describe("a body that catches the signal of an unreadable record", () => {
   for (const [way, after] of Object.entries(WAYS)) {
     test(`ends the wake-up with that record, and the core gets no later call: it ${way}`, async () => {
       const { ctx, calls } = scriptedContext("settle", (slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT), codec_root: TASK_ROOT }));
+      let read: string | undefined;
 
       const answer = await durableBodyAnswer(ctx.ledger, () => "the body of a test", async () => {
-        const read = await ctx.published(taskRun, STAGE).then(
+        read = await ctx.published(taskRun, STAGE).then(
           (outcome) => outcome.kind,
-          () => "caught",
+          (error: unknown) => (error instanceof UnreadableRecordSignal ? "caught" : String(error)),
         );
-
-        assert.equal(read, "caught");
 
         return encodeDurableResultToNativeAnswer(await after(ctx), h.int(), [], ctx.ledger);
       });
 
+      assert.equal(read, "caught");
       assert.deepEqual(answer, RECORD);
       assert.equal(calls.length, 1);
     });

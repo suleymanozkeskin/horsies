@@ -21,6 +21,14 @@ Perennial refuses those trade-offs. You get **all** of it.
 [**Benchmarks**](https://suleymanozkeskin.github.io/perennial/benchmarks/) |
 [**Changelog**](https://suleymanozkeskin.github.io/perennial/changelog/)
 
+### Start
+
+| Client | Install | First page |
+|--------|---------|------------|
+| Python | `uv add "perennial-engine~=0.10.0"` | [Getting Started](https://suleymanozkeskin.github.io/perennial/quick-start/getting-started/) |
+| TypeScript | `npm install perennial-engine@~0.10.0` | [Getting Started](https://suleymanozkeskin.github.io/perennial/typescript/quick-start/getting-started/) |
+| Rust | `cargo add perennial-engine@0.10` | [Getting Started](https://suleymanozkeskin.github.io/perennial/rust/quick-start/getting-started/) |
+
 ---
 
 ### What Perennial brings together
@@ -28,10 +36,12 @@ Perennial refuses those trade-offs. You get **all** of it.
 - **Strict durability on PostgreSQL alone, with zero shortcuts:** every
 run, step start, step result, send, command, schedule slot, and event
 commits synchronously as a PostgreSQL row under `fsync = on` and
-`synchronous_commit = on`. Only short-lived claim and wake-up writes,
-which are reclaimed after a crash, skip the flush. Nothing lives only in
-memory, and there is no
-separate broker or workflow server to operate.
+`synchronous_commit = on`. Only three kinds of write skip the flush,
+because a crash that loses one loses no work: the claim of a task or of a
+wake-up (it is claimed again), the removal of a sent notice (the notice is
+sent again), and the saved position of a feed reader (it reads some events
+again: the feed promises at least once). Nothing lives only in memory, and
+there is no separate broker or workflow server to operate.
 - **Bidirectional composition of workflow graphs and durable functions:**
 standalone tasks, declarative DAGs (with failure edges and success
 rules), and imperative durable functions run on the same engine. A graph
@@ -119,10 +129,11 @@ periodic child recycling explicitly.
 records whether your code began before a crash. An attempt that died
 before starting returns to the queue; one that began retries only if your
 retry policy allows it, because side effects may already have happened.
-- **Solo probation after unexplained shared-child deaths:** when a shared
-child process dies unexpectedly, each affected run retries alone in an
-isolated process so one bad task cannot repeatedly kill healthy
-neighbors.
+- **Crashing-task isolation after unexplained shared-child deaths:** when a
+shared child process dies unexpectedly, the next attempt of each task in
+that process runs alone in an isolated child; a task that crashes there
+keeps running alone until 100 consecutive attempts finish without a crash,
+while lost attempts follow their retry policy.
 - **Heartbeats, leases, and monotonic fencing tokens:** if a worker dies,
 its children stop with it. If a worker freezes, its heartbeats stop,
 another worker marks its attempts lost, and late writes from the old

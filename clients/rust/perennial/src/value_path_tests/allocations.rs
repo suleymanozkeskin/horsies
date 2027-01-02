@@ -6,15 +6,15 @@ use std::cell::Cell;
 
 /// What one thread did with the heap since [`measured`] started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct HeapUse {
+pub(crate) struct HeapUse {
     /// The calls that made or grew a block.
-    pub(super) allocations: u64,
+    pub(crate) allocations: u64,
     /// The bytes of the blocks that were made, and of each block that grew: its new size.
-    pub(super) allocated_bytes: u64,
+    pub(crate) allocated_bytes: u64,
     /// The bytes that the thread holds more than at the start.
     held_bytes: i64,
     /// The most that `held_bytes` was. A block that moves while it grows counts two times.
-    pub(super) peak_bytes: i64,
+    pub(crate) peak_bytes: i64,
 }
 
 thread_local! {
@@ -29,7 +29,7 @@ struct CountingAllocator;
 static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Runs `work` and gives its result with what it did with the heap of this thread.
-pub(super) fn measured<T>(work: impl FnOnce() -> T) -> (T, HeapUse) {
+pub(crate) fn measured<T>(work: impl FnOnce() -> T) -> (T, HeapUse) {
     HEAP_USE.with(|heap| heap.set(HeapUse::default()));
     let result = work();
     (result, HEAP_USE.with(Cell::get))

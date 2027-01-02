@@ -35,7 +35,6 @@ TRANSIENT_READ_RETRY_S: Final = 0.25
 WORKER_STATE_POLL_S: Final = 0.25
 MIN_WAIT_SLICE_MS: Final = 250
 TASK_LIST_PAGE_LIMIT: Final = 200
-_DEFAULT_READ_ATTEMPTS: Final = 4
 
 
 class MonitoringReadErrorKind(str, Enum):
@@ -853,15 +852,6 @@ async def list_task_ids_by_name(app: AsyncPerennial, *, task_name: str) -> list[
     open_summaries = await list_task_summaries_by_name(app, task_name=task_name)
     archived_ids = await asyncio.to_thread(_list_task_ids_by_name_sql, task_name)
     return sorted({row.task_id for row in open_summaries} | set(archived_ids))
-
-
-async def read_task_summary(app: AsyncPerennial, *, task_id: object, task_name: str) -> TaskSummary | None:
-    """Read one task summary by id and name through ``ops.list_runs``."""
-    wanted = db_uuid_of(task_id)
-    for row in await list_task_summaries_by_name(app, task_name=task_name):
-        if row.task_id == wanted:
-            return row
-    return None
 
 
 async def count_live_tasks(app: AsyncPerennial) -> int:

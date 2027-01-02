@@ -14,7 +14,7 @@ Two questions choose the form:
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
-| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](#failover-of-an-app-database). |
 
 A caller transaction adds Perennial calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
@@ -40,6 +40,8 @@ A durable function writes your rows in a [database step](/perennial/concepts/wor
 
 Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/perennial/configuration/broker-connections/).
 
+Perennial asks these drivers whether a transaction is open or in autocommit, and it runs no statement for the check. It does not check a connection of another driver or an ORM session of SQLAlchemy: there, a call in autocommit commits at once. Pass the connection of the session: `session.connection()`, or `await session.connection()` of an `AsyncSession`.
+
 ## The Calls
 
 | Object | Its calls |
@@ -60,7 +62,7 @@ A call in a caller transaction gives one of these:
 |---------|---------|
 | `SentOnCommit(run)` | The send is written in your transaction. `run` exists if and only if the transaction commits. A start gives `StartedOnCommit(run)`, a rerun `RerunOnCommit(run)`, and a batch `BatchSentOnCommit(runs)` or `BatchStartedOnCommit(runs)`. |
 | `SendHeld(run, call)` | The call is held. After your commit Perennial applies it. `run` is the run it makes if the apply works. `call` reads the answer. The keyed start, the signal and the keyed rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
-| `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. |
+| `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. `SQLSTATE_NOT_CLASSIFIED` is a statement that the server refused with a SQLSTATE that Perennial does not list, and `CALLER_DRIVER_FAILED` a driver that failed with no answer of the server. |
 | `NotSent(InvalidCall)` or `NotSent(DeployError)` | The call is wrong, or the deployment refuses it. Nothing was written. |
 
 A rerun reads its source at the call, with a key too. A source that completed, that is open, that does not exist or that is a run of another definition gives `NotRerun` with this reason before your commit.
@@ -99,6 +101,8 @@ The calls run in your transaction, so they take its isolation level. Begin it at
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `NotSent(CallerTransactionFailed)`, or the same reason of its own outcome. Roll back and run the whole transaction again.
 
 `perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
+Behind a pooler in transaction mode, change a setting with `SET LOCAL` only. A session-level `SET`, for example of `synchronous_commit`, stays on the server session and holds for the next client, which can be a worker of Perennial. See [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection).
 
 ## Example: The Order and Its Receipt Commit Together
 
@@ -281,6 +285,8 @@ A delay, a relative start bound and a relative deadline of a held call count fro
 
 When the apply refuses a held call, Perennial writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/perennial/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
+The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as [Sending Tasks](/perennial/tasks/sending-tasks/) says.
+
 ### Find the Held Call of a Refusal
 
 `call.id` is the id of a held call. It is a `UUID`, it is read-only, and a call that `HeldCall.parse` read back has the same id. The event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
@@ -375,6 +381,19 @@ A worker reads each app database at its start and compares its installation id w
 - An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `perennial.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
 - A relay that listens needs its `LISTEN`. When the app database does not answer, the relay polls every 5 seconds instead, and the worker serves all its other work. The worker tries the `LISTEN` again, at first after half a second and later every 30 seconds, and the relay listens once it works. Until then, the check `APP_DATABASE_RELAYS` of the [health read](/perennial/monitoring/health-reads/) fails, and `perennial check --live` gives the finding `APP_DATABASE_RELAY_WITHOUT_LISTEN`.
 - A `LISTEN` that can never work refuses the start, so that you see a wrong configuration at the deploy: a URL through a transaction pooler, a refused setting, a wrong password, or a database that does not exist.
+
+## Failover of an App Database
+
+A worker reads a committed outbox row and applies its call on the Perennial database. It does not wait until a standby of the app database has your commit. With asynchronous replication of the app database, this can happen:
+
+1. Your transaction writes an order and holds a call. It commits on the primary of the app database.
+2. A worker applies the call. The run exists in the Perennial database.
+3. The primary of the app database dies before its standby has your commit, and the standby is promoted.
+4. The order does not exist any more. Its run exists and runs.
+
+To exclude this, use synchronous replication on the app database, and promote only a standby that has every confirmed commit. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover). `perennial check --live` reads the replication settings of the Perennial server only, not those of an app database.
+
+When your tables are in the Perennial database, one server holds both: a failover loses your rows and the call together, or neither.
 
 ## Next Steps
 

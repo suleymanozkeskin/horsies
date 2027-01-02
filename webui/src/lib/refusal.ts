@@ -26,6 +26,12 @@ export function refusalText(refusal: ErrorBody): string {
   switch (refusal.code) {
     case 'QUERY_VALUE_NOT_ACCEPTED':
       return `${refusal.parameter} does not take "${refusal.value}". It takes ${refusal.accepted.join(', ')}.`;
+    case 'HOST_NOT_SERVED':
+      return 'This web UI does not serve the host name in the address of this page (HOST_NOT_SERVED). Open it under a host that it serves, or add this one to the hosts of open_to_every_caller where the app makes the web UI.';
+    case 'ACCESS_RULE_FAILED':
+      return 'The access rule of the app could not decide (ACCESS_RULE_FAILED). Try again. The log of the server has the cause.';
+    case 'OUTCOME_UNKNOWABLE':
+      return 'The first command can have been done: retention deleted its record (OUTCOME_UNKNOWABLE). Read the run to see its state.';
     case 'NOT_AUTHORIZED':
     case 'INTENT_HEADER_MISSING':
     case 'INVALID_INPUT':
@@ -54,11 +60,11 @@ export function refusalText(refusal: ErrorBody): string {
     case 'COMMAND_NOT_ALLOWED_IN_STATE':
     case 'CANCEL_REFUSED_TASK_RUNNING':
     case 'COMMAND_ID_REUSED':
-    case 'OUTCOME_UNKNOWABLE':
     case 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN':
     case 'DATABASE_SCHEMA_OBJECT_MISSING':
     case 'DATABASE_PARTITION_MISSING':
     case 'DATABASE_SCHEMA_NOT_OWN_CHAIN':
+    case 'DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH':
     case 'DATABASE_SCHEMA_NEWER_THAN_CLIENT':
     case 'DATABASE_SCHEMA_OLDER_THAN_CLIENT':
     case 'DATABASE_OF_OTHER_CLIENT_FAMILY':

@@ -39,6 +39,7 @@ from ._outcomes import (
     RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome,
     ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
     ScheduleRemoveOutcome, ScheduleReadOutcome, SendOutcome, LimitSetMaxOpenOutcome, SignalOrStartOutcome,
+    TaskCommandOutcome, TaskStateReadOutcome,
     SignalOutcome, StartOutcome, StateReadOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
     DurableStepsReadOutcome, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
     TokenPublishedWaitOutcome, UnblockOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
@@ -72,14 +73,22 @@ from ._transaction_outcomes import (
 # --- Configuration
 
 @final
+class IdleClose:
+    """When a pool closes a connection that no call takes: `IdleClose.NEVER` or `IdleClose.after(wait)`."""
+    NEVER: Final[IdleClose] = ...
+    @staticmethod
+    def after(wait: timedelta) -> IdleClose:
+        """Close a pooled connection that waited this long for a call."""
+
+@final
 class Database:
     """The Perennial PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-    30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
+    30 min; `close_idle_after` 10 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `perennial.sql`
     logger."""
     def __init__(
         self, *, url: str, pool_size: int = 15, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
-        tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
+        close_idle_after: IdleClose = ..., tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
     ) -> None: ...
 
 @final
@@ -183,7 +192,7 @@ class Worker:
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
     claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
-    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 25 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
     (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
     (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`)."""
@@ -408,12 +417,16 @@ class CheckProblemCode(StrEnum):
     SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     CHILD_PROCESS_EXIT_NOT_SEEN = "CHILD_PROCESS_EXIT_NOT_SEEN"
     SYNCHRONOUS_REPLICATION_OFF = "SYNCHRONOUS_REPLICATION_OFF"
+    STATEMENT_TIMEOUT_OFF = "STATEMENT_TIMEOUT_OFF"
+    POOLED_SESSION_LACKS_PLANNER_SETTINGS = "POOLED_SESSION_LACKS_PLANNER_SETTINGS"
+    DATABASE_SERVER_IDENTITY_NOT_VERIFIED = "DATABASE_SERVER_IDENTITY_NOT_VERIFIED"
     SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
     VALUE_COMPRESSION_WITHOUT_LZ4 = "VALUE_COMPRESSION_WITHOUT_LZ4"
     IDLE_TRANSACTION_TIMEOUT_OFF = "IDLE_TRANSACTION_TIMEOUT_OFF"
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
     VALUE_CODEC_CANNOT_DECODE = "VALUE_CODEC_CANNOT_DECODE"
     TASK_RUNS_WITHOUT_LIVE_WORKER = "TASK_RUNS_WITHOUT_LIVE_WORKER"
+    TASK_RUNS_ALONE = "TASK_RUNS_ALONE"
     SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "SCHEDULE_STORED_INPUT_DOES_NOT_FIT"
     GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
     APP_DATABASE_IS_ENGINE_DATABASE = "APP_DATABASE_IS_ENGINE_DATABASE"
@@ -676,7 +689,7 @@ class KeyedSendItem[In]:
 class StartItem[In]:
     """One item of `start_batch`. It has no key and no queue (a workflow call has no queue)."""
     def __init__(
-        self, input: In, *, deadline: timedelta | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, deadline: timedelta = ..., delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -685,7 +698,7 @@ class StartItem[In]:
 class KeyedStartItem[In]:
     """One item of `start_batch_keyed`: an input and its key."""
     def __init__(
-        self, input: In, *, key: Once, deadline: timedelta | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, key: Once, deadline: timedelta = ..., delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -706,12 +719,12 @@ class AsyncCallsNow:
     ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -750,12 +763,12 @@ class AsyncCallsAfterCommit:
     ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -849,22 +862,22 @@ class AsyncOutboxCallsAfterCommit:
     ) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -1019,6 +1032,53 @@ class AsgiApp(Protocol):
         send: Callable[[_AsgiMessage], Awaitable[None]],
     ) -> None: ...
 
+class WebAccessLevel(Enum):
+    """What one caller of the web UI may do."""
+
+    NO_ACCESS = 'NO_ACCESS'
+    """The answer is 403, and it tells nothing about the database."""
+    VIEW = 'VIEW'
+    """The caller reads the runs and their values, and gives no command."""
+    VIEW_AND_COMMAND = 'VIEW_AND_COMMAND'
+    """The caller also gives commands, when the web UI was made with `allow_commands=True`."""
+
+@final
+@dataclass(frozen=True)
+class AccessRuleFailed:
+    """The rule of `WebAccess.checked_by` could not decide, for example because a session store is down. The caller gets
+    503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never."""
+
+    cause: str
+
+@final
+@dataclass(frozen=True)
+class WebAccessRequest:
+    """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
+    `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
+    request gives more than once are joined."""
+
+    method: str
+    path: str
+    headers: Mapping[str, str]
+
+@final
+class WebAccess:
+    """Who reaches the web UI: `WebAccess.checked_by(rule)` or `WebAccess.open_to_every_caller(hosts=[...])`. The page
+    itself holds no fact of a run, so each caller gets it; the rule decides about every read and every command."""
+
+    @staticmethod
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> WebAccess:
+        """`rule` answers for each read and each command: `Ok(level)`, or `Err(AccessRuleFailed(cause))` when it cannot
+        decide. The caller of a failed rule gets 503 and no fact of a run. An error that the rule raises is a defect: it goes
+        to the server, and the caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+        `headers['host']`, as `open_to_every_caller` does."""
+
+    @staticmethod
+    def open_to_every_caller(*, hosts: Sequence[str]) -> WebAccess:
+        """Each caller that reaches the server reads every run, and gives commands with `allow_commands=True`: for a
+        server that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the
+        page is served, such as `localhost`, with no port; a request to another host gets 421."""
+
 @final
 @dataclass(frozen=True)
 class ReplayQuarantineGroup:
@@ -1096,6 +1156,31 @@ class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
 
+@final
+@dataclass(frozen=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+@final
+@dataclass(frozen=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+@final
+@dataclass(frozen=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+@final
+@dataclass(frozen=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+    unfinished: int
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
+
 
 @final
 class AsyncSchedules:
@@ -1158,6 +1243,17 @@ class AsyncQueues:
     async def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
+class AsyncTasks:
+    """Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone."""
+    async def state(self, name: str) -> TaskStateReadOutcome:
+        """`SharesProcess`, `OnTest` or `RunsAlone`."""
+    async def run_alone(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now go
+        on where they are."""
+    async def share_again(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """The attempts of the task share a process again, and nothing is known against it. For use after a repair."""
+
+@final
 class AsyncLimits:
     async def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
@@ -1210,17 +1306,18 @@ class AsyncOps:
         handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
         call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
+        self, *, access: WebAccess, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        """The monitoring web UI as an ASGI app. `access` says who reaches it. `allow_commands=False`: read only, whatever
+        `access` grants. `trace_link` links the trace id in a
         task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 # --- The apps
 
 class AsyncNoWaitApp:
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
-    `AsyncPerennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The
-    bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
+    `AsyncPerennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The app
+    repeats a lost write within its `give_up_after`. A call of `attempt.app` is one try, and it commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
@@ -1244,22 +1341,22 @@ class AsyncNoWaitApp:
         """Sends 1 to 1,000 keyed items in one transaction."""
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -1445,15 +1542,17 @@ class AsyncPerennial(AsyncNoWaitApp):
         Two bounds are defects (`PerennialDefect`), as the call has no refusal for them: a negative bound, and a bound above
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
-    async def close(self) -> None:
+    async def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
         after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-        has connections of its own: the calls of its running attempts go on."""
+        has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...
     @property
     def queues(self) -> AsyncQueues: ...
+    @property
+    def tasks(self) -> AsyncTasks: ...
     @property
     def limits(self) -> AsyncLimits: ...
     @property
@@ -1478,22 +1577,22 @@ class AsyncPerennial(AsyncNoWaitApp):
     ) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload

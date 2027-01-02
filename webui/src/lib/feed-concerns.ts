@@ -101,3 +101,34 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
       return false;
   }
 }
+
+/** Whether the events of the feed keep the answer with the key `key` current. While the feed is
+ * away, or after events that the page did not get, such an answer can be old. */
+export function followsTheFeed([topic]: TopicKey): boolean {
+  switch (topic) {
+    case 'task':
+    case 'workflow':
+    case 'workflow-history':
+    case 'workflow-timing':
+    case 'run-related':
+    case 'tasks':
+    case 'recent-tasks':
+    case 'workflows':
+    case 'quarantines':
+    case 'run-limits':
+    case 'limit-runs':
+    case 'runs':
+    case 'schedule-fires':
+    case 'schedules':
+    case 'health':
+    case 'workers':
+    case 'worker-history':
+      return true;
+    case 'fleet':
+    case 'worker-configuration':
+    case 'feed-events':
+    case 'names':
+    case 'meta':
+      return false;
+  }
+}

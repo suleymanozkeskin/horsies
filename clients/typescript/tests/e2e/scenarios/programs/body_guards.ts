@@ -21,6 +21,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -93,7 +94,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -103,7 +104,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -113,7 +114,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [concurrent],
   });

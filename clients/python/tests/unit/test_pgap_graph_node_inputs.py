@@ -90,7 +90,7 @@ async def _open_task(attempt: perennial.AsyncAttempt, value: OpenNote) -> perenn
     'pgap_wire_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=datetime.timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(datetime.timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def _wire_child(ctx: perennial.AsyncWorkflowContext, value: Wire) -> perennial.WorkflowResult[int]:

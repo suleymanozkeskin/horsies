@@ -1,4 +1,4 @@
-//! `<binary> check-live` as a process on the v0.9 Rust client (`Client::create`
+//! `<binary> check-live` as a process on the Rust client (`Client::create`
 //! + `client.ops().check_live()`).
 
 use std::path::Path;
@@ -63,7 +63,7 @@ async fn test_check_live_on_the_test_database_passes() {
         ))
         .await
         .expect("set idle_in_transaction_session_timeout on test database");
-    // Start a worker once so the v0.9 schema is installed on the test database.
+    // Start a worker once so the schema is installed on the test database.
     let _worker = suite.worker(Profile::Isolated1).await;
 
     let end = run_check_live(&suite.process_env()).await;

@@ -48,7 +48,7 @@ def _feed_node_id(supplier: str) -> str:
     'restock',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_PARAMS,),
 )
 def restock(g: GraphBuilder, params: RestockParams) -> GraphEnd[RestockPlan]:

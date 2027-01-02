@@ -171,7 +171,7 @@ def program(mode: Mode) -> Program:
         input_type=ReportIn, ok_type=Report,
     )
 
-    @perennial.durable_function('cmp05_normalize_item', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp05_normalize_item', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def normalize_item(ctx: perennial.AsyncWorkflowContext, value: Item) -> perennial.WorkflowResult[Normalized]:
         if BUG_IN_THIS_PROCESS and value.sku.startswith(BUGGY_SKU_PREFIX):
             raise RuntimeError(f'normalize_item {value.sku}: the bug of build 1')
@@ -199,7 +199,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Normalized(sku=value.sku, text=normalized_text(value.sku)))
 
     @perennial.durable_function(
-        'cmp05_frontier_kid', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(FrontierSignal,)
+        'cmp05_frontier_kid', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(FrontierSignal,)
     )
     async def frontier_kid(ctx: perennial.AsyncWorkflowContext, value: Item) -> perennial.WorkflowResult[Normalized]:
         match await ctx.wait(FrontierSignal.arrival(match_key=f'kid:{value.sku}'), until=timedelta(minutes=10)):
@@ -209,7 +209,7 @@ def program(mode: Mode) -> Program:
                 raise RuntimeError(f'frontier_kid {value.sku}: no signal')
 
     @perennial.durable_function(
-        'cmp05_frontier', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(FrontierSignal,)
+        'cmp05_frontier', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(FrontierSignal,)
     )
     async def frontier(ctx: perennial.AsyncWorkflowContext, value: Item) -> perennial.WorkflowResult[Normalized]:
         await ctx.start_step(frontier_step, value)
@@ -218,7 +218,7 @@ def program(mode: Mode) -> Program:
         raise RuntimeError(f'frontier {value.sku}: escaping exception')
 
     @perennial.graph(
-        'cmp05_explode_index', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp05_explode_index', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ShardIn(label='check', count=2),),
     )
     def explode_index(g: perennial.GraphBuilder, value: ShardIn) -> perennial.GraphEnd[Sharded]:
@@ -232,7 +232,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=collect, completes_when=perennial.AllOf(collect))
 
     @perennial.graph(
-        'cmp05_shard_index', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp05_shard_index', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ShardIn(label='check', count=2),),
     )
     def shard_index(g: perennial.GraphBuilder, value: ShardIn) -> perennial.GraphEnd[Sharded]:
@@ -247,7 +247,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=collect, completes_when=perennial.AllOf(collect))
 
     @perennial.graph(
-        'cmp05_import_catalog', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp05_import_catalog', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Catalog(catalog_id='check', skus=('A1',), shards=2),),
     )
     def import_catalog(g: perennial.GraphBuilder, value: Catalog) -> perennial.GraphEnd[Report]:
@@ -264,7 +264,7 @@ def program(mode: Mode) -> Program:
         )
         return g.end(output=report, completes_when=perennial.AllOf(report))
 
-    @perennial.durable_function('cmp05_rebuild_index', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp05_rebuild_index', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def rebuild_index(ctx: perennial.AsyncWorkflowContext, value: Rebuild) -> perennial.WorkflowResult[Rebuilt]:
         cancel = perennial.ChildAtParentEnd.CANCEL
         shards = await ctx.start_child(

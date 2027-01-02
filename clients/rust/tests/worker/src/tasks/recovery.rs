@@ -1,4 +1,4 @@
-//! Recovery-queue tasks for `Instance::RecoveryQueues` (v0.9.0).
+//! Recovery-queue tasks for `Instance::RecoveryQueues`.
 
 use std::time::Duration;
 

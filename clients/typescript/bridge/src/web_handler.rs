@@ -7,15 +7,16 @@ use napi::bindgen_prelude::{Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::web::{
-    path_below_mount, AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess,
-    TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
-    MAX_REQUEST_BODY_BYTES,
+    path_below_mount, AccessGrant, AccessNeed, HeaderName, HeaderValue, Method, RequestParts,
+    ResponseParts, RouteAccess, ServedHosts, StyleSheetUrl, TraceLink, TraceLinkTemplate, Verdict,
+    WebHandler as CoreHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
+use crate::values::js_bytes::JsBytes;
 
 #[napi(object)]
 pub struct NativeWebHeader {
@@ -23,14 +24,16 @@ pub struct NativeWebHeader {
     pub value: String,
 }
 
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeWebRequest {
     pub method: String,
     pub path: String,
     pub raw_query: Option<String>,
     pub intent_header: Option<String>,
     pub content_type: Option<String>,
-    pub body: Uint8Array,
+    pub host: Option<String>,
+    #[napi(ts_type = "Uint8Array")]
+    pub body: JsBytes,
     pub base_path: String,
     pub view_verdict: String,
     pub act_verdict: String,
@@ -43,20 +46,21 @@ pub struct NativeWebResponse {
     pub body: Uint8Array,
 }
 
+fn native_headers(headers: &[(HeaderName, HeaderValue)]) -> Vec<NativeWebHeader> {
+    let native = headers.iter().map(|(name, value)| NativeWebHeader {
+        name: name.as_str().to_owned(),
+        value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+    });
+    native.collect()
+}
+
 impl From<ResponseParts> for NativeWebResponse {
     fn from(parts: ResponseParts) -> Self {
-        let headers = parts
-            .headers
-            .iter()
-            .map(|(name, value)| NativeWebHeader {
-                name: name.as_str().to_owned(),
-                value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            })
-            .collect();
+        let headers = native_headers(&parts.headers);
         Self {
             status: parts.status.as_u16(),
             headers,
-            body: Uint8Array::new(parts.body.to_vec()),
+            body: Uint8Array::new(Vec::from(parts.body)),
         }
     }
 }
@@ -152,6 +156,14 @@ impl CoreWebHandler {
         })
     }
 
+    /// The headers of an answer that the client gives itself.
+    #[napi(ts_return_type = "NativeEnvelope<Array<NativeWebHeader>>")]
+    pub fn headers_of_own_answers(&self) -> Envelope<Vec<NativeWebHeader>> {
+        sync_call("CoreWebHandler.headers_of_own_answers", || {
+            Envelope::Value(native_headers(&self.inner.headers_of_own_answers()))
+        })
+    }
+
     /// The path of a request below its mount.
     #[napi(ts_return_type = "NativeEnvelope<string>")]
     pub fn path_below_mount(&self, path: String, base_path: String) -> Envelope<String> {
@@ -172,6 +184,20 @@ impl CoreWebHandler {
                     rule,
                 }),
             }
+        })
+    }
+
+    /// The answer to a request whose access rule could not decide. The log gets `cause`.
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWebResponse>>")]
+    pub fn answer_to_a_failed_rule<'env>(
+        &self,
+        env: &'env Env,
+        cause: String,
+    ) -> napi::Result<Object<'env>> {
+        let handler = Arc::clone(&self.inner);
+        let name = "CoreWebHandler.answer_to_a_failed_rule";
+        spawn_operation(env, name, CallKind::Read, move |_core| async move {
+            NativeWebResponse::from(handler.answer_to_a_failed_rule(cause).await)
         })
     }
 
@@ -196,7 +222,8 @@ impl CoreWebHandler {
                 raw_query: request.raw_query,
                 intent_header: request.intent_header,
                 content_type: request.content_type,
-                body: request.body.to_vec().into(),
+                host: request.host,
+                body: request.body.into_vec().into(),
                 base_path: request.base_path,
             };
             Ok((parts, AccessGrant { view, act }, kind))
@@ -223,11 +250,12 @@ impl CoreWebHandler {
     }
 }
 
-/// Create a `CoreWebHandler` from a standalone `CoreClient`, with the declared step limit of each durable function
+/// Create a `CoreWebHandler` from a standalone `CoreClient` that serves `hosts` (`null`: every host), with the declared step limit of each durable function
 /// version of the app.
 #[napi(ts_return_type = "NativeEnvelope<CoreWebHandler>")]
 pub fn create_web_handler(
     client: &CoreClient,
+    #[napi(ts_arg_type = "ReadonlyArray<string> | null")] hosts: Option<Vec<String>>,
     allow_commands: bool,
     page: NativeWebPage,
     segment_limits: Vec<NativeSegmentLimit>,
@@ -239,6 +267,16 @@ pub fn create_web_handler(
                 rule: "WebUi requires a standalone Perennial client (not a TestRuntime client)"
                     .to_owned(),
             });
+        };
+        let hosts = match hosts.map(|names| ServedHosts::only(&names)) {
+            None => ServedHosts::Every,
+            Some(Ok(hosts)) => hosts,
+            Some(Err(refused)) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "WebAccess.openToEveryCaller".to_owned(),
+                    rule: format!("hosts: {refused}"),
+                });
+            }
         };
         let limits = match parse_segment_limits(segment_limits) {
             Ok(limits) => limits,
@@ -259,17 +297,54 @@ pub fn create_web_handler(
                 });
             }
         };
+        let custom_css_url = match page.style_sheet_url.as_deref().map(StyleSheetUrl::parse) {
+            None => None,
+            Some(Ok(url)) => Some(url),
+            Some(Err(refused)) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "ops.webUi".to_owned(),
+                    rule: format!("styleSheetUrl: {refused}"),
+                });
+            }
+        };
         let page = WebUiConfig {
-            custom_css_url: page.style_sheet_url,
+            custom_css_url,
             trace_link,
         };
         Envelope::Value(CoreWebHandler {
             inner: Arc::new(CoreHandler::from_client_with_options(
                 arc,
+                hosts,
                 allow_commands,
                 page,
                 limits,
             )),
         })
     })
+}
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_tests {
+    use perennial_core::web::{Bytes, ResponseParts, StatusCode};
+
+    use super::NativeWebResponse;
+
+    #[test]
+    fn web_response_from_parts_copies_no_body() {
+        let body = Bytes::from(vec![b'x'; 65_536]);
+        let parts = ResponseParts {
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body,
+        };
+        let (resp, counts) =
+            crate::efficiency_alloc::measure_allocs(|| NativeWebResponse::from(parts));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body.len(), 65_536);
+        assert_eq!(
+            counts.large_allocs, 0,
+            "web_handler: expected 0 large (>=64 KiB) body copies in NativeWebResponse::from, observed {} ({} bytes)",
+            counts.large_allocs, counts.bytes
+        );
+    }
 }

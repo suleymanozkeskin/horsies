@@ -34,17 +34,19 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
-use crate::broker::outbox::CallerCommandKind;
-use crate::catalog::WorkflowOrigin;
-use crate::client::ListenerAccess;
-use crate::core::task::TaskRunOrigin;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::feed::packed::{FeedEventKind, PackedEvent};
-use crate::feed::position::{FeedPosition, FeedPositionTextError};
-use crate::feed::reader::{
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::connected::ListenerAccess;
+use perennial_core_store::broker::core_rows::{column, read_on, StatementLog};
+use perennial_core_store::broker::outbox::CallerCommandKind;
+use perennial_core_store::feed::packed::PackedEvent;
+use perennial_core_store::feed::position::{FeedPosition, FeedPositionTextError};
+use perennial_core_store::feed::reader::{
     check_window_position, current_position, decode_groups, window_events, Doorbell, DoorbellWatch,
     FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
 };
@@ -151,6 +153,7 @@ pub(crate) const fn kind_text(kind: FeedEventKind) -> &'static str {
         FeedEventKind::ChildProcessIncident => "CHILD_PROCESS_INCIDENT",
         FeedEventKind::ScheduleFireRefused => "SCHEDULE_FIRE_REFUSED",
         FeedEventKind::HeldCallRefused => "HELD_CALL_REFUSED",
+        FeedEventKind::TaskPlacementChanged => "TASK_PLACEMENT_CHANGED",
     }
 }
 
@@ -159,7 +162,8 @@ fn subject_run(event: &PackedEvent) -> Option<RunIdView> {
     match event.kind {
         FeedEventKind::TaskRunSent
         | FeedEventKind::TaskRunEnded
-        | FeedEventKind::AttemptSuperseded => event.subject.map(RunIdView::Task),
+        | FeedEventKind::AttemptSuperseded
+        | FeedEventKind::TaskPlacementChanged => event.subject.map(RunIdView::Task),
         FeedEventKind::WorkflowRunStarted
         | FeedEventKind::SignalReceived
         | FeedEventKind::WakeUpEnded
@@ -188,7 +192,8 @@ fn other_run(event: &PackedEvent) -> Option<RunIdView> {
         | FeedEventKind::WakeUpEnded
         | FeedEventKind::WorkflowRunEvent
         | FeedEventKind::ChildProcessIncident
-        | FeedEventKind::ScheduleFireRefused => false,
+        | FeedEventKind::ScheduleFireRefused
+        | FeedEventKind::TaskPlacementChanged => false,
         FeedEventKind::HeldCallRefused => matches!(
             CallerCommandKind::from_db_code(event.code),
             Some(CallerCommandKind::TaskSend | CallerCommandKind::TaskRerun)
@@ -221,7 +226,7 @@ fn window_error(error: &FeedReadError) -> ApiError {
         }
         FeedReadError::Gap { .. } => ApiError::conflict(ApiCode::FeedGap, error.to_string()),
         FeedReadError::Statement(failure) => {
-            match crate::broker::error::is_retryable_statement_failure(failure) {
+            match perennial_core_store::broker::error::is_retryable_statement_failure(failure) {
                 true => ApiError::unavailable(error.to_string()),
                 false => ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -261,7 +266,7 @@ async fn read_window(pool: &CorePool, after: FeedPosition) -> Result<Window, Fee
         .value(&window.page_rows)
         .value(&window.events_wanted)
         .finish();
-    let rows = query_on(&mut connection, StatementLog::Off, &bound, deadline)
+    let rows = read_on(&mut connection, StatementLog::Off, &bound, deadline)
         .await
         .map_err(FeedReadError::Statement)?;
     let first = rows.first().ok_or(RowDecodeError::NoRow {
@@ -306,12 +311,23 @@ fn group_views(events: &[PositionedEvent]) -> Result<Vec<GroupView>, ApiError> {
     Ok(views.into_iter().map(|(_, view)| view).collect())
 }
 
-/// One event of the text form: the optional id, the name, the JSON data.
+/// One event of the text form: the optional id, the name, the JSON data,
+/// streamed directly into one pre-sized buffer.
 fn frame(id: Option<&str>, name: &str, data: &impl Serialize) -> Result<String, ApiError> {
-    let json = serde_json::to_string(data)
+    let header_len = id.map_or(0, |id| 5 + id.len()) + 8 + name.len() + 6 + 2;
+    let mut buf = Vec::with_capacity(header_len + 128);
+    if let Some(id) = id {
+        buf.extend_from_slice(b"id: ");
+        buf.extend_from_slice(id.as_bytes());
+        buf.push(b'\n');
+    }
+    buf.extend_from_slice(b"event: ");
+    buf.extend_from_slice(name.as_bytes());
+    buf.extend_from_slice(b"\ndata: ");
+    serde_json::to_writer(&mut buf, data)
         .map_err(|error| ApiError::stored_row("stream frame", &error))?;
-    let id_line = id.map_or_else(String::new, |id| format!("id: {id}\n"));
-    Ok(format!("{id_line}event: {name}\ndata: {json}\n\n"))
+    buf.extend_from_slice(b"\n\n");
+    String::from_utf8(buf).map_err(|error| ApiError::stored_row("stream frame", &error))
 }
 
 #[derive(Serialize)]
@@ -321,10 +337,7 @@ struct PositionView<'position> {
 
 fn stream_response(body: String) -> Response {
     (
-        [
-            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
+        [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
         body,
     )
         .into_response()
@@ -348,7 +361,7 @@ async fn start_here(pool: &CorePool) -> Result<Response, ApiError> {
 fn facts_error(error: &FeedFactsError) -> ApiError {
     match error {
         FeedFactsError::Statement(failure) => {
-            match crate::broker::error::is_retryable_statement_failure(failure) {
+            match perennial_core_store::broker::error::is_retryable_statement_failure(failure) {
                 true => ApiError::unavailable(error.to_string()),
                 false => ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -530,11 +543,11 @@ mod tests {
 
     // ---- the window with its listener down ----
 
-    use crate::broker::process_listener::ProcessListener;
-    use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
-    use crate::feed::support::{event_of, write_group};
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::web::time_text::{task_run_text, workflow_run_text};
+    use perennial_core_store::broker::process_listener::ProcessListener;
+    use perennial_core_store::feed::sequencer::{sequence_until_idle, SequenceBatch};
+    use perennial_core_store::feed::support::{event_of, write_group};
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
     use uuid::Uuid;
 
     const POLL_LIMITS: StreamLimits = StreamLimits {
@@ -546,7 +559,7 @@ mod tests {
     /// Writes one group after `delay` and moves it into the feed.
     async fn move_one_group_after(fx: &TaskSendFixture, delay: Duration) {
         tokio::time::sleep(delay).await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         write_group(
             &client,
             &[event_of(
@@ -629,5 +642,26 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= limits.window_wait, "{waited:?}");
         assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[test]
+    fn sse_frame_allocates_one_buffer() {
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
+
+        let payload = PositionView {
+            position: "fp_1234567890",
+        };
+        let before = alloc_count_of_this_thread();
+        let rendered = frame(Some("fp_1234567890"), "position", &payload).expect("frame");
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(
+            rendered,
+            "id: fp_1234567890\nevent: position\ndata: {\"position\":\"fp_1234567890\"}\n\n"
+        );
+        assert_eq!(
+            allocs, 1,
+            "SSE frame must allocate 1 buffer (not json + id_line + format!), got {allocs}"
+        );
     }
 }

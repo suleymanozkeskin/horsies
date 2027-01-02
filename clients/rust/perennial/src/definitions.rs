@@ -61,6 +61,8 @@ pub(crate) fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionS
 // Values that definitions use
 // ---------------------------------------------------------------------------------------------------------------------
 
+// A limit in a unit names its unit (`AtMostBytes`); a limit of a count does not (`Cap::AtMost`).
+
 /// A cap on claimed or running work: unlimited, or at most `n` (`n >= 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cap {
@@ -182,9 +184,21 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputLimit {
     /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
-    AtMost(u64),
+    AtMostBytes(u64),
     /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
     Unlimited,
+}
+
+/// The size limit of one stored value: an input, a result, a signal payload or a published value. A call above the limit
+/// is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredValueLimit {
+    /// At most this many bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value.
+    AtMostBytes(u64),
+    /// The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the
+    /// limit follows the release when a later one can store more. A large value costs memory: several copies of it exist
+    /// at once in the worker, in the child process and in PostgreSQL.
+    LargestStorable,
 }
 
 /// What an isolated task body does at a stop request.
@@ -197,7 +211,8 @@ pub enum OnStopRequest {
     LeaveToBody,
 }
 
-/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+/// The latest end of the runs of a workflow version: a length from the due time of a run, or no deadline (named, so "none"
+/// is a choice). A definition gives it; a start takes only a length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunDeadline {
     After(Duration),
@@ -333,15 +348,32 @@ pub enum BuiltInCode {
     /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
     /// could only roll back.
     StepTransactionAborted,
+    /// The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a
+    /// signal, or an exit code outside the protocol. The attempt is blamed.
     AttemptCrashedItsChildProcess,
+    /// The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// body ran. The attempt is blamed, so its next attempt runs alone.
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    /// The client process could not begin the body: its runtime was ending, or the run could not be handed to the body.
+    /// No body ran. The attempt is not blamed.
+    AttemptLostBeforeBodyStart,
+    /// The body began, and the child process that ran it was ending: the body may have run in part, and no result is
+    /// there. The attempt is not blamed.
+    AttemptLostAsChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped before its result went out. The attempt is not
+    /// blamed. `PROCESS_LOSS_CODES` does not hold this code.
+    AttemptLostAfterBodyReturned,
+    /// A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed.
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -367,6 +399,8 @@ pub enum BuiltInCode {
     ResultRefusedByValueCodec,
     /// The body ran, and PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23).
     ResultRefusedByDatabase,
+    /// The body returned, and the encode of its value raised.
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -394,14 +428,20 @@ impl BuiltInCode {
         BuiltInCode::InlineStepStoppedByDatabaseFailure,
         BuiltInCode::StepTransactionAborted,
         BuiltInCode::AttemptCrashedItsChildProcess,
+        BuiltInCode::AttemptPassedChildMemoryLimit,
         BuiltInCode::AttemptLostWithSharedChildProcess,
         BuiltInCode::AttemptLostWhenReusedChildProcessDied,
         BuiltInCode::AttemptLostWithWorker,
+        BuiltInCode::AttemptLostNotHeldByWorker,
         BuiltInCode::AttemptLostAtWorkerShutdown,
         BuiltInCode::AttemptLostSeatLeaseExpired,
         BuiltInCode::AttemptLostSeatDefect,
         BuiltInCode::AttemptLostSeatStartTimedOut,
         BuiltInCode::AttemptLostSeatStartFailed,
+        BuiltInCode::AttemptLostBeforeBodyStart,
+        BuiltInCode::AttemptLostAsChildProcessEnded,
+        BuiltInCode::AttemptLostAfterBodyReturned,
+        BuiltInCode::AttemptLostClientDefect,
         BuiltInCode::NeighbourBlockedLoop,
         BuiltInCode::NeighbourStuck,
         BuiltInCode::TaskBlockedEventLoop,
@@ -415,6 +455,7 @@ impl BuiltInCode {
         BuiltInCode::WorkerResolutionError,
         BuiltInCode::ResultRefusedByValueCodec,
         BuiltInCode::ResultRefusedByDatabase,
+        BuiltInCode::ResultEncodeRaised,
         BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord,
         BuiltInCode::ValueTooLargeToPublish,
@@ -574,14 +615,15 @@ pub struct Once {
 }
 
 impl Once {
-    /// Keeps the key for `length` (0 or more) after its run ends.
+    /// Keeps the key for `length` (0 or more) after its run ends, also when the run failed. Inside this time the same
+    /// request starts no new run. `Duration::ZERO` frees the key at each end of the run.
     pub fn keep(key: impl Into<String>, length: Duration) -> Once {
         Once {
             key: key.into(),
             keep: Some(length),
         }
     }
-    /// Keeps the key with no end after its run ends.
+    /// Keeps the key with no end after its run ends, also when the run failed: no later call with the key starts a run.
     pub fn forever(key: impl Into<String>) -> Once {
         Once {
             key: key.into(),
@@ -852,7 +894,8 @@ impl<P, R, M> Copy for Signal<P, R, M> {}
 /// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
-/// after `dedup_key` (the same call again, or `app.repeat`).
+/// after `dedup_key` (the same call again, or `app.repeat` for a `signal`; a `signal_or_start` takes only the same call
+/// again).
 // A signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
 pub struct SignalCall<P, R, K = RepairByRepeat> {
@@ -1936,8 +1979,10 @@ where
 macro_rules! workflow_call_options {
     ($name:ident < $($param:ident),* >) => {
         impl<$($param),*> $name<$($param),*> {
-            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-            pub fn deadline(mut self, deadline: RunDeadline) -> $name<$($param),*> {
+            /// This run ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). It takes
+            /// no `RunDeadline::NoDeadline`: only a definition can say that its runs have no deadline. Refused on
+            /// schedules.
+            pub fn deadline(mut self, deadline: Duration) -> $name<$($param),*> {
                 self.options.deadline = Some(deadline);
                 self
             }
@@ -2073,7 +2118,7 @@ pub struct DurableChildCall<In, T, E> {
     workflow_version: u16,
     input: In,
     encoded_input: EncodedInput,
-    deadline: Option<RunDeadline>,
+    deadline: Option<Duration>,
     priority: Option<u8>,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
@@ -2081,8 +2126,9 @@ pub struct DurableChildCall<In, T, E> {
 }
 
 impl<In, T, E> DurableChildCall<In, T, E> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(mut self, deadline: RunDeadline) -> DurableChildCall<In, T, E> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(mut self, deadline: Duration) -> DurableChildCall<In, T, E> {
         self.deadline = Some(deadline);
         self
     }
@@ -2118,7 +2164,7 @@ pub struct GraphChildCall<In, T> {
     workflow_version: u16,
     input: In,
     encoded_input: EncodedInput,
-    deadline: Option<RunDeadline>,
+    deadline: Option<Duration>,
     priority: Option<u8>,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
@@ -2126,8 +2172,9 @@ pub struct GraphChildCall<In, T> {
 }
 
 impl<In, T> GraphChildCall<In, T> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(mut self, deadline: RunDeadline) -> GraphChildCall<In, T> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(mut self, deadline: Duration) -> GraphChildCall<In, T> {
         self.deadline = Some(deadline);
         self
     }
@@ -3363,6 +3410,9 @@ impl<In, T, E> StepCall<In, T, E> {
     pub(crate) fn options(&self) -> &StepCallOptions {
         &self.options
     }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, StepCallOptions) {
+        (self.task_name, self.encoded_input, self.options)
+    }
 }
 
 impl<In: Serialize, T, E> InlineStepCall<In, T, E> {
@@ -3403,6 +3453,9 @@ impl<In, T, E> InlineStepCall<In, T, E> {
     pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, Option<Vec<&'static str>>) {
+        (self.task_name, self.encoded_input, self.candidates)
+    }
 }
 
 impl<In: Serialize, T, E> DatabaseStepCall<In, T, E> {
@@ -3442,6 +3495,9 @@ impl<In, T, E> DatabaseStepCall<In, T, E> {
     }
     pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
+    }
+    pub(crate) fn into_parts(self) -> (&'static str, EncodedInput, Option<Vec<&'static str>>) {
+        (self.task_name, self.encoded_input, self.candidates)
     }
 }
 
@@ -3874,30 +3930,37 @@ mod tests {
             BuiltInCode::InlineStepStoppedByDatabaseFailure => 14,
             BuiltInCode::StepTransactionAborted => 15,
             BuiltInCode::AttemptCrashedItsChildProcess => 16,
-            BuiltInCode::AttemptLostWithSharedChildProcess => 17,
-            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 18,
-            BuiltInCode::AttemptLostWithWorker => 19,
-            BuiltInCode::AttemptLostAtWorkerShutdown => 20,
-            BuiltInCode::AttemptLostSeatLeaseExpired => 21,
-            BuiltInCode::AttemptLostSeatDefect => 22,
-            BuiltInCode::AttemptLostSeatStartTimedOut => 23,
-            BuiltInCode::AttemptLostSeatStartFailed => 24,
-            BuiltInCode::NeighbourBlockedLoop => 25,
-            BuiltInCode::NeighbourStuck => 26,
-            BuiltInCode::TaskBlockedEventLoop => 27,
-            BuiltInCode::StepInputRefused => 28,
-            BuiltInCode::RunLimitFull => 29,
-            BuiltInCode::ChildDepthLimitReached => 30,
-            BuiltInCode::SignalWaitTimedOut => 31,
-            BuiltInCode::UnhandledFailedOutcome => 32,
-            BuiltInCode::FailedOutcomeReturned => 33,
-            BuiltInCode::UnhandledMaybeOutcome => 34,
-            BuiltInCode::WorkerResolutionError => 35,
-            BuiltInCode::ResultRefusedByValueCodec => 36,
-            BuiltInCode::ResultRefusedByDatabase => 37,
-            BuiltInCode::TaskCancelled => 38,
-            BuiltInCode::ValueTooLargeToRecord => 39,
-            BuiltInCode::ValueTooLargeToPublish => 40,
+            BuiltInCode::AttemptPassedChildMemoryLimit => 17,
+            BuiltInCode::AttemptLostWithSharedChildProcess => 18,
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 19,
+            BuiltInCode::AttemptLostWithWorker => 20,
+            BuiltInCode::AttemptLostNotHeldByWorker => 21,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 22,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 23,
+            BuiltInCode::AttemptLostSeatDefect => 24,
+            BuiltInCode::AttemptLostSeatStartTimedOut => 25,
+            BuiltInCode::AttemptLostSeatStartFailed => 26,
+            BuiltInCode::AttemptLostBeforeBodyStart => 27,
+            BuiltInCode::AttemptLostAsChildProcessEnded => 28,
+            BuiltInCode::AttemptLostAfterBodyReturned => 29,
+            BuiltInCode::AttemptLostClientDefect => 30,
+            BuiltInCode::NeighbourBlockedLoop => 31,
+            BuiltInCode::NeighbourStuck => 32,
+            BuiltInCode::TaskBlockedEventLoop => 33,
+            BuiltInCode::StepInputRefused => 34,
+            BuiltInCode::RunLimitFull => 35,
+            BuiltInCode::ChildDepthLimitReached => 36,
+            BuiltInCode::SignalWaitTimedOut => 37,
+            BuiltInCode::UnhandledFailedOutcome => 38,
+            BuiltInCode::FailedOutcomeReturned => 39,
+            BuiltInCode::UnhandledMaybeOutcome => 40,
+            BuiltInCode::WorkerResolutionError => 41,
+            BuiltInCode::ResultRefusedByValueCodec => 42,
+            BuiltInCode::ResultRefusedByDatabase => 43,
+            BuiltInCode::ResultEncodeRaised => 44,
+            BuiltInCode::TaskCancelled => 45,
+            BuiltInCode::ValueTooLargeToRecord => 46,
+            BuiltInCode::ValueTooLargeToPublish => 47,
         }
     }
 
@@ -4158,7 +4221,7 @@ mod tests {
     #[test]
     fn a_workflow_call_holds_its_options() {
         let call = DurableFunctionCall::<Order, (), Declined>::new("order", 2, order())
-            .deadline(RunDeadline::After(Duration::from_secs(30)))
+            .deadline(Duration::from_secs(30))
             .priority(9)
             .retention(Retention::forever());
         assert_eq!(
@@ -4166,7 +4229,7 @@ mod tests {
             ("order", 2)
         );
         assert!(
-            matches!(call.options().deadline, Some(RunDeadline::After(length)) if length == Duration::from_secs(30))
+            matches!(call.options().deadline, Some(length) if length == Duration::from_secs(30))
         );
         assert_eq!(call.options().priority, Some(9));
         let parts = crate::sealed::StartCallData::start_parts(&call);
@@ -4183,7 +4246,7 @@ mod tests {
         assert_eq!(target.kind, ScheduleTargetKind::Task);
         assert_eq!(target.forbidden_options, vec!["delay", "priority"]);
         let workflow =
-            GraphCall::<Order, ()>::new("nightly", 3, order()).deadline(RunDeadline::NoDeadline);
+            GraphCall::<Order, ()>::new("nightly", 3, order()).deadline(Duration::from_secs(60));
         let target = crate::sealed::ScheduleTargetSource::schedule_target(&workflow);
         assert_eq!(
             (target.kind, target.workflow_version),

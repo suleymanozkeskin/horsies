@@ -74,6 +74,20 @@ pub(crate) fn invalid_call_code_of_core(
     crate::mirror::invalid_call_code_of_core(code)
 }
 
+/// The code of the client for a core `TransientCode`. The one code that the client does not list, of a full queue of
+/// calls, has no producer here: no queue of the client holds a call. So the core that answers with it is a defect.
+pub(crate) fn transient_code_of_core(
+    code: perennial_core::catalog::TransientCode,
+) -> crate::reasons::TransientCode {
+    match crate::mirror::transient_code_of_core(code) {
+        Some(listed) => listed,
+        None => defect(
+            "refusal of the core".to_owned(),
+            format!("the core gave the code {code:?}, which no call of the Rust client can give"),
+        ),
+    }
+}
+
 /// The call name of the client for a core call name.
 pub(crate) fn call_name_of_core(call: perennial_core::operations::CallName) -> CallName {
     crate::mirror::call_name_of_core(call)
@@ -307,6 +321,23 @@ impl Link {
         with_defects(
             self.core()
                 .run_request::<O>(request, self.form, self.give_up),
+        )
+        .await
+    }
+
+    /// Runs the operation `O` of `request`, which reads or runs the code of the app. The refusal is the core refusal of
+    /// the call.
+    pub(crate) async fn run_app_code<O: perennial_core::client::AppCodeOperation>(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, CoreRefusal> {
+        #[cfg(test)]
+        if let Some(recorded) = self.recorded_answer::<O::Answer>() {
+            return recorded;
+        }
+        with_defects(
+            self.core()
+                .run_app_code_request::<O>(request, self.form, self.give_up),
         )
         .await
     }

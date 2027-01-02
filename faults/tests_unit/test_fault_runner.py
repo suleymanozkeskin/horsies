@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
+import tomllib
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +16,7 @@ import pytest
 
 from faults.runner.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE_OR_REFUSED, run_cli
 from faults.runner.execute import (
+    _run_pytest_entry,
     HostCapabilities,
     _classify_bun_test_output,
     _classify_cargo_output,
@@ -60,6 +63,7 @@ from faults.runner.resolve import (
     cargo_package_selector,
     ts_title_pattern,
     _extract_regex_titles,
+    _pytest_node_matches,
     resolve_entries,
     strip_js_comments,
 )
@@ -89,8 +93,8 @@ MANIFEST_PATH = REPO_ROOT / 'faults' / 'manifest.toml'
 
 def _sample_entry(
     *,
-    cell: str = 'task-end-once/fence-logic',
-    guarantee: str = 'task-end-once',
+    cell: str = 'E3/fence-logic',
+    guarantee: str = 'C20',
     client: ClientKind = ClientKind.CORE,
     runner: RunnerKind = RunnerKind.PYTEST,
     entry_id: str = 'clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038',
@@ -113,51 +117,52 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert isinstance(res, Ok), res
     manifest = res.value
 
-    # 44 catalog guarantees + send-in (4 cells)
-    assert len(manifest.guarantees) == 45
-    assert 'task-end-once' in manifest.guarantees
-    assert 'send-in' in manifest.guarantees
-    assert 'type-contract' in manifest.guarantees
+    # Each is a promise of spec/model/promises.toml.
+    assert len(manifest.guarantees) == 123
 
-    # Every cell in the 0.9.0 matrix (186 distinct cells after retiring the 17
+    # Every cell in the matrix (298 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
-    # wake-up, lost-reply repeat and refused begin fault proof cells), deriving each cell's
+    # wake-up, lost-reply repeat, refused begin, rerun token, suspend race, timer, pooler scenario,
+    # end write boundary, failover form, lost end, worker loss, lost connection and guarantees page proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 186
+    assert len(cell_kind_by_cell) == 298
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 78
+    assert kind_counts[CellKind.ROW] == 88
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 105
+    assert kind_counts[CellKind.LINK] == 207
     assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
     # entry take the gap kind regardless of entry order.
-    assert cell_kind_by_cell['worker-fails-closed/lock-fast'] is CellKind.LINK
-    assert cell_kind_by_cell['worker-fails-closed/sql-faults'] is CellKind.LINK
-    assert cell_kind_by_cell['owner-gone-rule/logic'] is CellKind.LINK
-    assert cell_kind_by_cell['partition-coverage/detach'] is CellKind.LINK
-    assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/solo-probation-and-fresh-confirm'] is CellKind.LINK
-    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.LINK
-    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
-    assert cell_kind_by_cell['unstarted-is-not-a-crash/lost-begin-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['task-end-once/live-output-chunk-fence'] is CellKind.LINK
-    assert cell_kind_by_cell['send-in/app-outbox-relay-crash-recovery'] is CellKind.LINK
-    assert cell_kind_by_cell['caps-and-priority/run-limit-concurrency-and-grow'] is CellKind.LINK
-    assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
-    assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/wire-faults'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/reply-reset'] is CellKind.ROW
-    assert cell_kind_by_cell['workflow-terminates/reconcile'] is CellKind.LINK
-    assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['cancel/per-mode'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/lost-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['pause-resume/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['L5/lock-fast'] is CellKind.LINK
+    assert cell_kind_by_cell['L5/sql-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['L1/logic'] is CellKind.LINK
+    assert cell_kind_by_cell['H2/detach'] is CellKind.LINK
+    assert cell_kind_by_cell['P11/refusal'] is CellKind.LINK
+    assert cell_kind_by_cell['X1/isolated'] is CellKind.LINK
+    assert cell_kind_by_cell['R14/solo-probation-and-fresh-confirm'] is CellKind.LINK
+    assert cell_kind_by_cell['R15/in-worker'] is CellKind.LINK
+    assert cell_kind_by_cell['L11/parent-death'] is CellKind.LINK
+    assert cell_kind_by_cell['O22p/commit-rollback'] is CellKind.LINK
+    assert cell_kind_by_cell['C8/lost-begin-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['C20/live-output-chunk-fence'] is CellKind.LINK
+    assert cell_kind_by_cell['O18p/app-outbox-relay-crash-recovery'] is CellKind.LINK
+    assert cell_kind_by_cell['R08p/run-limit-concurrency-and-grow'] is CellKind.LINK
+    assert cell_kind_by_cell['L2/kill-in-finalize'] is CellKind.ROW
+    assert cell_kind_by_cell['G9/crash-while-draining'] is CellKind.LINK
+    assert cell_kind_by_cell['D03p/wire-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['RR1/reply-reset'] is CellKind.ROW
+    assert cell_kind_by_cell['S23/reset-after-commit'] is CellKind.ROW
+    assert cell_kind_by_cell['R14/poison-task'] is CellKind.ROW
+    assert cell_kind_by_cell['R28p/reconcile'] is CellKind.LINK
+    assert cell_kind_by_cell['G4/reconcile'] is CellKind.LINK
+    assert cell_kind_by_cell['R03p/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['C16/per-mode'] is CellKind.LINK
+    assert cell_kind_by_cell['R14p/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['R38p/lost-reply'] is CellKind.LINK
 
     # Retired monolithic L1 id and retired 0.8.2 rows must not linger on any entry.
     assert all(e.id != 'L1' for e in manifest.entries)
@@ -183,9 +188,21 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
         'perennial-core --exact sql_tests::release_line_sql::single_session_cases',
     )
     assert all(not any(e.id == r for r in retired_entry_ids) for e in manifest.entries)
-    lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
+    lock_entries = [e for e in manifest.entries if e.cell == 'L4/lock']
     assert len(lock_entries) == 1
     assert lock_entries[0].id == 'L1-lock'
+
+
+def test_every_guarantee_is_an_active_promise() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    assert isinstance(manifest, Ok), manifest
+    promises = tomllib.loads((REPO_ROOT / 'spec' / 'model' / 'promises.toml').read_text(encoding='utf-8'))['promises']
+    active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
+    listed = set(manifest.value.guarantees)
+
+    assert listed <= active
+    assert listed == {entry.guarantee for entry in manifest.value.entries}
+    assert [entry.cell for entry in manifest.value.entries if not entry.cell.startswith(f'{entry.guarantee}/')] == []
 
 
 def test_derive_cell_kind_uses_every_entry() -> None:
@@ -283,12 +300,12 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
 
     scoped_core = select_entries(
         manifest,
-        SelectGuarantee(guarantees=('worker-fails-closed',), client=ClientKind.CORE),
+        SelectGuarantee(guarantees=('L5',), client=ClientKind.CORE),
     )
     assert isinstance(scoped_core, Ok)
     assert scoped_core.value
     assert {e.client for e in scoped_core.value} == {ClientKind.CORE}
-    assert {e.guarantee for e in scoped_core.value} == {'worker-fails-closed'}
+    assert {e.guarantee for e in scoped_core.value} == {'L5'}
 
     unknown = select_entries(manifest, SelectGuarantee(guarantees=('no-such-guarantee',)))
     assert isinstance(unknown, Err)
@@ -301,7 +318,7 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
     # --all cannot be combined with --client or --guarantee
     assert run_cli(['--all', '--client', 'core'], repo_root=REPO_ROOT, env={}) == EXIT_USAGE_OR_REFUSED
     assert (
-        run_cli(['--all', '--guarantee', 'worker-fails-closed'], repo_root=REPO_ROOT, env={})
+        run_cli(['--all', '--guarantee', 'L5'], repo_root=REPO_ROOT, env={})
         == EXIT_USAGE_OR_REFUSED
     )
 
@@ -413,11 +430,26 @@ def test_manifest_schema_accepts_a_judge_policy(tmp_path: Path, body: str) -> No
     assert isinstance(load_manifest(path), Ok)
 
 
+@pytest.mark.parametrize(('entry_id', 'loads'), [('a/test_b.py', True), ('a/test_b.py::test_c', True), ('a/test_b', False)])
+def test_a_pytest_entry_names_a_test_or_a_whole_file(tmp_path: Path, entry_id: str, loads: bool) -> None:
+    path = tmp_path / 'pytest.toml'
+    path.write_text(_JUDGE_ROW_HEAD + f'runner = "pytest"\nid = "{entry_id}"\nrequires = []\nkind = "LINK"\n', encoding='utf-8')
+    assert isinstance(load_manifest(path), Ok) is loads
+
+
+def test_a_whole_file_resolves_only_when_the_file_has_a_test() -> None:
+    collected = {'a/test_b.py::test_c[x]'}
+    assert _pytest_node_matches('a/test_b.py', collected)
+    assert _pytest_node_matches('a/test_b.py::test_c', collected)
+    assert not _pytest_node_matches('a/test_b.py::test', collected)
+    assert not _pytest_node_matches('a/test_other.py', collected)
+
+
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     db_entry = _sample_entry(requires=(Requirement.POSTGRES_CREATEDB,))
     pgb_entry = _sample_entry(
-        cell='pooler-support/smoke',
-        guarantee='pooler-support',
+        cell='P12/smoke',
+        guarantee='P12',
         requires=(Requirement.POSTGRES_CREATEDB, Requirement.PGBOUNCER),
     )
 
@@ -645,8 +677,8 @@ def test_missing_requirements_names_all_unmet_capabilities() -> None:
     assert missing_requirements_for(missing_entry, caps) == ('unbuilt',)
 
     tier2_entry = _sample_entry(
-        cell='sync-replication-no-loss/short-failover',
-        guarantee='sync-replication-no-loss',
+        cell='P13/short-failover',
+        guarantee='P13',
         runner=RunnerKind.HARNESS_ROW,
         entry_id='L24',
         requires=(Requirement.DOCKER_TIER2,),
@@ -733,11 +765,13 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
             profile='fast',
             started_at='2026-01-01T00:00:00+00:00',
             finished_at='2026-01-01T00:01:00+00:00',
+            source={'core/a.rs': 'e69de29b'},
         ),
         results=results,
     )
     payload = json.loads(json_path.read_text(encoding='utf-8'))
     assert payload['run_id'] == 'run123'
+    assert payload['source'] == {'core/a.rs': 'e69de29b'}
     assert payload['git_sha'] == 'abc123def456'
     assert payload['guarantees'][0]['verdict'] == 'RED'
     assert payload['cells'][0]['kind'] == 'SUITE-GAP'
@@ -747,6 +781,42 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     assert 'abc123def456' in md
     assert '`g1/c1`' in md
     assert '**RED**' in md
+
+
+@pytest.mark.parametrize(
+    ('body', 'verdict', 'kept'),
+    [('assert False', Verdict.RED, True), ('pass', Verdict.GREEN, False), ('time.sleep(60)', Verdict.SETUP_FAILED, True)],
+)
+def test_the_report_keeps_the_full_output_of_a_test_that_did_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, verdict: Verdict, kept: bool,
+) -> None:
+    (tmp_path / 'clients/python').mkdir(parents=True)
+    (tmp_path / 'clients/python/pyproject.toml').write_text('[tool.pytest.ini_options]\naddopts = "-s"\n', encoding='utf-8')
+    (tmp_path / 'test_one.py').write_text(
+        f"import time\n\ndef test_it():\n    print('the first line', flush=True)\n    print('x' * 5000, flush=True)\n    {body}\n",
+        encoding='utf-8',
+    )
+    monkeypatch.setattr('faults.runner.execute.PYTEST_EXEC_TIMEOUT_S', 5)
+    entry = ManifestEntry(
+        cell='g1/c1', guarantee='g1', client=ClientKind.PYTHON, runner=RunnerKind.PYTEST, id='test_one.py::test_it',
+        requires=(), kind=CellKind.LINK,
+    )
+    result = _run_pytest_entry(tmp_path, entry, env=dict(os.environ))
+    assert result.verdict is verdict, result.detail
+    json_path, _ = write_run_report(
+        tmp_path / 'out',
+        metadata=RunReportMetadata(
+            run_id='r', git_sha='', selector='--all', profile='fast', started_at='', finished_at='', source={},
+        ),
+        results=[result],
+    )
+    (written,) = json.loads(json_path.read_text(encoding='utf-8'))['entries']
+    assert 'output' not in written
+    assert ('output_file' in written) is kept
+    if kept:
+        text = (json_path.parent / written['output_file']).read_text(encoding='utf-8')
+        assert text.startswith('test_one.py::test_it\n')
+        assert 'the first line' in text and 'x' * 5000 in text
 
 
 def test_resolve_only_fails_closed_on_missing_targets(tmp_path: Path) -> None:
@@ -827,9 +897,9 @@ def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty
     mini = tmp_path / 'mini.toml'
     mini.write_text(
         'version = 1\n'
-        'guarantees = ["workflow-limits"]\n\n'
+        'guarantees = ["W5"]\n\n'
         '[[entry]]\n'
-        'cell = "workflow-limits/depth-nodes"\nguarantee = "workflow-limits"\n'
+        'cell = "W5/depth-nodes"\nguarantee = "W5"\n'
         'client = "typescript"\nrunner = "ts-unit"\n'
         'id = "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts::a child of a CLI worker ends with its parent while a seat body runs"\n'
         'requires = []\nkind = "LINK"\n',
@@ -1061,6 +1131,14 @@ def test_harness_resolver_isolates_a_broken_file_from_healthy_files(tmp_path: Pa
     assert 'test_bad.py' in report.unresolved[0].reason
 
 
+def test_a_title_per_mode_resolves_only_in_the_form_that_the_run_finds(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'modes.test.ts'
+    ts_file.write_text('test(`good [${mode}]`, run);\ntest(`bad[${mode}]`, run);\n', encoding='utf-8')
+    titles = _extract_regex_titles(ts_file, _TS_TEST_TITLE_RE)
+    assert 'good' in titles
+    assert 'bad' not in titles
+
+
 def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_rest() -> None:
     pattern = ts_title_pattern('send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form (a+b)')
     assert re.fullmatch(pattern, 'send, keyed, on the pg form (a+b)')
@@ -1107,6 +1185,8 @@ def test_resolve_ts_entries_refuses_unexpanded_template_title_and_matches_expand
 def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
     bun = _ts_test_command('bun', 'tests/e2e/a.test.ts', 'a title')
     assert bun[:3] == ['bun', 'test', 'tests/e2e/a.test.ts'] and '--timeout' in bun and bun[-2] == '-t'
+    programs = 'tests/e2e/spec_programs_live.test.ts'
+    assert _ts_test_command('bun', programs, 'a')[:5] == ['bun', 'test', '--preload', './tests/support/spec_programs_preload.ts', programs]
     node = _ts_test_command('node', 'tests/e2e/a.test.ts', 'a title')
     assert node[0] == 'node' and node[-1] == 'tests/e2e/a.test.ts' and '--test' in node
     with pytest.raises(ValueError, match='unknown TypeScript runtime'):

@@ -1462,6 +1462,64 @@ pub struct QueueState {
     pub claimed: u64,
 }
 
+/// Why each attempt of a task runs alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunsAloneCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
+    /// An operator decided it, with this reason. Only `share_again` ends it.
+    SetByOperator { reason: String },
+}
+
+/// Where the attempts of a task run (`tasks().state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskState {
+    /// On the seats of its declared execution.
+    SharesProcess,
+    /// The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone
+    /// without a crash; its other attempts share a process.
+    OnTest { runs_left: u32, since: Timestamp },
+    /// Each attempt runs alone. A task that the engine found shares a process again when `runs_without_crash` reaches
+    /// 100; for `SetByOperator` it is 0 and is not counted.
+    RunsAlone {
+        cause: RunsAloneCause,
+        since: Timestamp,
+        runs_without_crash: u32,
+    },
+}
+
+/// Where the attempts of a task run since a [`FeedEvent::TaskPlacementChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskPlacementCode {
+    /// Each attempt runs alone.
+    RunsAlone,
+    /// The attempts share a process again.
+    SharesProcess,
+}
+
+/// Why the placement of a task changed ([`FeedEvent::TaskPlacementChanged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPlacementCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
+    /// An operator decided it, with this reason.
+    SetByOperator { reason: String },
+    /// 100 attempts of the task in sequence ran alone and ended without a crash.
+    RanWithoutCrash,
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunLimitState {
@@ -1677,34 +1735,46 @@ pub struct RegisteredWorkflow {
 /// Why a worker process exited.
 ///
 /// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
-/// `ModuleImportFailed` 6, `UsageInvalid` 64.
+/// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
     ConfigInvalid,
     WorkerConfigMissing,
     DeploymentProblem,
-    DatabaseUnreachable,
+    /// A cause that may clear, for example a database that cannot be reached, a deadlock or a serialization
+    /// conflict. The code in the line on stderr tells which.
+    TransientError,
     SelfStoppedByLiveness,
     ModuleImportFailed,
+    /// The deployment refused the worker for a cause that can pass with no change of the deployment, for example an
+    /// older worker that still runs or a start hook that failed. Start the worker again.
+    DeploymentProblemMayClear,
     UsageInvalid,
+    /// A defect ended the worker (`EX_SOFTWARE` of sysexits.h), for example repeated defects of a child process slot:
+    /// the `worker` command caught the panic of `serve`. The settings were accepted. Start the worker again; when it
+    /// ends the same way again, a restart does not repair it: read the log.
+    WorkerDefect,
 }
 
 impl WorkerExitCode {
     /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
-    /// `UsageInvalid` 64. The numbers are the same in the three clients.
+    /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70 (from the table of the core). The numbers are
+    /// the same in the three clients.
     pub const fn number(self) -> u8 {
         match self {
             Self::Stopped => 0,
             Self::ConfigInvalid => 1,
             Self::WorkerConfigMissing => 2,
             Self::DeploymentProblem => 3,
-            Self::DatabaseUnreachable => 4,
+            Self::TransientError => 4,
             Self::SelfStoppedByLiveness => 5,
             Self::ModuleImportFailed => 6,
+            Self::DeploymentProblemMayClear => 9,
             Self::UsageInvalid => 64,
+            Self::WorkerDefect => 70,
         }
     }
 }
@@ -1875,6 +1945,12 @@ pub enum WakeUpEndCode {
     /// due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with
     /// this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+    /// its end.
+    NotHeldByWorker,
+    /// The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// wake-up is blamed.
+    MemoryLimitAloneInFreshChildProcess,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
@@ -2100,6 +2176,13 @@ pub enum FeedEvent {
         item: Option<u32>,
         code: HeldCallRefusalCode,
         refused_at: Timestamp,
+    },
+    /// The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    /// `ChildProcessIncident` before it names the suspects.
+    TaskPlacementChanged {
+        task: String,
+        placement: TaskPlacementCode,
+        cause: TaskPlacementCause,
     },
 }
 

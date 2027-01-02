@@ -219,6 +219,7 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
         | WakeUpEndCode::BlockedSharedEventLoop
         | WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::MemoryLimitAloneInFreshChildProcess
         | WakeUpEndCode::StuckChildKilled => true,
         WakeUpEndCode::Suspended
         | WakeUpEndCode::ReArmed
@@ -229,6 +230,7 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::WorkerShutdownDrainBound
         | WakeUpEndCode::TimeLimitAloneInOwnCode
         | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::NotHeldByWorker
         | WakeUpEndCode::LostInReusedChildProcess
         | WakeUpEndCode::TimeLimitOnSharedSeat
         | WakeUpEndCode::TimeLimitInDatabaseCall

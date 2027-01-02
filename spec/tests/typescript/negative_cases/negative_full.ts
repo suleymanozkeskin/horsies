@@ -16,6 +16,7 @@ import {
   ok,
   Once,
   Retention,
+  RunDeadline,
   RunFilter,
   Schedule,
   SchedulePattern,
@@ -72,7 +73,7 @@ export const neg55 = defineGraph({
   input: batchInput,
   output: summary,
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   // @ts-expect-error NEG 55: a graph's signals take no reply.
   signals: [Approval],
 });
@@ -96,7 +97,7 @@ export const neg58 = defineGraph({
   input: batchInput,
   output: summary,
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   // @ts-expect-error NEG 58: a workflow end hook takes the run end of its own workflow.
   endHooks: [EndHook.workflow(auditOrderEnd)],
 });

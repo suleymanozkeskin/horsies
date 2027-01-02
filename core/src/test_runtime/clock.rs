@@ -25,33 +25,16 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::day_ranges::follow_the_clock;
-use crate::broker::core_rows::{column, one_row};
-use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
+use perennial_core_store::broker::core_rows::{column, one_row};
+
 use crate::HistoryError;
+use perennial_core_db::db::{
+    CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement,
+};
 
 /// The comment that marks the schema `perennial` as the schema of a test
 /// runtime.
 pub(crate) const TEST_SCHEMA_MARKER: &str = "Perennial test runtime schema";
-
-/// Replaces `perennial_now()` and `perennial_clock_timestamp()` with the server
-/// clock plus a forward offset, which `perennial_test_clock_advance(interval)`
-/// moves. Install it before the first statement that reads the clock.
-pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
-CREATE TABLE perennial.perennial_test_clock ( \
-    only_row boolean NOT NULL, \
-    offset_by interval NOT NULL, \
-    CONSTRAINT perennial_test_clock_pkey PRIMARY KEY (only_row), \
-    CONSTRAINT perennial_test_clock_one_row CHECK (only_row), \
-    CONSTRAINT perennial_test_clock_forward CHECK (offset_by >= interval '0') \
-); \
-INSERT INTO perennial.perennial_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
-CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
-CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
-$$;";
 
 /// The longest advance of one call: the largest whole number of
 /// microseconds that the `interval` of the statement takes from a `bigint`.
@@ -59,7 +42,7 @@ const ADVANCE_MAXIMUM_MICROS: u128 = i64::MAX as u128;
 
 static ADVANCE_CLOCK: TypedStatement = TypedStatement::new(
     "test_clock_advance",
-    "SELECT perennial.perennial_test_clock_advance($1::bigint * interval '1 microsecond') AS now",
+    "SELECT perennial.perennial_test_clock_advance($1::bigint::float8 * interval '1 microsecond') AS now",
     &[ParameterType::Int8],
 );
 
@@ -101,7 +84,7 @@ pub enum ClockError {
     },
     /// The row of the answer did not read.
     #[error("the answer of the clock statement did not read: {0}")]
-    Answer(crate::broker::core_rows::RowDecodeError),
+    Answer(perennial_core_db::db::row_decode::RowDecodeError),
 }
 
 /// The database clock of a test runtime.
@@ -154,7 +137,7 @@ impl TestClock {
     async fn read(
         &self,
         statement: &'static TypedStatement,
-        bound: crate::db::BoundStatement<'_>,
+        bound: perennial_core_db::db::BoundStatement<'_>,
     ) -> Result<DateTime<Utc>, ClockError> {
         let rows = self
             .pool

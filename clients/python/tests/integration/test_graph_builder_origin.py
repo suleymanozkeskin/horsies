@@ -50,7 +50,7 @@ async def echo(attempt: perennial.AsyncAttempt, value: Origins) -> perennial.Tas
     'graph_origin_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     check_inputs=(Order(number=1),),
 )
@@ -65,7 +65,7 @@ def origin_graph(g: perennial.GraphBuilder, order: Order) -> perennial.GraphEnd[
     'graph_origin_parent',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(origin_graph,),
 )

@@ -237,7 +237,7 @@ def derive_l6_immediate_crash_bound_s(timing: ProfileTiming) -> float:
 
     Combines ``L6_ALLOC_RAM_BUDGET_S``, ``CHILD_CRASH_DETECT_BOUND_MS``
     (``POLLED_EXIT_INTERVAL + CHANNEL_LOST_GRACE + DRAIN_DEADLINE`` in
-    ``core/src/worker/executor/supervisor/{exit_watch,channel}.rs``), and
+    ``core/worker/src/worker/executor/supervisor``, exit_watch.rs and channel.rs), and
     ``L6_CRASH_WRITE_MARGIN_S``, capped strictly below ``timing.fail_closed_window_s``
     (half of ``running_stale_threshold_ms``) so stale recovery can never satisfy it.
     """
@@ -645,13 +645,13 @@ async def _cleanup_worker_oom(
     for app_name in L6_WORKER_APP_NAMES:
         try:
             if list_app_backend_pids(fault_env.direct_db_url, application_name=app_name):
-                drained = terminate_app_backends_and_wait(
+                still_active = terminate_app_backends_and_wait(
                     fault_env.direct_db_url,
-                    application_name=app_name,
+                    application_names=(app_name,),
                     timeout_s=L6_BACKEND_DRAIN_WAIT_S,
                 )
-                if not drained:
-                    cleanup_errors.append(f'backends still active for {app_name}')
+                if still_active:
+                    cleanup_errors.append(f'backends still active for {app_name}: {sorted(still_active)}')
         except _L6_OPERATIONAL_ERRORS as exc:
             cleanup_errors.append(f'drain {app_name}: {type(exc).__name__}: {exc}')
 

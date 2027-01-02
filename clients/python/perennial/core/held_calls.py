@@ -10,13 +10,12 @@ a run ref is made from the definition that the call names (a typed call checks t
 
 from __future__ import annotations
 
-import re
 import typing
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, assert_never, cast
 
 import perennial._core as _core
 from perennial._catalog import wire_ops as wo
@@ -288,14 +287,27 @@ def _wire_suffix(member: object, marker: str, subject: str) -> str:
     return suffix
 
 
-# SAFETY: `verb` is the generated wire class of a held verb (`...Verb<Name>`); `_wire_suffix` reads its name and `HeldVerb` refuses a name that this client does not know.
+# The held verb of each name of a wire class suffix: `TASK_SEND` is `...VerbTaskSend`.
+_VERB_BY_SUFFIX: Final[Mapping[str, HeldVerb]] = {
+    ''.join(part.capitalize() for part in verb.value.split('_')): verb for verb in HeldVerb
+}
+
+
+def _verb_name_of_suffix(suffix: str) -> str:
+    """The name of a held verb in the form of `HeldVerb`, for a suffix that names no verb: `TaskTeleport` is
+    `TASK_TELEPORT`. Only the text of a defect uses it."""
+    return ''.join(f'_{letter}' if index > 0 and 'A' <= letter <= 'Z' else letter for index, letter in enumerate(suffix)).upper()
+
+
+# SAFETY: `verb` is the generated wire class of a held verb (`...Verb<Name>`); `_wire_suffix` reads its name and `_VERB_BY_SUFFIX` refuses a name that this client does not know.
 def _verb_of_wire(verb: object, subject: str) -> HeldVerb:
     suffix = _wire_suffix(verb, 'Verb', subject)
-    name = re.sub(r'(?<!^)(?=[A-Z])', '_', suffix).upper()
-    try:
-        return HeldVerb(name)
-    except ValueError:
-        raise PerennialDefect(subject, f'the core named the held verb {name}, which this client does not know') from None
+    found = _VERB_BY_SUFFIX.get(suffix)
+    if found is None:
+        raise PerennialDefect(
+            subject, f'the core named the held verb {_verb_name_of_suffix(suffix)}, which this client does not know'
+        )
+    return found
 
 
 # SAFETY: `definition` is a generated wire class `...Definition<Task|Workflow|SignalTarget>`: the variant name that `_wire_suffix` reads says which fields it has (`task_name`; `workflow_name`, `version` and `form`; none), and the catalog has no common type for them.

@@ -8,7 +8,7 @@ input selects the jobs and the revert checks (see "Scope").
 ## Start a run
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+gh workflow run group-verify.yml --ref 0.9.1 -f ref=integration/group-N
 ```
 
 - `-f ref=...` is the branch, tag or commit to verify. The `resolve` job reads
@@ -38,7 +38,7 @@ The `scope` input selects the jobs and the revert checks of the run.
 | Input | Values | Effect |
 |---|---|---|
 | `scope` | `changed` (default), `full` | `changed` runs the jobs that read a changed path and the revert checks of a changed file or entry. `full` runs every job and every revert check. |
-| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/program/durable-execution`. A branch name is read as a branch of the repository. |
+| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/0.9.1`. A branch name is read as a branch of the repository. |
 
 When to use each scope:
 
@@ -118,7 +118,7 @@ the checks in scope. The `summary` gate checks only those checks.
 
 | Job | What it runs |
 |---|---|
-| `static-checks` | `cargo fmt --all --check`, the check of the generated files of the Rust client, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
+| `static-checks` | `cargo fmt --all --check`, the check of the generated files of the Rust client, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the same lint of the three shipped packages without the test features, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
 | `rust-core` | the core (`--features web`), its derives, `perennial-python`, both generators; PostgreSQL 16 |
 | `rust-client` | `perennial-derive`, the client with default features and with both database drivers, the test crates of the client outside the workspace (standard programs, acme-billing, held-out programs); PostgreSQL 16 |
 | `rust-e2e` | `perennial-test-worker`, `perennial-test-support`; PostgreSQL 16. The tests of a worker behind a transaction pooler run on the PgBouncer fixture |
@@ -143,7 +143,7 @@ Set `fault_rows` to run fault rows of `faults/tier1` and `faults/tier2`
 against the tested commit:
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution \
+gh workflow run group-verify.yml --ref 0.9.1 \
   -f ref=integration/group-N \
   -f fault_rows=all \
   -f fault_profile=default-bounds \
@@ -217,7 +217,7 @@ Run every row on both profiles from one dispatch, with no other run of the
 workflow at the same time:
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution \
+gh workflow run group-verify.yml --ref 0.9.1 \
   -f ref=<exit commit> \
   -f fault_rows=all \
   -f fault_profile=both \
@@ -229,6 +229,22 @@ fails a job of either profile. The account runs at most 20 jobs at the same
 time. A full run with fault rows asks for about 13 suite jobs, 16 revert jobs,
 16 fault jobs and `fault-unit`. Jobs above the limit wait in the queue; they
 do not fail. A second run at the same time makes all of them wait longer.
+
+## Evidence
+
+Set `evidence` to run the proofs that `spec/model/guarantees.toml` claims, against the release build of the tested commit:
+
+```sh
+gh workflow run group-verify.yml --ref 0.9.1 -f ref=<commit> -f since=<commit> -f evidence=all
+```
+
+`since` with the tested commit itself selects no suite, so the run has only the evidence. For a trial, `evidence` takes
+names joined by `,`: a fault row (`L2`), a requirement of the manifest (`pgbouncer`), or a part of the id of a test.
+
+`evidence.yml` plans one job for each file of fault rows and for each group of tests (`.github/scripts/evidence_plan.py`).
+A job is red when one of its proofs has no passed result. The job `page` joins the reports and uploads `results.json` and
+`guarantees.md` as the artifact `evidence-page`. The run writes nothing to the repository. `summary` does not read the
+evidence.
 
 ## The summary gate
 
@@ -243,6 +259,13 @@ The `summary` job fails when the run has one of these:
   `typescript-addon` when a selected row needs them;
 - a revert check that is not CAUGHT;
 - a fault job that the judge fails.
+
+## The crate of a command
+
+A command of `ci/test-map.toml` or `ci/revert-checks.toml` that runs unit tests of the core names their crate with
+`-p <package>`. `core/tests/fixtures/crates.toml` is the list of the crates of the core. `.github/scripts/test_core_crates.py`
+fails when a command names a crate that is not in the list, a feature that the crate does not have, or a test that it does not
+have. `scripts/move_core_module.py` writes the new crate into the commands when a module moves.
 
 ## Revert checks: `ci/revert-checks.toml`
 
@@ -278,11 +301,11 @@ Example entry:
 
 ```toml
 [[check]]
-id = "retry-count-fence"
-file = "core/migrations/1018_start_refusal.sql"
-find = "AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count)"
-replace = ""
-command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
+id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "    IF v_n = 1"
+replace = "    IF false AND v_n = 1"
+command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact"
 expect = "fail"
 timeout_minutes = 45
 ```

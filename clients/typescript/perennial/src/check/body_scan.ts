@@ -581,7 +581,7 @@ function isNewDateWithoutArgument(node: AstNode, path: string): boolean {
  * Effects: calls `parse`. Does not throw for a body text of any content.
  */
 export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOutcome {
-  const bytes = new TextEncoder().encode(input.source).length;
+  const bytes = Buffer.byteLength(input.source, "utf8");
 
   if (bytes > BODY_SCAN_SOURCE_MAXIMUM_BYTES) {
     return unreadable("BODY_SCAN_BOUND_REACHED", `the body source has ${bytes} bytes; the most is ${BODY_SCAN_SOURCE_MAXIMUM_BYTES}`);

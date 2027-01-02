@@ -13,6 +13,7 @@ import {
   Duration,
   Once,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -48,7 +49,7 @@ const flow = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.object({ note: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   signals: [nudge],
 });

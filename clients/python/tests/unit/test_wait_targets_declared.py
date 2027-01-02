@@ -49,7 +49,7 @@ def _pick_task() -> perennial.Task[int, int, Never]:
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def _child_target(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -66,7 +66,7 @@ def _pick_child() -> perennial.DurableFunction[int, int, Never]:
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def _undeclared_step(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -80,7 +80,7 @@ async def _undeclared_step(ctx: perennial.AsyncWorkflowContext, x: int) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def _undeclared_child(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -94,7 +94,7 @@ async def _undeclared_child(ctx: perennial.AsyncWorkflowContext, x: int) -> pere
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
     other_targets=(_target_task,),
 )
@@ -109,7 +109,7 @@ async def _declared_step(ctx: perennial.AsyncWorkflowContext, x: int) -> perenni
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def _among(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -127,7 +127,7 @@ _NOT_WRITTEN_AT_THE_CALL = (_target_task,)
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def _among_elsewhere(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -156,14 +156,14 @@ def test_unnameable_step_call_without_other_targets_is_refused() -> None:
 
 
 @perennial.durable_function(
-    'wt_py_list_of_steps', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5)
+    'wt_py_list_of_steps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5))
 )
 async def _list_of_steps(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[int]:
     return perennial.Ok(len(await ctx.start_steps(_target_task, [perennial.StepItem(n) for n in range(count)])))
 
 
 @perennial.durable_function(
-    'wt_py_unnamed_list', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5)
+    'wt_py_unnamed_list', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5))
 )
 async def _unnamed_list_of_steps(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[int]:
     picked = _pick_task()
@@ -224,7 +224,7 @@ def test_an_among_that_the_call_does_not_write_as_a_list_of_names_is_refused() -
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
     other_targets=(_unrelated_task,),
 )
@@ -242,7 +242,7 @@ def test_a_body_that_names_each_target_has_no_finding_beside_other_targets() -> 
 # --- A body that observes a run: a read of it, or a wait for its change
 
 
-@perennial.durable_function('wt_py_reads', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function('wt_py_reads', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
 async def _reads_a_run(
     ctx: perennial.AsyncWorkflowContext, run: perennial.DurableRunRef[int, int, Never]
 ) -> perennial.WorkflowResult[int]:
@@ -250,7 +250,7 @@ async def _reads_a_run(
     return perennial.Ok(1)
 
 
-@perennial.durable_function('wt_py_waits', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function('wt_py_waits', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
 async def _waits_for_an_end(
     ctx: perennial.AsyncWorkflowContext, run: perennial.DurableRunRef[int, int, Never]
 ) -> perennial.WorkflowResult[int]:
@@ -259,7 +259,7 @@ async def _waits_for_an_end(
 
 
 @perennial.durable_function(
-    'wt_py_waits_declared', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5), other_targets=(_child_target,)
+    'wt_py_waits_declared', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), other_targets=(_child_target,)
 )
 async def _waits_for_a_declared_end(
     ctx: perennial.AsyncWorkflowContext, run: perennial.DurableRunRef[int, int, Never]
@@ -269,7 +269,7 @@ async def _waits_for_a_declared_end(
 
 
 @perennial.durable_function(
-    'wt_py_waits_for_another', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(minutes=5), other_targets=(_child_target,)
+    'wt_py_waits_for_another', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), other_targets=(_child_target,)
 )
 async def _waits_for_a_run_that_is_not_listed(
     ctx: perennial.AsyncWorkflowContext, run: perennial.TaskRunId

@@ -18,14 +18,14 @@ fn client() -> Client {
         .expect("a client with no definition and an unused database url is a valid config")
 }
 
-/// Creates a client, then raises a client defect with a bound below one microsecond.
+/// Creates a client, then raises a client defect: a test runtime takes no bound below one microsecond.
 #[test]
 fn defect_panic_probe() {
     if std::env::var_os(DEFECT_PROBE_ENV).is_none() {
         return;
     }
-    let client = client();
-    let _ = client.with_give_up_after(Duration::from_nanos(1));
+    let _client = client();
+    let _ = TestSettings::new(UNUSED_DB).give_up_after(Duration::from_nanos(1));
 }
 
 /// Raises a client defect in a process that has created no client.
@@ -70,7 +70,7 @@ fn a_defect_panic_in_a_process_with_a_client_prints_its_subject_and_cause() {
     let stderr = String::from_utf8_lossy(&probe.stderr);
     assert!(!probe.status.success(), "the probe did not fail: {stderr}");
     assert!(
-        stderr.contains("perennial defect at Client::with_give_up_after"),
+        stderr.contains("perennial defect at TestSettings::give_up_after"),
         "{stderr}"
     );
     assert!(stderr.contains("is no give_up_after"), "{stderr}");

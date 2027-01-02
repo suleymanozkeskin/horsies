@@ -1,2 +1,4 @@
 core/webui-dist/** -whitespace
 crossclient/perf/releases/**/*.patch -whitespace
+core/store/baseline/*.sql -text
+core/store/migrations/*.sql -text

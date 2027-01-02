@@ -106,7 +106,7 @@ def program() -> Program:
     unrouted = _quick_task('retry_route_unrouted', 'unrouted', execution=shared, queue=perennial.Queue.DEFAULT)
     isolated_sibling = _quick_task('retry_route_isolated_sibling', 'isolated_sibling', execution=isolated, queue=ROUTED)
 
-    @perennial.durable_function('retry_route_run_routed', version=1, execution=isolated, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('retry_route_run_routed', version=1, execution=isolated, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def run_routed(ctx: perennial.AsyncWorkflowContext, value: RouteIn) -> perennial.WorkflowResult[Routed, TryLater]:
         match await ctx.run_step(routed, value, priority=STEP_PRIORITY):
             case perennial.Completed(done):

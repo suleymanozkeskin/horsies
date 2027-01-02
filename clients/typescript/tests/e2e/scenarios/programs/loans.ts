@@ -13,6 +13,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -166,7 +167,7 @@ export function program(mode: Mode, build: number): Program {
     input: h.object({ loanId: h.string() }),
     output: h.object({ loanId: h.string(), approver: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Approval],
     ...(build === PATCHED_BUILD ? { patches: [FRAUD_PATCH] } : {}),

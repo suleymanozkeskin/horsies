@@ -13,6 +13,7 @@ import {
   Perennial,
   Retention,
   Retry,
+  RunDeadline,
   Schedule,
   ScheduleSet,
   SchedulePattern,
@@ -47,7 +48,7 @@ const xlangWorkflow = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

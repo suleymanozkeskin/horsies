@@ -60,8 +60,8 @@ if TYPE_CHECKING:
 
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.PROCESS_LOSS_CODES)
-"""Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
-`NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
+"""The codes of an attempt that was lost with its process and that did not cause the loss; pass with
+`on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
 """
 
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.TIMEOUT_CODES)
@@ -869,15 +869,17 @@ class FeedPosition:
 class ChangeToken:
     """Opaque version token of a change wait (`Seen.token`); pass it as `after` to the next wait."""
 
-    __slots__ = ('_text',)
+    __slots__ = ('_text', '_count')
     _text: str
+    _count: int | None
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, _count: int | None = None) -> None:
         self._text = text
+        self._count = _count
 
     @classmethod
-    def _from_raw(cls, text: str) -> ChangeToken:
-        return cls(text)
+    def _from_raw(cls, text: str, *, count: int | None = None) -> ChangeToken:
+        return cls(text, _count=count)
 
     def to_text(self) -> str:
         return self._text
@@ -1545,6 +1547,75 @@ class QueueState:
 
 @final
 @dataclass(frozen=True, slots=True)
+class CrashedAlone:
+    """This run was alone in a new child process, and the process died."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class BlockedEventLoop:
+    """This run held the event loop of its child process."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Stuck:
+    """The body of this run did not stop."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class SetByOperator:
+    """An operator decided it, with this reason."""
+    reason: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class RanWithoutCrash:
+    """100 attempts of the task in sequence ran alone and ended without a crash."""
+
+
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class SharesProcess:
+    """The attempts of the task run on the seats of its declared execution."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class OnTest:
+    """The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone without a
+    crash; its other attempts share a process."""
+    runs_left: int
+    since: datetime
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class RunsAlone:
+    """Each attempt of the task runs alone. A task that the engine found shares a process again when `runs_without_crash`
+    reaches 100; for `SetByOperator` it is 0 and is not counted, and only `share_again` ends it."""
+    cause: RunsAloneCause
+    since: datetime
+    runs_without_crash: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class RunLimitState:
     """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`). `initial_max_open` is the seed that the database stored when the limit was first registered; every reader sees the same value.
     """
@@ -1750,7 +1821,7 @@ class RegisteredWorkflow:
 
 
 class WorkerExitCode(Enum):
-    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 64 and 70)."""
+    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 9, 64 and 70)."""
 
     STOPPED = 'STOPPED'
     """Exit code 0: clean stop after signal or drain request."""
@@ -1759,13 +1830,18 @@ class WorkerExitCode(Enum):
     WORKER_CONFIG_MISSING = 'WORKER_CONFIG_MISSING'
     """Exit code 2: no `Worker` profile configured."""
     DEPLOYMENT_PROBLEM = 'DEPLOYMENT_PROBLEM'
-    """Exit code 3: incompatible schema, registration, or permissions."""
-    DATABASE_UNREACHABLE = 'DATABASE_UNREACHABLE'
-    """Exit code 4: database unreachable at startup."""
+    """Exit code 3: the deployment refused the worker (schema, registration, permissions). A new start alone is refused
+    again."""
+    TRANSIENT_ERROR = 'TRANSIENT_ERROR'
+    """Exit code 4: a cause that may clear stopped the start or the serve, for example a database that cannot be
+    reached, a deadlock or a serialization conflict. The code in the line on stderr tells which."""
     SELF_STOPPED_BY_LIVENESS = 'SELF_STOPPED_BY_LIVENESS'
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = 'MODULE_IMPORT_FAILED'
     """Exit code 6: importing the module of the app raised."""
+    DEPLOYMENT_PROBLEM_MAY_CLEAR = 'DEPLOYMENT_PROBLEM_MAY_CLEAR'
+    """Exit code 9: the deployment refused the worker for a cause that can pass with no change of the deployment, for
+    example an older worker that still runs or a start hook that failed. Start the worker again."""
     USAGE_INVALID = 'USAGE_INVALID'
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
     WORKER_DEFECT = 'WORKER_DEFECT'
@@ -1777,11 +1853,13 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.CONFIG_INVALID: 1,
     WorkerExitCode.WORKER_CONFIG_MISSING: 2,
     WorkerExitCode.DEPLOYMENT_PROBLEM: 3,
-    WorkerExitCode.DATABASE_UNREACHABLE: 4,
+    WorkerExitCode.TRANSIENT_ERROR: 4,
     WorkerExitCode.SELF_STOPPED_BY_LIVENESS: 5,
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
+    WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR: 9,
     WorkerExitCode.USAGE_INVALID: 64,
-    WorkerExitCode.WORKER_DEFECT: 70,
+    # The core's table names it (`WorkerExitCode::WorkerDefect`, `EX_SOFTWARE` of sysexits.h).
+    WorkerExitCode.WORKER_DEFECT: _core.worker_exit_code_named('WORKER_DEFECT'),
 }
 
 
@@ -2058,6 +2136,21 @@ class ScheduleFireRefusedEvent:
     fire: FireRefused
 
 
+class TaskPlacementCode(Enum):
+    RUNS_ALONE = 'RUNS_ALONE'
+    SHARES_PROCESS = 'SHARES_PROCESS'
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TaskPlacementChangedEvent:
+    """The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    `ChildProcessIncidentEvent` before it names the suspects."""
+    task: str
+    placement: TaskPlacementCode
+    cause: RunsAloneCause | RanWithoutCrash
+
+
 @final
 @dataclass(frozen=True, slots=True)
 class HeldCallRunsOfBatch:
@@ -2197,6 +2290,7 @@ type WorkflowRunEvent = (
 )
 type FeedEvent = (
     TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent | HeldCallRefusedEvent
+    | TaskPlacementChangedEvent
 )
 
 

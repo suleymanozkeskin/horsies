@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 
 /// Reads the run key with the codec of the app, and every other stored value
 /// as its stored bytes.
@@ -58,7 +58,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::value_codec::{decode_stored_bytes, CodecRoot, CODEC_HEADER_CUSTOM};
+    use perennial_core_model::core::value_codec::{
+        decode_stored_bytes, CodecRoot, CODEC_HEADER_CUSTOM,
+    };
 
     /// A codec whose every value reads as one text.
     struct OneText;

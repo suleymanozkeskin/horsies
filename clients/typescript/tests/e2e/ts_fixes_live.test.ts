@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Perennial, ignore, implement, Once, ok, Retention, RunFilter } from "../../perennial/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Perennial, ignore, implement, Once, ok, Retention, RunDeadline, RunFilter } from "../../perennial/src/index.ts";
 import type { CallerTransaction } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -77,7 +77,7 @@ const OPTION_WORKFLOW = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
   retention: Retention.days(1),
 });
 
@@ -396,7 +396,7 @@ describe("a worker with a bad schedule", () => {
           const scriptPath = path.join(directory, "worker_script.ts");
 
           const source = [
-            `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+            `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, RunDeadline, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
             `const task = defineTask({ name: "sched_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
             `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] }) });`,
             `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker: { name: "sched-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } } });`,

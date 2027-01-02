@@ -37,6 +37,9 @@ python = { async = "AsyncSchedules", blocking = "Schedules" }
 [surface.queues]
 python = { async = "AsyncQueues", blocking = "Queues" }
 
+[surface.tasks]
+python = { async = "AsyncTasks", blocking = "Tasks" }
+
 [surface.limits]
 python = { async = "AsyncLimits", blocking = "Limits" }
 

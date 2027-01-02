@@ -35,7 +35,7 @@ const CLEAN_EXIT = 0;
 const NEW_WORK_WAIT_MS = 6_000;
 
 /** The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
- * core/src/core/defaults.rs. */
+ * core/model/src/core/defaults.rs. */
 const CHILD_KILL_WAIT_MS = 5_000;
 
 const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([

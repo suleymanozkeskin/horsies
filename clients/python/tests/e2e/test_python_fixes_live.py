@@ -175,7 +175,7 @@ async def test_the_web_ui_under_a_mount_lists_the_runs_of_a_live_worker_and_rout
             sent = await _send_ready(app, apps.echo, apps.Echo(text='listed'))
             assert isinstance(sent, perennial.Sent), sent
             assert await app.wait(sent.run, max_wait=WAIT) == perennial.Completed('listed')
-            web = app.ops.web_ui(allow_commands=False)
+            web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
             under, under_headers, under_body = await asgi_get(web, '/mon/api/tasks', root_path='/mon')
             beside, beside_headers, _ = await asgi_get(web, '/monapi/tasks', root_path='/mon')
             slash, _, slash_body = await asgi_get(web, '/api/tasks/a/b', raw_path=b'/api/tasks/a%2Fb')

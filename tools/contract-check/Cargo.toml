@@ -1,6 +1,6 @@
 [package]
 name = "perennial-contract-check"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 description = "Repository tool: the CI contract check of the cluster contract (snapshot, release line, rules). Never published."
 license = "MIT"
@@ -19,6 +19,10 @@ perennial-core = { path = "../../core" }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "net", "io-util"] }
 tokio-postgres = "=0.7.18"
+
+[dev-dependencies]
+# The list of the crates of the core.
+toml = "1"
 
 [lints]
 workspace = true

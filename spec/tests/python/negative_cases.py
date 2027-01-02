@@ -164,14 +164,14 @@ async def n3a_dropped_send(app: AsyncPerennial, data: In) -> None:
     await app.send(pay, data)  # pyright: ignore[reportUnusedCallResult]  # NEG N3a: a dropped outcome
 
 
-@perennial.durable_function("n3b", version=1, execution=Execution.SHARED, deadline=timedelta(days=1), published=(PROGRESS,))
+@perennial.durable_function("n3b", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=1)), published=(PROGRESS,))
 async def n3b_dropped_step(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
     await ctx.publish(PROGRESS, 1)
     await ctx.run_step(notify, to)  # pyright: ignore[reportUnusedCallResult]  # NEG N3b: a dropped step outcome (the progress write beside it passes)
     return Ok("done")
 
 
-@perennial.durable_function("n4", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+@perennial.durable_function("n4", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=1)))
 async def n4_short_form_new_error(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
     notice = await ctx.run_step(notify_with_error, to)
     if not isinstance(notice, Completed):
@@ -281,7 +281,7 @@ async def v14_reply_signal_to_graph_run(app: AsyncPerennial, run: GraphRunRef[In
     ignore(await app.signal(run, Approval(approved=True)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V14: a signal with a reply type goes only to a durable-function run
 
 
-@perennial.durable_function("v15", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+@perennial.durable_function("v15", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=1)))
 async def v15_step_error_is_not_a_run_error(ctx: AsyncWorkflowContext, data: In) -> WorkflowResult[Out]:
     match await ctx.run_step(pay, data):
         case Completed(out):
@@ -523,7 +523,7 @@ def batch_ref_takes_a_parsed_id() -> None:
     print(batch.ref("not an id"))  # pyright: ignore[reportArgumentType]  # NEG P23: a ref is made from a parsed id, never from text
 
 
-@perennial.graph("bad_check", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(Out(id="x"),))  # pyright: ignore[reportArgumentType]  # NEG P24: check inputs of another type than the builder's input
+@perennial.graph("bad_check", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(Out(id="x"),))  # pyright: ignore[reportArgumentType]  # NEG P24: check inputs of another type than the builder's input
 def check_input_mismatch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     node = g.task("n", pay, input)
     return g.end(output=node, completes_when=perennial.AllOf(node))
@@ -549,7 +549,7 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncPerennial, data: In) -> No
             pass
 
 
-@perennial.graph("bad_signal", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(In(customer="c", amount=1),), signals=(Approval,))  # pyright: ignore[reportArgumentType]  # NEG P36: graph signals declare no reply type
+@perennial.graph("bad_signal", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(In(customer="c", amount=1),), signals=(Approval,))  # pyright: ignore[reportArgumentType]  # NEG P36: graph signals declare no reply type
 def reply_signal_on_graph(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     node = g.task("n", pay, input)
     return g.end(output=node, completes_when=perennial.AllOf(node))
@@ -760,3 +760,16 @@ async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
 
 def run_of_an_attempt_is_an_id(attempt: AsyncAttempt) -> object:
     return attempt.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P71: a raw id is `run_id`; a field `run` is a run ref
+
+
+async def start_with_none_as_its_deadline(app: AsyncPerennial, data: In) -> object:
+    return await app.start(order, data, deadline=None)  # pyright: ignore[reportCallIssue, reportArgumentType, reportUnknownVariableType]  # NEG P72: a start takes a length, or no `deadline` for the one of the version
+
+
+async def start_with_no_deadline(app: AsyncPerennial, data: In) -> object:
+    return await app.start(order, data, deadline=perennial.RunDeadline.NO_DEADLINE)  # pyright: ignore[reportCallIssue, reportArgumentType, reportUnknownVariableType]  # NEG P73: only a definition says that its runs have no deadline
+
+
+definition_with_none = perennial.durable_function("p74", version=1, execution=Execution.SHARED, deadline=None)  # pyright: ignore[reportArgumentType]  # NEG P74: no deadline has a name, `RunDeadline.NO_DEADLINE`
+
+definition_with_a_bare_length = perennial.durable_function("p75", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))  # pyright: ignore[reportArgumentType]  # NEG P75: a definition names the kind of its deadline

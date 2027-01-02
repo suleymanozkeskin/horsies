@@ -95,7 +95,7 @@ def _graph(
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
         check_inputs=(check_input,),
     )(build)
@@ -111,7 +111,7 @@ class _IntSignal(perennial.Signal[int]):
     'rm_refusal_signal_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
     signals=(_IntSignal,),
 )
@@ -134,7 +134,7 @@ def _bound_graph(name: str, kind: rm.ValueKind, task: MatrixTask) -> MatrixGraph
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
         check_inputs=(kind.valid[0],),
     )(build)
@@ -178,7 +178,7 @@ def _created_codes(definitions: perennial.Definitions, url: str, *, stored_limit
             tasks=definitions._tasks,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             workflows=definitions._workflows,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             schedules=definitions._schedules,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-            cluster=perennial.Cluster(stored_value_limit_bytes=stored_limit),
+            cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(stored_limit)),
         )
         worker = perennial.Worker(
             'rm-worker',

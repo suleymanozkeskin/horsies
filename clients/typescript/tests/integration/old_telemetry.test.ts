@@ -23,6 +23,7 @@ import {
   implement,
   Retention,
   AllOf,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { err, ok } from "../../perennial/src/engine/results.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
@@ -88,7 +89,7 @@ const Flow = defineGraph({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -107,7 +108,7 @@ const Sender = defineDurableFunction({
   input: h.int(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

@@ -40,7 +40,7 @@ def test_a_worker_row_read_before_the_schema_exists_is_not_ready(monkeypatch: py
 
 
 def test_the_line_that_l8_waits_for_is_the_line_of_the_engine() -> None:
-    engine = (REPO_ROOT / 'core/src/worker/executor/slots/start.rs').read_text(encoding='utf-8')
+    engine = (REPO_ROOT / 'core/worker/src/worker/executor/slots/start.rs').read_text(encoding='utf-8')
     assert f'"{CHILDREN_READY_LINE}: ' in engine
     l8 = (REPO_ROOT / 'faults/tier2/tests/test_l8_clock_skew.py').read_text(encoding='utf-8')
     assert "'FAULT_LOG_LEVEL': 'INFO'" in l8

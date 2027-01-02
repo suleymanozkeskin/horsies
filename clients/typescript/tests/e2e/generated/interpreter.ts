@@ -15,6 +15,7 @@ import {
   implement,
   ok,
   outcomesOf,
+  RunDeadline,
   valuesOf,
 } from "../../../perennial/src/index.ts";
 
@@ -910,7 +911,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     output: RunSummarySchema,
     errors: [GenError],
     execution: plan.durable.execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
     patches: [GEN_PATCH],
@@ -938,7 +939,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     output: RunSummarySchema,
     errors: [GenError],
     execution: plan.durable.execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
     patches: [GEN_PATCH],
@@ -965,7 +966,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     input: RunInSchema,
     output: NodeValueSchema,
     execution: plan.graph.execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     signals: [GenNote, GenTight],
     otherTargets: [
       tasks.gen_task_none,

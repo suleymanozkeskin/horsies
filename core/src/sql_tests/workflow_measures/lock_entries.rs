@@ -21,27 +21,31 @@ use tokio_postgres::Client;
 use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, Phase,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::registries::{
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
+use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::broker::run_limits::run_arrival_pass;
-use crate::broker::terminalization::{
+use perennial_core_model::core::lifecycle::attempt::AttemptFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task_batch, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::run_limits::run_arrival_pass;
+use perennial_core_store::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
-use crate::broker::workflow_start::{
-    prepare_workflow_start_batch, start_workflow_batch, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowItemOutcome, WorkflowStartBatch, WorkflowStartItem,
-};
-use crate::catalog::{AttemptEndedBy, SeatEndCode};
-use crate::core::history::enqueue::{
+use perennial_core_store::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
     TaskSendDue, TaskSendItem,
 };
-use crate::core::lifecycle::attempt::AttemptFence;
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start_batch, PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    start_workflow_batch, StartMode, StartWorkflowItemOutcome,
 };
 
 /// The run limit: one place per key, a full key waits.
@@ -204,10 +208,12 @@ async fn end_batch(h: &GraphTestHarness, size: usize) {
             }),
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
-            key: crate::broker::terminalization::RunKey::NoKey,
+            key: perennial_core_store::broker::terminalization::RunKey::NoKey,
             codec_root: Some(running.ctx.tree_root),
             kind: EndTaskRunKind::Completed {
-                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"1")),
+                result: Some(
+                    perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1"),
+                ),
             },
         });
     }

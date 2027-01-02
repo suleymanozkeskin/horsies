@@ -23,22 +23,22 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
-use crate::broker::ops::limits::{
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::events::held_call_codes::{code_text, HeldCallRefusalKind};
+use perennial_core_operations::operations::commands::ListLimitMembers;
+use perennial_core_operations::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
+use perennial_core_operations::operations::ops::{ListRuns, ReadHealth};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
+use perennial_core_store::broker::ops::limits::{
     LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitedRun, MemberStanding,
 };
-use crate::broker::ops::list_runs::{
+use perennial_core_store::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunListRequest, RunState, RunSubject,
 };
-use crate::broker::ops::refused_calls::RefusedHeldCalls;
-use crate::broker::ops::worker_facts::read_listed_workers;
-use crate::broker::ops::worker_facts::WorkerFactsError;
-use crate::catalog::RunEndKind;
-use crate::feed::refusal_codes::{code_text, HeldCallRefusalKind};
-use crate::operations::commands::ListLimitMembers;
-use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
-use crate::operations::ops::{ListRuns, ReadHealth};
+use perennial_core_store::broker::ops::refused_calls::RefusedHeldCalls;
+use perennial_core_store::broker::ops::worker_facts::read_listed_workers;
+use perennial_core_store::broker::ops::worker_facts::WorkerFactsError;
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -164,17 +164,31 @@ fn worker_facts_error(error: &WorkerFactsError) -> ApiError {
 async fn health(
     State(state): State<WebState>,
     RawQuery(raw): RawQuery,
-) -> Result<Json<HealthView>, ApiError> {
+) -> Result<(StatusCode, Json<HealthView>), ApiError> {
     QueryValues::parse(raw.as_deref()).refuse_unknown(HEALTH_PARAMETERS)?;
     let report = state
         .run(ReadHealth {
             sequencer_watch: Arc::clone(&state.sequencer_watch),
         })
         .await?;
-    Ok(Json(HealthView {
+    let view = HealthView {
         checks: report.checks.iter().map(CheckView::from).collect(),
         refused_held_calls: RefusedHeldCallsView::from(&report.refused_held_calls),
-    }))
+    };
+    Ok((status_of(&report.checks), Json(view)))
+}
+
+/// The status of the health answer: 503 when a check fails, so a checker that reads
+/// only the status sees it. The body has the checks with both statuses. Pure.
+fn status_of(checks: &[HealthCheck]) -> StatusCode {
+    let fails = |check: &HealthCheck| match check.status {
+        HealthStatus::Failing => true,
+        HealthStatus::Passing => false,
+    };
+    match checks.iter().any(fails) {
+        true => StatusCode::SERVICE_UNAVAILABLE,
+        false => StatusCode::OK,
+    }
 }
 
 // ---- workers ----
@@ -195,7 +209,7 @@ async fn workers(
         .await
         .map_err(|error| worker_facts_error(&error))?;
     let asked = Instant::now();
-    let time = crate::broker::ops::database_time(pool, LOG)
+    let time = perennial_core_store::broker::ops::database_time(pool, LOG)
         .await
         .map_err(|error| ApiError::from_broker("database time", &error))?;
     let round_trip = asked.elapsed();
@@ -215,7 +229,7 @@ pub(super) enum RunKindView {
 #[derive(Debug, Serialize)]
 pub(crate) struct QuarantineMarkView {
     pub(super) quarantine_id: i64,
-    pub(super) reason: crate::catalog::QuarantineReason,
+    pub(super) reason: perennial_core_model::catalog::QuarantineReason,
     #[serde(serialize_with = "utc")]
     pub(super) since: DateTime<Utc>,
 }
@@ -240,8 +254,8 @@ pub(crate) struct RunSummaryView {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum StateView {
-    Task(crate::catalog::TaskRunStateCode),
-    Workflow(crate::catalog::WorkflowRunStateCode),
+    Task(perennial_core_model::catalog::TaskRunStateCode),
+    Workflow(perennial_core_model::catalog::WorkflowRunStateCode),
 }
 
 impl From<&PublicRunSummary> for RunSummaryView {

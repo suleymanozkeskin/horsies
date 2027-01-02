@@ -13,7 +13,7 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 | Process | Serves | Turn on |
 |---------|--------|---------|
 | Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on its own host and port | The metrics endpoint of `Telemetry` in the app of the worker (Python `metrics=MetricsEndpoint(port=9464)`, TypeScript `metrics: { port: 9464 }`, Rust `.metrics(MetricsEndpoint::new(9464))`) |
-| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/perennial/monitoring/web-ui-mount/) |
+| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(access=..., allow_commands=False)`, TypeScript `app.ops.webUi({ access, allowCommands: false })`, Rust `app.ops().web_ui(access, false)`) mounted in a site. See [Web UI Mount](/perennial/monitoring/web-ui-mount/) |
 
 ## Where a Worker Binds
 
@@ -69,8 +69,17 @@ scrape_configs:
 ```
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/perennial/observability/fleet-collector/).
-- The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
+- The `access` of the web UI mount decides about the fleet route, which needs the level `VIEW`. With `WebAccess.checked_by(rule)`, the rule must give the request of the scraper `VIEW`. With `WebAccess.open_to_every_caller(hosts=[...])`, the list must hold the host name of the scrape target, for example `ops.internal`. Another host gets 421 `HOST_NOT_SERVED`, and the job has `up == 0`.
 - `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target for a scraper beside the worker, and `<address>:<port>` for a worker that listens on `0.0.0.0`.
+
+Perennial does not serve PostgreSQL disk, replication, transaction or vacuum signals. Without them, a full disk or a lost synchronous standby is seen only through its effects on the workers. Scrape a PostgreSQL exporter beside the worker and fleet endpoints (and a host exporter for free disk space) for:
+
+- the database size and the free disk of the data volume;
+- `pg_stat_replication.sync_state`;
+- the age of the oldest transaction;
+- the progress of autovacuum.
+
+See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/) for how an old transaction makes claims slower and how to verify that vacuum keeps up.
 
 ## Alert Rules
 

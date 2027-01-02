@@ -37,6 +37,14 @@ Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `
 - Each worker process has its own endpoint. Two workers on one host need two ports.
 - A scraper on the same host uses `localhost:9464` as its target when the host is `localhost` or `0.0.0.0`. See [Deployment](/perennial/observability/deployment/).
 
+## Metrics of Your Own Code
+
+The metrics endpoint serves the metrics of Perennial only. A counter that a body changes stays in the memory of its child process: nothing exports it, and it is gone when the child ends. Three ways work:
+
+1. Count ends. `perennial_task_attempts_total` has the labels `task`, `outcome` and `error_code`: declare an error code for each case that you want to count.
+2. Count from the events: a handler of [`on_notice`](/perennial/observability/events/) (best effort), or a reader of the feed (no event is missed).
+3. Push from the child: set up a metrics client that sends its numbers out in the start hook of a child process (`child_process_start`, TypeScript `childProcessStart`). Each child is a source of its own, so give each one its own instance name. Bind no port there: a worker has more than one child. A child that ends can lose its last numbers. In TypeScript, a body on a thread seat runs in a thread with modules of its own: it does not see what the hook set up.
+
 ## The Endpoint
 
 The worker serves the endpoint on an OS thread of its own, so a scrape never runs on the thread that claims tasks.
@@ -63,8 +71,8 @@ live: the claim loop turns
 - Each route also answers `HEAD`. Another path answers 404. Another method answers 405.
 - `/metrics` answers the content type `text/plain; version=0.0.4; charset=utf-8`. There is no OpenMetrics negotiation.
 - A probe answers one line of text that names the state.
-- The endpoint binds after the worker started its child processes. While the database start of the worker fails, no endpoint is bound and a connection is refused.
-- The endpoint has no authentication. It serves `localhost` only.
+- The endpoint binds before the worker connects to the database and before its child processes start. While the database start of the worker fails, `/livez` answers 200 `live: the worker starts`, `/readyz` answers 503 `not ready: the worker starts`, and `/metrics` answers 503 `no metrics yet: the worker starts`.
+- The endpoint has no authentication. With the default host `localhost`, only the same machine, container or pod reaches it.
 
 | Bound | Value |
 |-------|-------|
@@ -113,16 +121,16 @@ The [Metric Reference](/perennial/observability/metric-reference/) lists every m
 
 | Group | Metrics |
 |-------|---------|
-| Task attempts | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.run.duration`, `perennial.task.queue.duration`, `perennial.task.slot_wait.duration`, `perennial.task.record.duration`, `perennial.task.retries`, `perennial.task.claims.released` |
+| Task attempts | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.begins.refused`, `perennial.task.run.duration`, `perennial.task.queue.duration`, `perennial.task.slot_wait.duration`, `perennial.task.record.duration`, `perennial.task.retries`, `perennial.task.claims.released` |
 | End path | `perennial.end_path.retries`, `perennial.end_path.held_bytes`, `perennial.end_path.held_ends`, `perennial.end_path.held_ends.refused`, `perennial.end_path.span_ended` |
-| Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures` |
-| Workflows | `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals` |
-| Schedules and relay | `perennial.schedule.fires.refused`, `perennial.relay.commands`, `perennial.held_calls.refused` |
+| Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures`, `perennial.recovery.runs.waiting_for_partition`, `perennial.tasks.not_shared` |
+| Workflows | `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.begins.refused`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals` |
+| Schedules and relay | `perennial.schedule.fires.refused`, `perennial.schedule.fires.deferred`, `perennial.relay.commands`, `perennial.held_calls.refused` |
 | Children and seats | `perennial.worker.children.started`, `perennial.worker.children.replaced`, `perennial.worker.child.boot.duration`, `perennial.worker.seats`, `perennial.worker.seats.in_use`, `perennial.worker.slots.down` |
 | Claim loop and database | `perennial.worker.claim.passes`, `perennial.worker.beats.failed`, `perennial.worker.listener.events`, `perennial.db.pool.oversized_evictions` |
 | Memory | `perennial.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |
 | Feed | `perennial.feed.events`, `perennial.feed.sequencer.groups`, `perennial.feed.sequencer.stalled_for`, `perennial.feed.pending.groups`, `perennial.runs.ended` |
-| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age` |
+| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age`, `perennial.retention.clock.not_counted` |
 | Telemetry | `perennial.telemetry.events.dropped`, `perennial.telemetry.series.dropped`, `perennial.telemetry.handler.errors`, `perennial.telemetry.handler.dropped` |
 | Identity | `perennial.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
 

@@ -39,8 +39,10 @@ import {
   type GraphDefinition,
   type PlainDate,
   type PlainTime,
+  RunDeadline,
   type TaskDefinition,
   type Uuid,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 import type { NodeOutcome } from "../../../../perennial/src/sets.ts";
 
@@ -56,7 +58,7 @@ import {
 
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
 
-/** The registered limit of the scenario. The setting allows 1 KiB to 256 MiB; 64 KiB is far above every record of the
+/** The registered limit of the scenario. The setting allows 1 KiB to 255 MiB; 64 KiB is far above every record of the
  * scenario (about 2 KiB) and small enough that a value near the limit is a few tens of KiB. */
 export const NEAR_LIMIT_MARGIN_BYTES = 1024;
 
@@ -521,7 +523,7 @@ export function program(): Program {
     input: EchoSchema,
     output: EchoSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -546,7 +548,7 @@ export function program(): Program {
     output: h.object({ customerId: h.uuid() }),
     errors: [DataRejected],
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -581,7 +583,7 @@ export function program(): Program {
     input: h.object({ blob: h.string() }),
     output: h.object({ blob: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -605,7 +607,7 @@ export function program(): Program {
     input: h.object({ echo: EchoSchema, reject: h.object({ customer: CustomerSchema }) }),
     output: h.object({ echoed: EchoSchema, rejection: DataRejectedDataSchema }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -615,7 +617,7 @@ export function program(): Program {
     input: h.object({ blob: h.string() }),
     output: h.object({ blob: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -917,7 +919,7 @@ export function program(): Program {
       inflateTextBody,
     ],
     workflows: [echoAllBody, rejectFlowBody, blobSessionBody, customerImportBody, blobRelayBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   cached = {

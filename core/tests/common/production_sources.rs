@@ -28,7 +28,9 @@ pub struct WithoutTestItems {
 
 fn is_cfg_test(attribute: &str) -> bool {
     let compact: String = attribute.chars().filter(|ch| !ch.is_whitespace()).collect();
-    compact == "cfg(test)" || compact.starts_with("cfg(all(test,")
+    compact == "cfg(test)"
+        || compact == "cfg(any(test,feature=\"test-support\"))"
+        || compact.starts_with("cfg(all(test,")
 }
 
 fn path_attribute(attribute: &str) -> Option<String> {
@@ -143,7 +145,7 @@ pub fn without_test_items(stream: TokenStream, file: &Path) -> WithoutTestItems 
 }
 
 /// Every production module file under `src_dir`. The folders `sql_tests` and
-/// `test_support` hold no production code.
+/// the folders whose name ends with `test_support` hold no production code.
 pub fn production_sources(src_dir: &Path) -> Vec<ProductionSource> {
     let mut queue = vec![src_dir.join("lib.rs")];
     let mut visited = BTreeSet::new();
@@ -157,7 +159,8 @@ pub fn production_sources(src_dir: &Path) -> Vec<ProductionSource> {
             .expect("a module file is under src/")
             .to_string_lossy()
             .replace('\\', "/");
-        if relative.starts_with("sql_tests/") || relative.starts_with("test_support/") {
+        let folder = relative.split('/').next().unwrap_or_default();
+        if folder == "sql_tests" || folder.ends_with("test_support") {
             continue;
         }
         let source = fs::read_to_string(&file)

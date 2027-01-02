@@ -14,20 +14,19 @@
 )]
 
 use std::ffi::OsString;
-use std::io::{self, Write};
-use std::mem::ManuallyDrop;
+use std::io;
 use std::num::NonZeroUsize;
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use perennial_core::host::{
     child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts,
     ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LoopSpanDefect,
-    CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LeaseEndLog,
+    LoopSpanDefect, CHILD_MODE_ARGUMENT,
 };
 use perennial_core::process_exit::{ExitDrain, ProcessExit};
+use perennial_core::telemetry::logs::write_line;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -36,10 +35,13 @@ use uuid::Uuid;
 use crate::app_code::{
     add_py_notice_handler, parse_app_code, parse_child_start_hooks, EventLoopSlot,
 };
+use crate::bridge::completion_queue::LoopArrivals;
 use crate::client::CoreClient;
 use crate::logging::{self, set_record_output, RecordOutput};
+use crate::loop_turns::give_turns_to_answers;
 use crate::parse_config::req_list;
 use crate::process_core::{pure_call_refusal, CallRefusal};
+use crate::thread_state::attach;
 
 fn span_err(err: LoopSpanDefect) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
@@ -55,7 +57,7 @@ impl PyLoopProgram {
     /// What `call` gives for the object. An exception goes to
     /// `sys.unraisablehook`: a question about the loop never ends the child.
     fn ask<T>(&self, call: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Option<T> {
-        Python::try_attach(|py| {
+        attach(|py| {
             let object = self.object.bind(py);
             match call(object) {
                 Ok(answer) => Some(answer),
@@ -84,33 +86,53 @@ impl HostLoopProgram for PyLoopProgram {
     }
 }
 
-/// Event loop watchdog handle driven from the Python child's `asyncio` loop.
+/// The `asyncio` loop of a Python child, as the core sees it: its watch, which the
+/// loop drives, and the way of the bodies to it.
 #[pyclass(module = "perennial._core", frozen)]
 pub struct CoreHostLoop {
     inner: Arc<HostLoop>,
+    /// `None` without a program: the core starts nothing on the loop.
+    arrivals: Option<LoopArrivals>,
 }
 
 impl CoreHostLoop {
     pub fn inner(&self) -> Arc<HostLoop> {
         Arc::clone(&self.inner)
     }
+
+    /// The slot of the bodies that run on this loop.
+    fn slot(&self) -> EventLoopSlot {
+        EventLoopSlot::watched(self.inner(), self.arrivals.clone())
+    }
 }
 
 #[pymethods]
 impl CoreHostLoop {
-    /// The loop of `program`, an object with the methods
-    /// `set_executor_threads(threads)` and `place()`. With no `program` the
-    /// core asks nothing about the loop.
+    /// The loop `program.event_loop`. `program` also has the methods
+    /// `set_executor_threads(threads)` and `place()`. Call it on the thread that
+    /// will run the loop, before the loop runs: the queue of the loop opens here,
+    /// and only that thread may add a reader to a loop. With no `program` the core
+    /// asks nothing about the loop.
+    ///
+    /// Errors: as [`LoopArrivals::of`].
     #[new]
     #[pyo3(signature = (program=None))]
-    fn new(program: Option<Py<PyAny>>) -> Self {
-        let inner = match program {
-            Some(object) => HostLoop::of_program(Arc::new(PyLoopProgram { object })),
-            None => HostLoop::new(),
+    fn new(program: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let Some(program) = program else {
+            return Ok(Self {
+                inner: Arc::new(HostLoop::new()),
+                arrivals: None,
+            });
         };
-        Self {
-            inner: Arc::new(inner),
-        }
+        let event_loop = program.getattr("event_loop")?;
+        give_turns_to_answers(&event_loop)?;
+        let asked = PyLoopProgram {
+            object: program.clone().unbind(),
+        };
+        Ok(Self {
+            inner: Arc::new(HostLoop::of_program(Arc::new(asked))),
+            arrivals: Some(LoopArrivals::of(&event_loop)?),
+        })
     }
 
     fn turned(&self) -> PyResult<()> {
@@ -204,28 +226,37 @@ fn start_child_log(output: RecordOutput) {
                 tracing::dispatcher::set_global_default(log.dispatch().clone());
         }
         Err(failure) => {
-            let _write_failure_ignored = writeln!(
-                std::io::stderr(),
-                "perennial: the log forwarder of this child could not start: {}",
-                failure.cause
+            let _write_failure_ignored = write_line(
+                &mut std::io::stderr(),
+                format!(
+                    "perennial: the log forwarder of this child could not start: {}",
+                    failure.cause
+                ),
             );
         }
     }
 }
 
+/// The lowest number of the duplicate of the socket: above the standard
+/// streams, as `std` duplicates a descriptor.
+const FIRST_DUPLICATE_DESCRIPTOR: RawFd = libc::STDERR_FILENO + 1;
+
 /// A close-on-exec duplicate of the socket `socket_fd` to the worker. The
 /// socket stays open until the duplicate is dropped too.
 ///
-/// Failure exits: the `io::Error` of a number that is no open descriptor, and
-/// of a duplicate that the OS refuses. `socket_fd` stays as it was.
-fn hold_socket(socket_fd: RawFd) -> io::Result<UnixStream> {
-    if socket_fd < 0 {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+/// Failure exits: the `io::Error` of a number that is no open descriptor
+/// (`EBADF`, also for a negative number), and of a duplicate that the OS
+/// refuses (for example `EMFILE`). `socket_fd` stays as it was.
+fn hold_socket(socket_fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl with integer arguments; a number with no open descriptor
+    // gives EBADF, so the number from Python needs no other check.
+    let duplicate =
+        unsafe { libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, FIRST_DUPLICATE_DESCRIPTOR) };
+    if duplicate < 0 {
+        return Err(io::Error::last_os_error());
     }
-    // SAFETY: the worker gave this process the descriptor of its socket. The
-    // stream only borrows it: `ManuallyDrop` never closes it.
-    let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(socket_fd) });
-    socket.try_clone()
+    // SAFETY: fcntl gave a new descriptor (not negative, checked above) that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
@@ -250,7 +281,7 @@ pub fn serve_child_blocking(
     let client = client.get().client();
     let output = RecordOutput::of_format(client.log_format());
     let child_args = build_child_args(socket_fd, worker_pid)?;
-    let loop_slot = EventLoopSlot::watched(host_loop.get().inner());
+    let loop_slot = host_loop.get().slot();
     let code_parts = parse_app_code(py, code, &loop_slot)?;
     let handler_start_hook = parse_child_start_hooks(&req_list(code, "child_start")?, &loop_slot)?;
     let handlers = parse_notice_handlers(notice_handlers)?;
@@ -261,6 +292,7 @@ pub fn serve_child_blocking(
         host: ChildHostFacts {
             hostname: host_name,
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: LeaseEndLog::StandardError(client.log_format()),
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers,
@@ -281,7 +313,12 @@ pub fn serve_child_blocking(
     // open has nothing to keep: the host names it.
     let held_socket = hold_socket(socket_fd).ok();
     let exit = py.detach(move || {
-        let exit = run_child_host(child_app, child_args);
+        // SAFETY: the child program of the Python package calls
+        // `serve_child_blocking` once, with the socket number and the worker pid
+        // of its own arguments, which the supervisor wrote. The package makes no
+        // Python object of that number; `held_socket` is a duplicate with a
+        // number of its own.
+        let exit = unsafe { run_child_host(child_app, child_args) };
         // The caller ends the process with `os._exit`: the last records, such
         // as the cause of a start hook that failed, reach their output first.
         logging::drain_before_exit();
@@ -293,6 +330,7 @@ pub fn serve_child_blocking(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     use perennial_core::text_forms::TaskRunIdText;
@@ -372,6 +410,10 @@ mod tests {
 
         let (child, mut worker) = UnixStream::pair().expect("a socket pair");
         let held = hold_socket(child.as_raw_fd()).expect("the socket is open");
+        assert!(held.as_raw_fd() > libc::STDERR_FILENO);
+        // SAFETY: fcntl with integer arguments on a descriptor that `held` owns.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{flags}");
         drop(child);
         worker
             .set_read_timeout(Some(Duration::from_millis(50)))
@@ -386,10 +428,18 @@ mod tests {
         assert_eq!(worker.read(&mut byte).expect("the end of the socket"), 0);
     }
 
+    /// A number from Python that names no open descriptor is refused by the
+    /// OS: the bridge makes no file object of it.
     #[test]
     fn a_number_that_is_no_open_descriptor_gives_no_held_socket() {
-        assert!(hold_socket(-1).is_err());
-        assert!(hold_socket(RawFd::MAX).is_err());
+        for number in [-1, RawFd::MAX] {
+            let refused = hold_socket(number).expect_err("no descriptor has this number");
+            assert_eq!(
+                refused.raw_os_error(),
+                Some(libc::EBADF),
+                "{number}: {refused}"
+            );
+        }
     }
 
     /// The environment variable that marks the TEXT child log test in its

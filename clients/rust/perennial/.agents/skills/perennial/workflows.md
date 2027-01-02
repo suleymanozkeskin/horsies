@@ -142,7 +142,7 @@ Rules of a graph:
 
 - Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::NoDeadline` is a written choice; a workflow with a `WhenFull::Wait` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`) and one check input. `GraphSpec::new(execution, deadline, check_input)` takes them. `.check_input(..)` adds more (1 to 100 in all).
   `perennial::check` runs the builder on each check input and validates the graph, with no database.
-- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
+- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and no check sees it. It returns `g.end(..)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
@@ -166,6 +166,10 @@ Rules of a graph:
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input)` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The compile-time scan reads the body of `run` only, and no helper.
+Give a helper the value from `ctx`: `make_invoice(&order, ctx.now().await)`, not `Utc::now()` inside `make_invoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops().replay_test(max_runs)` finds such open runs before a deploy.
 The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. A `HashSet` or a `HashMap` gives its entries in another order at each replay, so the replay quarantines the run with `STEP_INPUT_CHANGED`. The same holds for the value of a child, a send, a start, a signal, a publish and a reply.
 A keyed call compares the JSON text too: use ordered collections in the input of a keyed send or start, and in the payload of a signal with a dedup key. A task output and a value of `ctx.record` are not compared.
 `#[perennial::workflow]` scans the body at compile time and gives one compile error per finding (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others).
@@ -233,6 +237,8 @@ Rules of a durable function:
   It compiles when the step declares the error type of the run, or no error (`NoError`). For another error type, match `StepError::Failed(error)` and say what it means for the run.
 - The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
+- A body makes one `ctx` call at a time. A call that comes while another one runs (`tokio::join!`, a spawned task) quarantines the run with `WORKFLOW_CODE_RAISED`. To run steps beside each other, use `ctx.start_step` and `ctx.wait_all`.
+- A `ctx` call with no `InvalidCall` outcome panics when Perennial refuses it, for example a sleep of zero or a step input that serde cannot encode. The run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the panic.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, Perennial stops every step that is still open (a member that lost a `wait_first!` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. A running step gets its stop request in the next wake-up after the run is `Ending`, also after a cancel and at the deadline. A body that returns before that keeps its value, and its step ends `Completed`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 - Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a call on `ctx`. A `HashMap` or a `HashSet` has another order in each process: the replay sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
@@ -284,7 +290,7 @@ wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
 Name with `.other_target(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.other_target` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
+Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`. A refused argument of `ctx.send`, `ctx.start` or `ctx.signal_or_start` is recorded as `InvalidCall` with its code and `field` (for example `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`); the replay gives the same refusal. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
 
 ```rust
 pub struct Double;
@@ -336,7 +342,7 @@ impl DurableFunction for ParallelSizes {
 }
 ```
 
-A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them):
+A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them). The commit of the step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body:
 
 ```rust
 use perennial::{CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask};
@@ -371,10 +377,11 @@ impl DatabaseStepTask for CountSku {
 ```
 
 - List it with `.database_step_task::<CountSku>()`. A durable body runs it with `ctx.run_database_step(CountSku::call(item)).await`.
-- `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
+- `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. One statement answers at most 10,000 rows. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
 - `?` gives back a declared error or the refusal of a call of `tx` (`tx.now().send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
 - A failed statement gives `DatabaseStatementFailed`. Its `cause` is `RefusedByDatabase { sqlstate }`, `ConnectionLost` (the next wake-up runs the body again) or `RefusedByEngine { code }`.
-- A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock, a serialization failure (SQLSTATE class 40) and a lost connection need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now()` and `tx.after_commit()`. A send or a start of `tx.now()` exists if and only if the step commits.
 
 ### Signals
@@ -383,9 +390,18 @@ impl DatabaseStepTask for CountSku {
   `Signal<P, Infallible>` takes no reply. The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
 - Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
   A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`. A payload that serde cannot encode gives an `InvalidCall` with `PAYLOAD_REFUSED`. A signal to a run whose buffer for that name is full gives `NotSignaled` with `SIGNAL_BUFFER_FULL`. Nothing is written; send it again after a wait took one. A run that is ending gives `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`.
-- A signal with a dedup key is a keyed write: it gives `KeyedSignalOutcome`, and its `MaybeKeyedSignaled` is repaired by the same call again or by `app.repeat(maybe)`. Without a dedup key, `MaybeSignaled` is repaired by `app.repeat(maybe)`.
-- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SignaledOpenRun` or `StartedWithSignal`. It does neither, and gives `NotSignaledOrStarted`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`).
-  After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `.dedup_key(text)`, make the same call again instead: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`.
+- A signal with a dedup key is a keyed write: `app.signal` gives a `KeyedSignalOutcome` in place of a `SignalOutcome`.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SignaledOpenRun` or `StartedWithSignal`. It does neither, and gives `NotSignaledOrStarted`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). A refused call stores nothing, so its payload is lost. The window also counts after a failed run. When the next signal after an end must start a new run, give `Once::keep(key, Duration::ZERO)`. Of these three codes, only `KEY_RUN_ENDING` is then left: it is short, so make the call again. With `Duration::ZERO`, send the signal with no `.dedup_key`. Then `app.repeat(maybe)` repairs a lost reply. With a dedup key the repair is the same call again, and after the end of the run that call starts a new run with the signal once more.
+
+  The repair of a lost reply:
+
+  | Call | Outcome | Repair |
+  |---|---|---|
+  | `app.signal(&run, S.with(p))` | `MaybeSignaled` | `app.repeat(maybe)` only |
+  | `app.signal(&run, S.with(p).dedup_key(k))` | `MaybeKeyedSignaled` | The same call again, or `app.repeat(maybe)` |
+  | `app.signal_or_start(call, key, S.with(p))` | `MaybeSignaledOrStarted` | `app.repeat(maybe)` only |
+  | `app.signal_or_start(call, key, S.with(p).dedup_key(k))` | `MaybeSignaledOrStarted` | The same call again only. After an applied first call it answers `SignaledOpenRun` with `SignalDelivery::Duplicate`. |
+
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
   The answer is `Ok` with `ReplyWaitAnswer::Replied(value)`, `ReplyNotComing(..)` (the run ended and will not reply) or `StillOpen(..)`, or `Err(reason)`. A receiving run that is not in the database gives the reason `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention`.
@@ -406,6 +422,7 @@ Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a s
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `app.ops().check_live()` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(&run, version, reason)` moves an open durable-function run to another version. A graph run has no version move. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.
+A move to a version that no worker registered gives a `DeployError` with `WORKFLOW_VERSION_NOT_REGISTERED`, also from `ctx.move_to_version`. A later call works after a worker registered it.
 
 ```rust
 use perennial::Patch;
@@ -438,6 +455,12 @@ impl DurableFunction for PricedFlow {
 `.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
 with `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`.
 A hook target is a queued task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read them with `app.end_hooks(&run)`.
+
+A plain task has no end hook. Three ways to follow its end:
+
+- For each end, also a timeout, a cancel and used-up retries: make it the one step (`ctx.run_step(..)`) of a durable function with an end hook. Retry, timeout and queue stay on the task. Start it with `app.start`, not with `app.send`. Perennial stores the run of the hook in the transaction that ends the run. A quarantined run has not ended, so its hook has not started.
+- For many tasks with the same follow-up, which can come a little later: read `TaskRunEvent::Ended` from the event feed (see `monitoring.md`). It has the run id and not the input, so store the run id in your row. The feed can give an event again.
+- For a state that you only show: store the run id in your row and read `app.state(&run)`.
 
 ```rust
 use perennial::{EndHook, RunEndHookInput};
@@ -507,8 +530,66 @@ impl Graph for WrappedOrder {
 }
 ```
 
-A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
-`check` refuses three things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
+### One run per entity in a graph
+
+A child node takes no key. Choose by what each graph needs:
+
+| Need | Pattern |
+|---|---|
+| At most one open run per entity, and each graph gets its own run | A run limit per key on the child: `RunLimit::new("per_basket", 1, WhenFull::Wait).per_key("basket_id")`. The node waits in line. The child needs a finite deadline. |
+| At most one open run, and skip when one is open | The same with `WhenFull::Refuse`. The node then ends failed with `RUN_LIMIT_FULL`: the join must accept an ended node (`.ended(&node)`). |
+| Join the run that is open, and take its result | A small durable function as the child node: it starts the work with a key and waits for its end. |
+
+The limit counts every open run of the definition: children of each graph, starts and schedule fires. The key is an input field that the builder knows, not the output of another node (`RUN_LIMIT_KEY_IS_NODE_REFERENCE`).
+
+```rust
+use perennial::{BoundedWaitAnswer, ChangeOf, KeyedStarted, Once, RunEndAnswer};
+
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
+pub enum SharedTotalsFailed {
+    #[perennial(code = "SHARED_TOTALS_FAILED")]
+    NoResult { cause: String },
+}
+
+pub struct SharedTotals;
+
+#[perennial::workflow]
+impl DurableFunction for SharedTotals {
+    const NAME: &'static str = "shared_totals";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+    type Error = SharedTotalsFailed;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(7_200)).other_target(BasketTotals::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<SharedTotalsFailed>> {
+        // Zero: the key is free again when the shared run ends.
+        let key = Once::keep(input.skus.join(","), Duration::ZERO);
+        let totals = match ctx.start_keyed(BasketTotals::call(input), key).await? {
+            KeyedStarted::Started(started) => started.run,
+            KeyedStarted::AlreadyStarted(already) => already.run,
+            KeyedStarted::KeyConflict(conflict) => {
+                return Err(SharedTotalsFailed::NoResult { cause: format!("another input: {}", conflict.run.id()) }.into());
+            }
+        };
+        match ctx.wait(ChangeOf::end(&totals), Duration::from_secs(3_600)).await {
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(total)))) => Ok(total),
+            other => Err(SharedTotalsFailed::NoResult { cause: format!("{other:?}") }.into()),
+        }
+    }
+}
+```
+
+In each graph: `g.child("totals", SharedTotals::child_call(input))`.
+
+- The shared run is no child: a cancel or the end of a graph does not stop it.
+- The same key needs the same input, else the answer is a key conflict. So the input holds the entity, and nothing of the graph that asks.
+
+A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). In the input of a later node, its outcome has the type `NodeOutcomeValue<T, E, GraphNodeEndReason>`. A child runs the version of its type, and it has the retention of the root run of its tree.
+`check` refuses four things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle. `END_HOOK_CYCLE`: an end hook of a run or of a graph node starts a workflow that leads back to its own workflow, also through a child node of a graph. A target that a durable function may start at run time makes no such cycle.
 A step, child or node call that picks its target at run time lists the candidates in the argument of the call: `ctx.run_step(picked.among([TaskA::definition(), TaskB::definition()]))`, also in `g.task` and `g.child`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `.other_target`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`). `.other_target(Definition::definition())` is for calls that the scan cannot see: a context or a builder that goes to a helper needs one for every target, also when the calls in the helper have an `.among`. The wait edges are the named targets, `.among` and `.other_target`.
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.other_target` too. `check` refuses a body with no `.other_target` at all, and a call that writes a definition that no `.other_target` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.
@@ -539,15 +620,15 @@ pub async fn start_and_approve(app: &Client) -> Result<i64, String> {
 }
 ```
 
-- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`
-  (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`). A lost reply of a batch start gives `MaybeBatchStarted`, repaired only with `app.repeat(maybe)`; with keys `MaybeKeyedBatchStarted`, repaired by the same call again or by `app.repeat(maybe)`. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)`, `.retention(..)`. `.retention(..)` must be one that a registered definition uses. Another one gives `NotStarted` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
+- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`. `.deadline(length)` of a start and of a child call takes a `Duration`; with no call, the run has the deadline of its version. Only a definition can say `RunDeadline::NoDeadline`
+  (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`). A lost reply of a batch start gives `MaybeBatchStarted`, repaired only with `app.repeat(maybe)`; with keys `MaybeKeyedBatchStarted`, repaired by the same call again or by `app.repeat(maybe)`. The window of a key also counts after a failed run: see "Keyed send" in `tasks.md`. Options are builder calls on the call: `.deadline(..)`, `.delay(..)`, `.priority(n)`, `.retention(..)`. `.retention(..)` must be one that a registered definition uses. Another one gives `NotStarted` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`.
   A graph run adds `EndJoinNotMet` to the `NotCompleted` reasons.
 - Commands: `app.pause(&run, reason)`, `app.resume`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`,
   `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)`, `app.move_to_version(&run, version, reason)`.
   `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. A pause lets running steps finish.
   `request_end` gives `RequestEndOutcome::EndRequestRecorded` or `EarlierEndRequestKept` (each with `window_ends_at`), and `move_to_version` gives `VersionMoveOutcome::VersionMoveRecorded`, in place of `Applied` and `AlreadyInTargetState`.
-  Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
+  Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel. When it was quarantined while it was ending, it also takes `unblock`.
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
 
 ## Run it on the test runtime
@@ -569,6 +650,7 @@ pub fn workflow_definitions() -> Definitions {
         .durable_function::<ParallelSizes>()
         .durable_function::<AuditedFlow>()
         .durable_function::<PricedFlow>()
+        .durable_function::<SharedTotals>()
 }
 
 pub async fn run_workflow_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -622,6 +704,21 @@ pub async fn run_workflow_example(database_url: &str) -> Result<(), Box<dyn std:
             return Err("the parallel run is still open".into());
         };
         assert_eq!(total, 10);
+
+        // two runs of `SharedTotals` share one run of `BasketTotals`
+        let shared = Basket { skus: vec!["a".to_owned(), "bbb".to_owned()] };
+        let calls = vec![SharedTotals::call(shared.clone()), SharedTotals::call(shared)];
+        let batch = match app.start_batch(calls).await {
+            perennial::BatchStartOutcome::BatchStarted(batch) => batch,
+            other => return Err(format!("expected BatchStarted, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        for started in &batch.answers {
+            let WaitAnswer::Completed(total) = app.wait(&started.run, Duration::ZERO).await? else {
+                return Err("a shared run is still open".into());
+            };
+            assert_eq!(total, 4);
+        }
 
         // an end hook and a patch
         let audited_run = match app.start(AuditedFlow::call(Basket { skus: vec!["a".to_owned()] })).await {

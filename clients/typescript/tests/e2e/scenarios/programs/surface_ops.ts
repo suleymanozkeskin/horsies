@@ -24,6 +24,7 @@ import {
   Duration,
   Once,
   Retry,
+  RunDeadline,
   WorkflowRunId,
   QuarantineId,
   defineDurableFunction,
@@ -317,7 +318,7 @@ export function program(): Program {
     input: labelSchema,
     output: originSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -340,7 +341,7 @@ export function program(): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -358,7 +359,7 @@ export function program(): Program {
     input: labelSchema,
     output: versionedSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Go],
   });
@@ -379,7 +380,7 @@ export function program(): Program {
     input: labelSchema,
     output: versionedSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Go],
   });
@@ -400,7 +401,7 @@ export function program(): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -416,7 +417,7 @@ export function program(): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Go],
     published: [PUB],
@@ -459,7 +460,7 @@ export function program(): Program {
     input: h.object({ label: h.string(), fail_run_id: h.string(), graph_run_id: h.string() }),
     output: flowSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [surfaceEcho, surfaceGraph, surfaceVersioned1, surfaceVersioned2],
   });
@@ -588,7 +589,7 @@ export function program(): Program {
     }),
     output: adminOutSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [surfaceQuarantine, surfaceVersioned1, surfaceVersioned2],
   });

@@ -13,6 +13,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   SchedulePattern,
   TestRuntime,
 } from "../../perennial/src/index.ts";
@@ -100,7 +101,7 @@ test("the calls of the test runtime refuse an unknown key", async () => {
   });
 });
 
-const fan = defineGraph({ name: "keys_fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+const fan = defineGraph({ name: "keys_fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
 test("a builder call with an unknown key fails the check and names the node and the key", () => {
   const body = implement(fan, {

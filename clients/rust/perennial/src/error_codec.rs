@@ -495,95 +495,107 @@ macro_rules! end_arm_to_wire {
 
 macro_rules! end_arm_from_wire {
     ($set:ident, BuiltInFailure, $w:expr) => {
-        if let $crate::error_codec::EndWire::BuiltInFailure {
-            cause,
-            detail,
-            ended_at,
-        } = $w
-        {
-            let cause = $crate::error_codec::narrow_code(cause)?;
-            return Ok($set::BuiltInFailure(BuiltInFailure {
-                code: cause,
-                ended_at,
-                subject: $crate::error_codec::wire_subject(),
+        match $w {
+            $crate::error_codec::EndWire::BuiltInFailure {
+                cause,
                 detail,
-            }));
+                ended_at,
+            } => Ok($crate::error_codec::narrow_code(cause).map(|code| {
+                $set::BuiltInFailure(BuiltInFailure {
+                    code,
+                    ended_at,
+                    subject: $crate::error_codec::wire_subject(),
+                    detail,
+                })
+            })),
+            other => Err(other),
         }
     };
     ($set:ident, FailedOutcomeReturned, $w:expr) => {
-        if let $crate::error_codec::EndWire::FailedOutcomeReturned {
-            cause,
-            detail,
-            ended_at,
-        } = $w
-        {
-            return Ok($set::FailedOutcomeReturned(FailedOutcomeReturned {
+        match $w {
+            $crate::error_codec::EndWire::FailedOutcomeReturned {
+                cause,
+                detail,
+                ended_at,
+            } => Ok(Ok($set::FailedOutcomeReturned(FailedOutcomeReturned {
                 cause: Box::new(cause),
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail,
-            }));
+            }))),
+            other => Err(other),
         }
     };
     ($set:ident, Cancelled, $w:expr) => {
-        if let $crate::error_codec::EndWire::Cancelled { cause, ended_at } = $w {
-            let cause = $crate::error_codec::narrow_code(cause)?;
-            return Ok($set::Cancelled(Cancelled {
-                code: cause,
-                ended_at,
-                subject: $crate::error_codec::wire_subject(),
-                detail: String::new(),
-            }));
+        match $w {
+            $crate::error_codec::EndWire::Cancelled { cause, ended_at } => {
+                Ok($crate::error_codec::narrow_code(cause).map(|code| {
+                    $set::Cancelled(Cancelled {
+                        code,
+                        ended_at,
+                        subject: $crate::error_codec::wire_subject(),
+                        detail: String::new(),
+                    })
+                }))
+            }
+            other => Err(other),
         }
     };
     ($set:ident, DeadlinePassed, $w:expr) => {
-        if let $crate::error_codec::EndWire::DeadlinePassed { cause, ended_at } = $w {
-            let cause = $crate::error_codec::narrow_code(cause)?;
-            return Ok($set::DeadlinePassed(DeadlinePassed {
-                code: cause,
-                ended_at,
-                subject: $crate::error_codec::wire_subject(),
-                detail: String::new(),
-            }));
+        match $w {
+            $crate::error_codec::EndWire::DeadlinePassed { cause, ended_at } => {
+                Ok($crate::error_codec::narrow_code(cause).map(|code| {
+                    $set::DeadlinePassed(DeadlinePassed {
+                        code,
+                        ended_at,
+                        subject: $crate::error_codec::wire_subject(),
+                        detail: String::new(),
+                    })
+                }))
+            }
+            other => Err(other),
         }
     };
     ($set:ident, EndJoinNotMet, $w:expr) => {
-        if let $crate::error_codec::EndWire::EndJoinNotMet {
-            not_completed,
-            total,
-            ended_at,
-        } = $w
-        {
-            return Ok($set::EndJoinNotMet(EndJoinNotMet {
+        match $w {
+            $crate::error_codec::EndWire::EndJoinNotMet {
+                not_completed,
+                total,
+                ended_at,
+            } => Ok(Ok($set::EndJoinNotMet(EndJoinNotMet {
                 not_completed,
                 total,
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail: String::new(),
-            }));
+            }))),
+            other => Err(other),
         }
     };
     ($set:ident, NodeSkipped, $w:expr) => {
-        if let $crate::error_codec::EndWire::NodeSkipped { node } = $w {
-            return Ok($set::NodeSkipped(NodeSkipped {
-                node,
-                subject: $crate::error_codec::wire_subject(),
-                detail: String::new(),
-            }));
+        match $w {
+            $crate::error_codec::EndWire::NodeSkipped { node } => {
+                Ok(Ok($set::NodeSkipped(NodeSkipped {
+                    node,
+                    subject: $crate::error_codec::wire_subject(),
+                    detail: String::new(),
+                })))
+            }
+            other => Err(other),
         }
     };
     ($set:ident, ChildStepKeptRunning, $w:expr) => {
-        if let $crate::error_codec::EndWire::ChildStepKeptRunning {
-            child,
-            parent_ended_at,
-        } = $w
-        {
-            return Ok($set::ChildStepKeptRunning(ChildStepKeptRunning {
+        match $w {
+            $crate::error_codec::EndWire::ChildStepKeptRunning {
+                child,
+                parent_ended_at,
+            } => Ok(Ok($set::ChildStepKeptRunning(ChildStepKeptRunning {
                 child,
                 parent_ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail: String::new(),
-            }));
+            }))),
+            other => Err(other),
         }
     };
 }
@@ -596,8 +608,11 @@ macro_rules! end_reason_wire {
             fn to_wire(&self) -> $crate::error_codec::EndWire {
                 match self { $($set::$variant(reason) => $crate::error_codec::end_arm_to_wire!($variant, reason),)* }
             }
-            fn from_wire(wire: $crate::error_codec::EndWire) -> Result<$set, String> {
-                $($crate::error_codec::end_arm_from_wire!($set, $variant, wire.clone());)*
+            fn from_wire(mut wire: $crate::error_codec::EndWire) -> Result<$set, String> {
+                $(wire = match $crate::error_codec::end_arm_from_wire!($set, $variant, wire) {
+                    Ok(matched) => return matched,
+                    Err(other) => other,
+                };)*
                 Err($crate::error_codec::outside(stringify!($set), &wire))
             }
             fn read_by(mut self, call: $crate::CallName) -> $set {

@@ -443,7 +443,8 @@ pub enum SignaledOrStarted<W, R> {
 }
 
 /// `signal_or_start` may have committed. `run`: the run that a start would make. `reason.retry()`: `SameCallAgain` with a
-/// dedup key: the same call again is safe, and a signal that was written answers `SignalDelivery::Duplicate`.
+/// dedup key: the same call again is safe while the key names the run, and a signal that was written answers
+/// `SignalDelivery::Duplicate`.
 /// `OnlyAsRepeat` without one: `repeat` repairs it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -528,7 +529,8 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 /// MaybeSent}`.
 ///
 /// `repeat` is the only repair of a send, a batch send, a start, a batch start, a signal, a `signal_or_start` and a rerun with no key
-/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`) is repaired by `repeat` or by the same call again; its repeat can
+/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`) is repaired by `repeat` or by the same call again. A
+/// `signal_or_start` whose signal has a dedup key is repaired only by the same call again. The repeat of a keyed write can
 /// also answer `AlreadySent`, `AlreadyStarted` or `AlreadyRerun` and `KeyConflict`. `MaybeApplied`, `MaybeScheduleCreated`,
 /// and `MaybeFired` are not `Repeatable`.
 pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
@@ -1857,6 +1859,22 @@ impl fmt::Display for WorkerStopCause {
 pub struct WorkerStopped {
     pub cause: WorkerStopCause,
     pub stopped_at: Timestamp,
+}
+
+/// What the close of a client found. A close that comes while another client of the same connections closes waits for
+/// the end of that close and gives the same outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOutcome {
+    /// The client made no call that needs the database, so there was no connection to close.
+    NeverConnected,
+    /// The client was closed before, through another client that shares its connections.
+    AlreadyClosed,
+    /// The connections are closed. Every call in flight that writes ended before.
+    Closed,
+    /// The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows
+    /// whether they committed: read the state of their runs before you make them again. The client logs this as a
+    /// warning.
+    ClosedWithWritesUnfinished { unfinished: usize },
 }
 
 /// The name of every outcome of every call, for a log line or a metric label. `text()` gives the stable text

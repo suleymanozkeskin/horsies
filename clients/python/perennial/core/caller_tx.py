@@ -13,19 +13,62 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any, Final, Literal, Protocol, cast, final
+from typing import Any, Final, Literal, Protocol, TypeIs, cast, final
 
 import perennial._core as _core
 from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCallCode, ReasonSubject
+from perennial.core.run_limit_key import INT64_MAXIMUM, INT64_MINIMUM
 from perennial.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
+# Engine tuning: the number of SQL texts whose driver form stays kept. A text past it is translated again for each call;
+# no answer changes, because the driver form depends only on the text.
+_SQL_CACHE_LIMIT: Final[int] = 256
+_PSYCOPG_SQL_CACHE: Final[dict[str, str]] = {}
+# SAFETY: each value is the `sqlalchemy.text` clause of its key; sqlalchemy is an optional dependency, so its type is not imported here.
+_SA_TEXT_CACHE: Final[dict[str, object]] = {}
+_sa_text_fn: Callable[[str], object] | None = None
 
 
 def _translate_dollar_to_psycopg(sql: str) -> str:
     """Convert PostgreSQL `$1`, `$2`, ... placeholders to psycopg `%(p1)s`, `%(p2)s` placeholders."""
     escaped = sql.replace('%', '%%')
     return _DOLLAR_PARAM_RE.sub(r'%(p\1)s', escaped)
+
+
+def _psycopg_sql(sql: str) -> str:
+    cached = _PSYCOPG_SQL_CACHE.get(sql)
+    if cached is not None:
+        return cached
+    translated = _translate_dollar_to_psycopg(sql)
+    if len(_PSYCOPG_SQL_CACHE) < _SQL_CACHE_LIMIT:
+        _PSYCOPG_SQL_CACHE[sql] = translated
+    return translated
+
+
+def _sqlalchemy_text(named_sql: str) -> object:
+    global _sa_text_fn
+    cached = _SA_TEXT_CACHE.get(named_sql)
+    if cached is not None:
+        return cached
+    if _sa_text_fn is None:
+        sa_mod: Any = importlib.import_module('sqlalchemy')
+        # SAFETY: `sqlalchemy.text` takes one SQL text and returns its clause.
+        _sa_text_fn = cast('Callable[[str], object]', sa_mod.text)
+    clause = _sa_text_fn(named_sql)
+    if len(_SA_TEXT_CACHE) < _SQL_CACHE_LIMIT:
+        _SA_TEXT_CACHE[named_sql] = clause
+    return clause
+
+
+# SAFETY: a database cell has the type that the driver gives; only the types that `isinstance` checks below are looked at.
+def _cell_needs_normalize(val: object) -> bool:
+    if isinstance(val, datetime) and val.tzinfo is not None:
+        return True
+    if isinstance(val, list):
+        # SAFETY: `isinstance(val, list)` above; each element is inspected recursively.
+        return any(_cell_needs_normalize(item) for item in cast('list[object]', val))
+    return False
 
 
 # SAFETY: a database cell has the type that the driver gives; only the types that `isinstance` checks below are converted, every other value is returned unchanged.
@@ -38,8 +81,12 @@ def _normalize_cell(val: object) -> object:
     return val
 
 
-def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
-    return [[_normalize_cell(cell) for cell in row] for row in rows]
+def _normalize_rows(rows: Sequence[Sequence[object]]) -> Sequence[Sequence[object]]:
+    for row in rows:
+        for cell in row:
+            if _cell_needs_normalize(cell):
+                return [[_normalize_cell(c) for c in r] for r in rows]
+    return rows
 
 
 type _ConnectionState = Literal['CONNECTION_OPEN', 'CONNECTION_CLOSED', 'CONNECTION_STATE_UNKNOWN']
@@ -182,6 +229,65 @@ _PSYCOPG_IDLE_STATUS: Final[int] = 0
 """`psycopg.pq.TransactionStatus.IDLE`: no transaction is open on the connection."""
 
 
+# SAFETY: `conn` is a connection of psycopg, by the driver kind that the caller of this function read: it has `autocommit` and `info.transaction_status`.
+def _state_of_psycopg(conn: object) -> TransactionState:
+    # SAFETY: the caller read the driver kind: the module of the connection class is psycopg.
+    psycopg_conn = cast('_PsycopgConnection', conn)
+    if psycopg_conn.autocommit and int(psycopg_conn.info.transaction_status) == _PSYCOPG_IDLE_STATUS:
+        return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
+    return TransactionOpen()
+
+
+# SAFETY: `conn` is a connection of asyncpg, by the driver kind that the caller of this function read: it has `is_in_transaction()`.
+def _state_of_asyncpg(conn: object) -> TransactionState:
+    # SAFETY: the caller read the driver kind: the module of the connection class is asyncpg.
+    if cast('_AsyncpgConnection', conn).is_in_transaction():
+        return TransactionOpen()
+    return TransactionNotOpen('the asyncpg connection has no open transaction block')
+
+
+# SAFETY: the driver connection under SQLAlchemy is of any driver; the driver family is read first.
+def _driver_has_open_transaction(driver_conn: object) -> bool:
+    """Whether the driver under a SQLAlchemy connection says that a transaction is open, for example after a `BEGIN` that
+    the caller wrote as text. `False` for a driver that this library does not ask."""
+    match _driver_kind(driver_conn):
+        case 'psycopg_sync' | 'psycopg_async':
+            return isinstance(_state_of_psycopg(driver_conn), TransactionOpen)
+        case 'asyncpg':
+            return isinstance(_state_of_asyncpg(driver_conn), TransactionOpen)
+        case 'sqlalchemy_sync' | 'sqlalchemy_async' | 'generic':
+            return False
+
+
+# SAFETY: `conn` is an object of an async class of SQLAlchemy, by the driver kind that the caller of this function read; its class is checked before a member is used.
+def _sync_connection_of(conn: object) -> object:
+    """The connection that a started `AsyncConnection` runs its statements on, else `None`."""
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    return conn.sync_connection if isinstance(conn, AsyncConnection) else None
+
+
+# SAFETY: `conn` is an object of a class of SQLAlchemy, by the driver kind that the caller of this function read; its class is checked before a member is used.
+def _state_of_sqlalchemy(conn: object, kind: DriverKind) -> TransactionState:
+    """Without autocommit SQLAlchemy begins a transaction with the first statement and keeps it for the caller. In
+    autocommit it begins none, also inside `conn.begin()`."""
+    from sqlalchemy.engine import Connection
+
+    sync_conn = _sync_connection_of(conn) if kind == 'sqlalchemy_async' else conn
+    if not isinstance(sync_conn, Connection) or sync_conn.closed:
+        return TransactionStateUnknown(kind)
+    if sync_conn.invalidated:
+        # A read of `connection` would open a new connection here.
+        return TransactionNotOpen('the SQLAlchemy connection lost its database connection, and its transaction with it')
+    pooled = sync_conn.connection
+    autocommit = getattr(pooled.dbapi_connection, 'autocommit', None)
+    if not isinstance(autocommit, bool):
+        return TransactionStateUnknown(kind)
+    if autocommit and not _driver_has_open_transaction(pooled.driver_connection):
+        return TransactionNotOpen('the SQLAlchemy connection is in autocommit and has no open transaction')
+    return TransactionOpen()
+
+
 # SAFETY: a caller connection is a connection object of any driver; the driver family is read first, and a connection of an unknown family gets `TransactionStateUnknown`.
 def transaction_state_of(conn: object) -> TransactionState:
     """The transaction state of a caller connection, asked of the driver. Does no I/O and changes nothing.
@@ -189,25 +295,20 @@ def transaction_state_of(conn: object) -> TransactionState:
     - psycopg (sync and async): not open when the connection is in autocommit and its transaction status is idle.
       Without autocommit the driver starts a transaction with the first statement and keeps it for the caller.
     - asyncpg: not open when `is_in_transaction()` is false (asyncpg commits each statement outside a transaction block).
-    - SQLAlchemy: the connection begins a transaction itself with the first statement, so a closed transaction does
-      not tell autocommit from not yet begun. Not checked.
-    - Any other connection: not checked.
+    - SQLAlchemy (`Connection` and `AsyncConnection`): not open when the connection under it is in autocommit and its
+      driver has no open transaction, or when the connection is invalidated.
+    - Any other object, an ORM session of SQLAlchemy too: not checked.
     """
     kind = _driver_kind(conn)
-    if kind in ('psycopg_sync', 'psycopg_async'):
-        # SAFETY: the driver kind says the module of the connection class is psycopg: its connection has `autocommit` and `info.transaction_status`.
-        psycopg_conn = cast('_PsycopgConnection', conn)
-        autocommit = psycopg_conn.autocommit
-        status = int(psycopg_conn.info.transaction_status)
-        if autocommit and status == _PSYCOPG_IDLE_STATUS:
-            return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
-        return TransactionOpen()
-    if kind == 'asyncpg':
-        # SAFETY: the driver kind says the module of the connection class is asyncpg: its connection has `is_in_transaction()`.
-        if cast('_AsyncpgConnection', conn).is_in_transaction():
-            return TransactionOpen()
-        return TransactionNotOpen('the asyncpg connection has no open transaction block')
-    return TransactionStateUnknown(kind)
+    match kind:
+        case 'psycopg_sync' | 'psycopg_async':
+            return _state_of_psycopg(conn)
+        case 'asyncpg':
+            return _state_of_asyncpg(conn)
+        case 'sqlalchemy_sync' | 'sqlalchemy_async':
+            return _state_of_sqlalchemy(conn, kind)
+        case 'generic':
+            return TransactionStateUnknown(kind)
 
 
 # SAFETY: a caller connection is a connection object of any driver; it is passed on to `transaction_state_of`, which reads the driver family first.
@@ -251,7 +352,7 @@ class _AffectedRows:
 class _ReturnedRows:
     """A statement that returns rows ran and gave `rows`, with every timezone-aware datetime in UTC."""
 
-    rows: list[list[object]]
+    rows: Sequence[Sequence[object]]
 
 
 type _StatementOutcome = _AffectedRows | _ReturnedRows
@@ -503,7 +604,7 @@ async def _exec_asyncpg(conn: _AsyncpgDriver, statement: _Statement) -> _Stateme
 
 
 async def _exec_psycopg_async(conn: _PsycopgAsyncDriver, statement: _Statement) -> _StatementOutcome:
-    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    pg_sql = _psycopg_sql(statement.sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = await conn.execute(pg_sql, bind_map)
     if statement.shape == 'NO_ROWS':
@@ -512,7 +613,7 @@ async def _exec_psycopg_async(conn: _PsycopgAsyncDriver, statement: _Statement) 
 
 
 def _exec_psycopg_sync(conn: _PsycopgSyncDriver, statement: _Statement) -> _StatementOutcome:
-    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    pg_sql = _psycopg_sql(statement.sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = conn.execute(pg_sql, bind_map)
     if statement.shape == 'NO_ROWS':
@@ -521,20 +622,18 @@ def _exec_psycopg_sync(conn: _PsycopgSyncDriver, statement: _Statement) -> _Stat
 
 
 async def _exec_sqlalchemy_async(conn: _SqlAlchemyAsyncDriver, statement: _Statement) -> _StatementOutcome:
-    sa_mod: Any = importlib.import_module('sqlalchemy')
-    sa_text: Any = sa_mod.text
+    clause = _sqlalchemy_text(statement.named_sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
-    res = await conn.execute(sa_text(statement.named_sql), bind_map)
+    res = await conn.execute(clause, bind_map)
     if statement.shape == 'NO_ROWS':
         return _AffectedRows(_generic_rowcount(res))
     return _ReturnedRows(_normalize_rows(res.fetchall()))
 
 
 def _exec_sqlalchemy_sync(conn: _SqlAlchemySyncDriver, statement: _Statement) -> _StatementOutcome:
-    sa_mod: Any = importlib.import_module('sqlalchemy')
-    sa_text: Any = sa_mod.text
+    clause = _sqlalchemy_text(statement.named_sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
-    res = conn.execute(sa_text(statement.named_sql), bind_map)
+    res = conn.execute(clause, bind_map)
     if statement.shape == 'NO_ROWS':
         return _AffectedRows(_generic_rowcount(res))
     return _ReturnedRows(_normalize_rows(res.fetchall()))
@@ -681,6 +780,11 @@ def _encode_step_param(val: object) -> tuple[str, object]:
     if isinstance(val, bool):
         return ('BOOL', val)
     if isinstance(val, int):
+        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
         return ('INT64', val)
     if isinstance(val, float):
         return ('FLOAT64', val)
@@ -697,20 +801,25 @@ def _encode_step_param(val: object) -> tuple[str, object]:
     if isinstance(val, (dict, list)):
         try:
             return ('JSON', json.dumps(val, separators=(',', ':'), allow_nan=False))
-        except (TypeError, ValueError) as err:
+        # A value nested deeper than `json.dumps` can walk raises `RecursionError`: it is the same refusal.
+        except (TypeError, ValueError, RecursionError) as err:
             raise _refused_statement(f'the JSON parameter cannot be encoded: {err}', StatementRefusalCode.PARAMETER_REFUSED) from err
     raise _refused_statement(f'a parameter has the type {type(val).__name__}', StatementRefusalCode.PARAMETER_REFUSED)
 
 
 # SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only the `('JSON', text)` pair is decoded, every other cell is returned unchanged.
 def _decode_step_cell(cell: object) -> object:
+    return json.loads(cell[1]) if _is_json_step_cell(cell) else cell
+
+
+# SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only a tuple is looked at.
+def _is_json_step_cell(cell: object) -> TypeIs[tuple[str, str]]:
+    """Whether `cell` is the `('JSON', text)` pair of a JSON value."""
     if isinstance(cell, tuple):
-        # SAFETY: `isinstance(cell, tuple)` above; the elements are only compared and indexed.
+        # SAFETY: `isinstance(cell, tuple)` above; the elements are only compared and type-checked.
         tup = cast('tuple[object, ...]', cell)
-        if len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str):
-            return json.loads(tup[1])
-        return tup
-    return cell
+        return len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str)
+    return False
 
 
 # SAFETY: the generated stub of `perennial._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and checks each value's kind before use.
@@ -718,12 +827,23 @@ def _unwrap_step_outcome(outcome: dict[str, object]) -> StatementAnswer:
     kind = required_field(outcome, 'kind', 'database_step.outcome')
     match kind:
         case 'ROWS':
-            # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
-            raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
+            # SAFETY: `step_rows_to_py_with_flag` in bridge/src/durable_context.rs sets `rows` to a tuple of cell tuples when `kind` is `ROWS` (unit mocks may pass lists).
+            raw_rows = required_field(outcome, 'rows', 'database_step.outcome')
             row_count = outcome.get('row_count')
             if row_count is not None and not isinstance(row_count, int):
                 raise PerennialDefect('database_step.outcome', f'core fact broken: the row count is {row_count!r}, not a number')
-            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in raw_rows), row_count)
+            if isinstance(raw_rows, tuple):
+                # SAFETY: `step_rows_to_py_with_flag` builds `tuple[tuple[object, ...], ...]`; when `has_json` is False no cell needs JSON decoding.
+                tuple_rows = cast('tuple[tuple[object, ...], ...]', raw_rows)
+                if outcome.get('has_json') is False:
+                    return StatementAnswer(tuple_rows, row_count)
+                has_json_cell = any(_is_json_step_cell(c) for row in tuple_rows for c in row)
+                if not has_json_cell:
+                    return StatementAnswer(tuple_rows, row_count)
+                return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in tuple_rows), row_count)
+            # SAFETY: fallback for callers/mocks passing a sequence of row sequences.
+            seq_rows = cast('Sequence[Sequence[object]]', raw_rows)
+            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in seq_rows), row_count)
         case 'FAILED':
             msg_value = required_field(outcome, 'message', 'database_step.outcome')
             if not isinstance(msg_value, str):

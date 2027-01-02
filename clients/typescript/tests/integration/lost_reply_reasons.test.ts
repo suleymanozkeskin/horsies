@@ -11,6 +11,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
   RunLimit,
   SchedulePattern,
   TestRuntime,
@@ -58,7 +59,7 @@ const wfDef = defineDurableFunction({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   signals: [Ping],
 });

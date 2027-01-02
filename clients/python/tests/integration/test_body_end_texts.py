@@ -30,14 +30,14 @@ def _raise(which: str) -> Never:
             raise NoText()
 
 
-@perennial.durable_function('end_texts_async', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+@perennial.durable_function('end_texts_async', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK)
 async def raises_async(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     _ = ctx
     _raise(which)
 
 
 @perennial.durable_function(
-    'end_texts_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'end_texts_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 def raises_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     _ = ctx
@@ -90,7 +90,7 @@ def _large_end(large: LargeEnd) -> perennial.WorkflowResult[list[str], TooMuchRo
 
 
 @perennial.durable_function(
-    'end_texts_large_async', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'end_texts_large_async', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def ends_large_async(
     ctx: perennial.AsyncWorkflowContext, large: LargeEnd
@@ -100,7 +100,7 @@ async def ends_large_async(
 
 
 @perennial.durable_function(
-    'end_texts_large_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'end_texts_large_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 def ends_large_blocking(
     ctx: perennial.WorkflowContext, large: LargeEnd
@@ -179,7 +179,7 @@ async def test_a_durable_body_whose_value_is_too_large_ends_result_too_large(
     mebibytes: int,
 ) -> None:
     """One code for a value that the core refuses (over the limit of 8 MiB) and for one that the client does not send
-    (above the maximum of 256 MiB)."""
+    (above the maximum of 255 MiB)."""
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(body, (which, mebibytes))

@@ -27,13 +27,13 @@ UNLISTED = _task_named('gnt_unlisted')
 SIZES = (SMALL, LARGE)
 
 
-@perennial.durable_function('gnt_review', version=1, execution=perennial.Execution.SHARED, deadline=None)
+@perennial.durable_function('gnt_review', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 async def review(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     _ = ctx
     return perennial.Ok(number)
 
 
-@perennial.graph('gnt_two_branches', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_two_branches', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def two_branches(g: GraphBuilder, number: int) -> GraphEnd[int]:
     if number > 100:
         large = g.task('large', LARGE, number)
@@ -48,7 +48,7 @@ def _add_large(builder: GraphBuilder, number: int) -> GraphEnd[int]:
     return builder.end(output=large, completes_when=AllOf(large))
 
 
-@perennial.graph('gnt_helper', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_helper', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def through_a_helper(g: GraphBuilder, number: int) -> GraphEnd[int]:
     if number > 100:
         return _add_large(g, number)
@@ -56,14 +56,14 @@ def through_a_helper(g: GraphBuilder, number: int) -> GraphEnd[int]:
     return g.end(output=small, completes_when=AllOf(small))
 
 
-@perennial.graph('gnt_picked', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_picked', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def picks_its_task(g: GraphBuilder, number: int) -> GraphEnd[int]:
     work = g.task('work', SIZES[number % 2], number)  # picks a task
     return g.end(output=work, completes_when=AllOf(work))
 
 
 @perennial.graph(
-    'gnt_picked_and_declared', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,), other_targets=SIZES
+    'gnt_picked_and_declared', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,), other_targets=SIZES
 )
 def picks_a_declared_task(g: GraphBuilder, number: int) -> GraphEnd[int]:
     before = g.task('before', SMALL, number)
@@ -73,21 +73,21 @@ def picks_a_declared_task(g: GraphBuilder, number: int) -> GraphEnd[int]:
 
 
 @perennial.graph(
-    'gnt_named_and_declared', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,), other_targets=(LARGE,)
+    'gnt_named_and_declared', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,), other_targets=(LARGE,)
 )
 def names_each_task(g: GraphBuilder, number: int) -> GraphEnd[int]:
     work = g.task('work', SMALL, number)
     return g.end(output=work, completes_when=AllOf(work))
 
 
-@perennial.graph('gnt_passed_on', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_passed_on', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def gives_its_builder_away(g: GraphBuilder, number: int) -> GraphEnd[int]:
     held = {'builder': g}
     work = held['builder'].task('work', SMALL, number)
     return g.end(output=work, completes_when=AllOf(work))
 
 
-@perennial.graph('gnt_unlisted_branch', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_unlisted_branch', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def names_an_unlisted_task(g: GraphBuilder, number: int) -> GraphEnd[int]:
     task = g.task('work', UNLISTED, number) if number > 100 else g.task('work', SMALL, number)
     return g.end(output=task, completes_when=AllOf(task))
@@ -145,7 +145,7 @@ def test_each_node_whose_task_the_scan_cannot_name_is_a_problem_also_beside_othe
     assert any('g.task(SIZES[number % 2])' in problem.detail for problem in problems), problems
 
 
-@perennial.graph('gnt_among', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('gnt_among', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def lists_its_candidates(g: GraphBuilder, number: int) -> GraphEnd[int]:
     work = g.task('work', SIZES[number % 2], number, among=(SMALL, LARGE))
     return g.end(output=work, completes_when=AllOf(work))

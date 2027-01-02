@@ -33,6 +33,7 @@ import {
   h,
   implement,
   ok,
+  type SuspectedTasks,
 } from "../../perennial/src/index.ts";
 import {
   BIN_PATH,
@@ -54,7 +55,7 @@ const METADATA_FAULT_TASK = "seat_metadata_fault";
 const TIMEOUT_MS = 180_000;
 const POLL_MS = 50;
 
-/** The code of the child exit table of the core for a lost seat (`core/src/worker/executor/protocol/exit_codes.rs`, `SEAT_LOST_EXIT_CODE`). */
+/** The code of the child exit table of the core for a lost seat (`core/worker/src/worker/executor/protocol/exit_codes.rs`, `SEAT_LOST_EXIT_CODE`). */
 const SEAT_LOST_EXIT_CODE = 85;
 
 /** The rounds of the seat loss test: each round loses one seat of a child that runs two more blocking bodies. */
@@ -220,8 +221,9 @@ const METADATA_FAULT_SOURCE = [
 ].join("\n");
 
 /** The worker script: its own worker and its own child. `prologue` runs first in every process and in every seat
- * worker (it is the place of a top-level read of `process.argv`). */
-function workerScript(prologue: string, perProcess: string): string {
+ * worker (it is the place of a top-level read of `process.argv`). `suspectedTasks` is the setting of the cluster for a
+ * task whose attempts crash their child process. */
+function workerScript(prologue: string, perProcess: string, suspectedTasks: SuspectedTasks = "TEST_ALONE"): string {
   return [
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
     `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
@@ -229,7 +231,7 @@ function workerScript(prologue: string, perProcess: string): string {
     `import { getAddon } from ${JSON.stringify(BRIDGE_URL)};`,
     prologue,
     TASKS_SOURCE,
-    `const definitions = Definitions({ tasks: implementations });`,
+    `const definitions = Definitions({ tasks: implementations, cluster: { suspectedTasks: ${JSON.stringify(suspectedTasks)} } });`,
     `if (checkChildMode().mode === "CHILD") {`,
     METADATA_FAULT_SOURCE,
     `}`,
@@ -398,8 +400,8 @@ for (const runtime of RUNTIMES) {
         assert.equal(ended.kind, "NOT_COMPLETED", JSON.stringify(ended));
         assert.equal(
           ended.reason?.code,
-          "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-          `a failure of our bridge blamed the body: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`,
+          "ATTEMPT_LOST_SEAT_DEFECT",
+          `a failure of our bridge is a defect of the seat and blames no body: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`,
         );
         assert.ok(stderr().includes("the metadata of the attempt failed"), stderr().slice(-2000));
 
@@ -411,7 +413,8 @@ for (const runtime of RUNTIMES) {
     });
 
     test("a seat that ends while two neighbour seats run blocking bodies ends the child with the code SEAT_LOST, each time", { timeout: TIMEOUT_MS }, async () => {
-      await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3"), async ({ client, directory, stderr }) => {
+      // Each round needs its three runs in one child process, also after the same tasks crashed one.
+      await withWorker("seat_loss_busy", runtime, PLAIN_LAUNCH, workerScript("", "3", "KEEP_SHARED"), async ({ client, directory, stderr }) => {
         const facts: string[] = [];
         const slowest: number[] = [];
 

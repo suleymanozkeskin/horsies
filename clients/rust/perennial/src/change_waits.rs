@@ -32,7 +32,7 @@ use crate::recorded_calls::{OtherRun, value_of_another_run};
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
 use crate::run_ops::StoredError;
 use crate::runs::{ChangeToken, Seen, WorkflowRunFacts};
-use crate::state_map::{EndRead, EndResult, declared_end, end_result_of};
+use crate::state_map::{EndRead, EndResult, declared_end_owned, end_result_of};
 use crate::wire;
 
 /// What a change member saw before its wait. The core checks that a token belongs to the run and the fact of the member
@@ -504,7 +504,7 @@ pub(crate) fn decode_reply<R: Value>(
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// How the end fact of the core reads as the end of a run (`EndRead`), or that its value was erased.
-fn end_read_of(codec: &dyn CoreValueCodec, fact: ObservedFact) -> EndRead {
+fn end_read_of(codec: &dyn CoreValueCodec, fact: ObservedFact) -> EndRead<'static> {
     use perennial_core::catalog::WorkflowRunState as CoreState;
     let call = "ChangeOf::end";
     match fact {
@@ -590,7 +590,7 @@ fn value_read(
     root: CoreCodecRoot,
     role: CoreCodecRole,
     stored: Option<Vec<u8>>,
-) -> EndRead {
+) -> EndRead<'static> {
     let Some(stored) = stored else {
         crate::link::defect(
             call.to_owned(),
@@ -598,7 +598,7 @@ fn value_read(
         )
     };
     match watched_value(codec, &stored, root, role) {
-        DecodedValue::Decoded(plain) => EndRead::Value(DecodedValue::Decoded(plain)),
+        DecodedValue::Decoded(plain) => EndRead::Value(std::borrow::Cow::Owned(plain)),
         DecodedValue::Erased(_) => EndRead::Erased,
     }
 }
@@ -606,7 +606,7 @@ fn value_read(
 /// The end of a run that ended failed. `stored`: the stored data of the failure.
 ///
 /// A code of the catalog is an end reason, with or without data; `check` refuses a declared error with such a code.
-/// Every other code is a declared error ([`declared_end`]).
+/// Every other code is a declared error ([`declared_end_owned`]).
 fn failed_read(
     codec: &dyn CoreValueCodec,
     call: &str,
@@ -614,7 +614,7 @@ fn failed_read(
     failure: Option<perennial_core::host::EndFailure>,
     stored: Option<Vec<u8>>,
     ended_at: chrono::DateTime<chrono::Utc>,
-) -> EndRead {
+) -> EndRead<'static> {
     use perennial_core::host::FailureMessage;
     let Some(failure) = failure else {
         crate::link::defect(call.to_owned(), "a failed end holds no failure".to_owned())
@@ -625,7 +625,7 @@ fn failed_read(
     };
     let data = stored.map(|stored| watched_value(codec, &stored, root, CoreCodecRole::ErrorData));
     if crate::error_codec::failure_cause_from_str(&failure.code).is_none() {
-        return declared_end(&failure.code, data.as_ref());
+        return declared_end_owned(failure.code, data);
     }
     match data {
         Some(DecodedValue::Erased(_)) => EndRead::Erased,
@@ -642,7 +642,7 @@ fn catalog_failure_read(
     message: Option<String>,
     data: Option<&[u8]>,
     ended_at: chrono::DateTime<chrono::Utc>,
-) -> EndRead {
+) -> EndRead<'static> {
     let data = match data.map(value_of_json::<Box<serde_json::value::RawValue>>) {
         None => None,
         Some(Ok(data)) => Some(data),
@@ -665,7 +665,7 @@ fn stopped_read(
     ended_at: chrono::DateTime<chrono::Utc>,
     cancel_cause: Option<perennial_core::catalog::CancelCause>,
     deadline_cause: Option<perennial_core::catalog::DeadlineCause>,
-) -> EndRead {
+) -> EndRead<'static> {
     match (deadline_cause, cancel_cause) {
         (Some(cause), _) => EndRead::Other(EndWire::DeadlinePassed {
             cause: crate::mirror::deadline_cause_of_core(cause),
@@ -898,7 +898,7 @@ mod tests {
             codec_root: chain_root,
         };
         match end_read_of(&SealingCodec, end_of_a_rerun) {
-            EndRead::Value(DecodedValue::Decoded(plain)) => assert_eq!(plain, b"3"),
+            EndRead::Value(plain) => assert_eq!(&*plain, b"3"),
             other => panic!("expected the value: {:?}", std::mem::discriminant(&other)),
         }
     }

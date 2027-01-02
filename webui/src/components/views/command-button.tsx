@@ -10,6 +10,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast, type ToastInput } from '@/components/ui/toast';
+import { Hint } from '@/components/ui/hint';
+import type { CommandAccess } from '@/lib/command-access';
 import { newCommandId } from '@/lib/command-id';
 import { resultOfAnswer, resultOfError, type CommandResult } from '@/lib/command-result';
 import type { QueryTopic } from '@/lib/feed-concerns';
@@ -52,8 +54,8 @@ export function CommandField({ label, children }: { label: string; children: (id
 export interface CommandButtonProps {
   label: string;
   hint: string;
-  /** False while the deployment or the viewer does not allow actions. */
-  enabled: boolean;
+  /** Whether it can be sent. A refused command has a button that says why and does nothing. */
+  access: CommandAccess;
   /** What the command works on, by its name. */
   subject: string;
   title: string;
@@ -85,6 +87,8 @@ function noticeOf(result: CommandResult, { subject, done }: { subject: string; d
       return { tone: 'warning', title: result.done, detail: `${subject} · ${result.why}`, durationMs: NOTICE_STAYS };
     case 'REFUSED':
       return { tone: 'error', title: `not ${done}`, detail: `${subject} · ${result.why}`, durationMs: NOTICE_STAYS };
+    case 'OUTCOME_UNKNOWN':
+      return { tone: 'warning', title: `not known whether ${done}`, detail: `${subject} · ${result.why}`, durationMs: NOTICE_STAYS };
     case 'ANSWER_LOST':
       return {
         tone: 'warning',
@@ -152,10 +156,20 @@ function CommandForm({ command, onSent }: { command: CommandButtonProps; onSent:
 }
 
 export function CommandButton(command: CommandButtonProps): ReactNode {
-  const { label, hint, enabled, title, isMain = false } = command;
+  const { label, hint, access, title, isMain = false } = command;
   const [isOpen, setIsOpen] = useState(false);
-  if (!enabled) {
+  if (access.kind === 'NOT_OFFERED') {
     return null;
+  }
+  if (access.kind === 'REFUSED') {
+    // Not `disabled`: such a button takes no focus, so a keyboard would not reach the reason.
+    return (
+      <Hint text={access.why}>
+        <Button variant="outline" size="sm" aria-disabled aria-description={access.why} className="cursor-not-allowed opacity-50">
+          {label}
+        </Button>
+      </Hint>
+    );
   }
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>

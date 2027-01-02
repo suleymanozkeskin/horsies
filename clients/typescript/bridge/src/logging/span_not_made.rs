@@ -14,7 +14,7 @@
 //!   the main thread of its child, which calls [`log_span_not_made`].
 
 #[cfg(test)]
-use std::io::Write;
+use perennial_core::telemetry::logs::write_line;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use napi_derive::napi;
@@ -99,11 +99,13 @@ pub fn report_span_not_made(span: &NotMadeSpan, cause: &str) {
     match started_log() {
         Ok(log) => report_not_made(log, span, cause, &PROCESS_FLAGS),
         Err(failure) => {
-            let _written = writeln!(
-                std::io::stderr(),
-                "{} The core log did not start: {}.",
-                not_made_text(span, cause),
-                failure.cause
+            let _written = write_line(
+                &mut std::io::stderr(),
+                format!(
+                    "{} The core log did not start: {}.",
+                    not_made_text(span, cause),
+                    failure.cause
+                ),
             );
         }
     }

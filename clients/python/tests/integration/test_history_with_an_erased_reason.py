@@ -14,7 +14,7 @@ import pytest
     version=1,
     execution=perennial.Execution.SHARED,
     queue=perennial.Queue('erased_reason_q', priority=50),
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
 )
 async def _waits(ctx: perennial.AsyncWorkflowContext, tag: str) -> perennial.WorkflowResult[str]:
     await ctx.wait(perennial.EndRequest.arrival(), until=timedelta(days=1))

@@ -73,7 +73,7 @@ fn a_source_location_refuses_an_empty_file_and_a_zero_line_or_column() {
 
 #[test]
 fn every_problem_code_has_a_remedy_within_the_output_line_bound() {
-    use crate::catalog::CodeEnum;
+    use perennial_core_model::catalog::CodeEnum;
     for code in CheckProblemCode::VARIANTS {
         let remedy = code.remedy();
         assert!(!remedy.is_empty(), "{code:?} has no remedy");
@@ -124,16 +124,16 @@ fn the_four_new_live_check_codes_of_the_live_check_are_members() {
         "SERVER_CONNECTION_LIMIT_UNREADABLE",
     ];
     for text in wanted {
-        let found = <CheckProblemCode as crate::catalog::CodeEnum>::VARIANTS
+        let found = <CheckProblemCode as perennial_core_model::catalog::CodeEnum>::VARIANTS
             .iter()
-            .any(|code| crate::catalog::CodeEnum::wire_value(code) == text);
+            .any(|code| perennial_core_model::catalog::CodeEnum::wire_value(code) == text);
         assert!(found, "{text}");
     }
 }
 
 #[test]
 fn the_four_sibling_codes_are_members_with_a_core_origin() {
-    use crate::catalog::CodeEnum;
+    use perennial_core_model::catalog::CodeEnum;
     let wanted = [
         "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR",
         "QUORUM_NOT_ABOVE_ZERO",
@@ -153,7 +153,7 @@ fn the_four_sibling_codes_are_members_with_a_core_origin() {
 fn the_nesting_walk_depth_is_the_depth_that_a_run_can_reach() {
     assert_eq!(
         CHILD_NESTING_WALK_DEPTH_MAXIMUM,
-        u32::from(crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM)
+        u32::from(perennial_core_model::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM)
     );
 }
 
@@ -170,7 +170,7 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 
 #[test]
 fn no_two_check_codes_have_the_same_wire_text() {
-    use crate::catalog::CodeEnum;
+    use perennial_core_model::catalog::CodeEnum;
     let mut wire: Vec<&str> = CheckProblemCode::VARIANTS
         .iter()
         .map(CodeEnum::wire_value)
@@ -213,7 +213,7 @@ fn the_same_problem_found_twice_is_listed_once() {
 /// `as_text` is a `const fn` and gives the wire text of the member.
 #[test]
 fn a_check_problem_code_gives_its_text_in_a_const_context() {
-    use crate::catalog::CodeEnum;
+    use perennial_core_model::catalog::CodeEnum;
     const TEXT: &str = CheckProblemCode::RetryPolicyHasNoCodes.as_text();
     assert_eq!(TEXT, "RETRY_POLICY_HAS_NO_CODES");
     for code in CheckProblemCode::VARIANTS {
@@ -223,7 +223,7 @@ fn a_check_problem_code_gives_its_text_in_a_const_context() {
 
 #[test]
 fn the_client_check_codes_are_the_codes_with_the_client_origin() {
-    use crate::catalog::CodeEnum;
+    use perennial_core_model::catalog::CodeEnum;
     let mut from_origin: Vec<&str> = CheckProblemCode::VARIANTS
         .iter()
         .filter(|code| code.origin() == CheckOrigin::Client)

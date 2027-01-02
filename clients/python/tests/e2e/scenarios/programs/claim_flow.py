@@ -194,7 +194,7 @@ def program(mode: Mode, build: int) -> Program:
     rules = CHANGED_ASSESSMENT_RULES if build == CHANGED_INPUT_BUILD else ASSESSMENT_RULES
 
     @perennial.durable_function(
-        'ver02_claim_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Decision,)
+        'ver02_claim_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Decision,)
     )
     async def claim_flow(ctx: perennial.AsyncWorkflowContext, value: Claim) -> perennial.WorkflowResult[Paid]:
         assessment = Assessment(claim_id=value.claim_id, rules=rules)
@@ -231,7 +231,7 @@ def program(mode: Mode, build: int) -> Program:
     if build == BAD_RUN_INPUT_BUILD:
 
         @perennial.durable_function(
-            'ver02_claim_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Decision,)
+            'ver02_claim_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Decision,)
         )
         async def claim_flow_int_input(ctx: perennial.AsyncWorkflowContext, value: IntClaim) -> perennial.WorkflowResult[Paid]:
             # The calls name the five tasks, so this build declares the same wait edges as the others.

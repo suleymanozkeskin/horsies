@@ -13,6 +13,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -150,7 +151,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string(), timeoutMs: h.int() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [RaceSignal],
   });
@@ -161,7 +162,7 @@ export function program(mode: Mode): Program {
     input: h.object({ expenseId: h.string() }),
     output: h.object({ expenseId: h.string(), approver: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [ManagerApproval, FinanceApproval],
   });
@@ -172,7 +173,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

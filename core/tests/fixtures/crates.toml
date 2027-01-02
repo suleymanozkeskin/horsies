@@ -1,0 +1,61 @@
+# The crates that hold the code of the core. This is the only list of them.
+#
+# Who reads it:
+# - .github/scripts/core_crates.py, for the build and the run of the unit tests, for the plan of a landing run, for the
+#   checks of the commands in ci/, and for scripts/move_core_module.py;
+# - core/tests/common/core_crates.rs, for the scans of core/tests/ that read the source of the core.
+#
+# A top-level module belongs to one crate only. So the path of a file from its source folder names one file, and the name of a
+# unit test names one crate.
+#
+# package        the name in the Cargo.toml of the crate; the library has the same name with `_`
+# folder         the folder of the crate, from the root of the repository; its code is in `src/`
+# test_features  the features that the compile of its unit tests turns on
+
+[[crate]]
+package = "perennial-core"
+folder = "core"
+test_features = ["web", "metrics-endpoint"]
+
+[[crate]]
+package = "perennial-core-model"
+folder = "core/model"
+test_features = []
+
+[[crate]]
+package = "perennial-core-telemetry"
+folder = "core/telemetry"
+test_features = ["metrics-endpoint"]
+
+[[crate]]
+package = "perennial-core-db"
+folder = "core/db"
+test_features = []
+
+[[crate]]
+package = "perennial-core-store"
+folder = "core/store"
+test_features = []
+
+[[crate]]
+package = "perennial-core-operations"
+folder = "core/operations"
+test_features = []
+
+[[crate]]
+package = "perennial-core-durable"
+folder = "core/durable"
+test_features = []
+
+[[crate]]
+package = "perennial-core-worker"
+folder = "core/worker"
+test_features = ["metrics-endpoint"]
+
+# The other libraries below core/, each with the reason why no scan and no unit test run of the core reads it.
+[other_libraries]
+"core/check-rules" = "The rules of the static check. It has no code of the core, and its tests run with the workspace."
+"core/source-scans" = "The scans of the source text of the core. Its library is empty, and its tests are core/tests/source_scans.rs."
+"core/store-scans" = "The scans that need the store of the core. Its library is empty, and its tests are core/tests/store_scans.rs."
+"core/derive" = "The derive macros of the core. A crate of macros can hold nothing else."
+"core/fuzz" = "The fuzz targets. The workspace does not build it, and it has no unit test."

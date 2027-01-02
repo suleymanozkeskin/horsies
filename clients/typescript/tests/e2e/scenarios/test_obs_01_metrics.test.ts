@@ -202,7 +202,7 @@ interface CatalogMetric {
   readonly closedValues: Map<string, Set<string>>;
 }
 
-const CATALOG = new URL("../../../../../core/src/telemetry/catalog_snapshot.txt", import.meta.url);
+const CATALOG = new URL("../../../../../core/telemetry/src/telemetry/catalog_snapshot.txt", import.meta.url);
 const CATALOG_LABEL_RE = /^ {2}label ([a-z_]+) \([^)]*\): (.*)$/u;
 const ID_RE = /(?:tr|wr|wk)_[A-Za-z0-9_-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
 
@@ -602,7 +602,7 @@ test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
-      const web = app.ops.webUi({ allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false });
       const noWait = { SLEEP: 0, SIGNAL_WAIT: 0, WAIT_FOR_FIRST: 0, WAIT_FOR_ALL: 0, STOP_STEPS: 0 };
       const started = await harness.whenRangeOpen(() => app.start(prog.receiver, { awaited: "second" }));
 

@@ -1,5 +1,5 @@
-// The runtime values of the public surface. First stage: a value that the engine already has is cast to its v10 type;
-// each cast is replaced by a v10 implementation as its family is built (see the report).
+// The runtime values of the public surface, paired with their type aliases from `./types.ts`. Most entries bind
+// `../engine/*` implementations; `DatabaseStatementFailed` and helpers from `./outcomes.ts` fill out the rest.
 
 import type * as T from "./types.ts";
 
@@ -61,10 +61,18 @@ export type HeldCall = T.HeldCall;
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** When a pool closes a connection that no call takes: `IdleClose.after(wait)` or `IdleClose.NEVER`. */
+export type IdleClose = T.IdleClose;
+
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export type OutputLimit = T.OutputLimit;
+
+/** The size limit of one stored value: an input, a result, a signal payload or a published value.
+ * `StoredValueLimit.atMostBytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+ * `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. */
+export type StoredValueLimit = T.StoredValueLimit;
 
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
@@ -93,7 +101,8 @@ export type StartBy = T.StartBy;
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`ALREADY_SENT`, `ALREADY_STARTED`), and another request gives
- * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
+ * `KEY_CONFLICT`. Key text: 1 to 255 bytes.
+ * The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run. */
 export type Once = T.Once;
 
 /** When a place of a run limit may be taken again, beyond the end of its holder. */
@@ -103,6 +112,10 @@ export type PlaceReuseDelay = T.PlaceReuseDelay;
  * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
  * delay passed (absent: at the end of the run). */
 export type RunLimit = T.RunLimit;
+
+/** The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A definition
+ * gives it. A start takes only a length, or nothing for the deadline of the version. */
+export type RunDeadline = T.RunDeadline;
 
 /** A named change of the code of a durable function: `ctx.patchApplies(patch)` is true in runs that reach it after the
  * patch was deployed, false in older runs. */
@@ -145,6 +158,10 @@ export type Definitions = T.Definitions;
  * the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. */
 export type RunFilter = T.RunFilter;
 
+/** Who reaches the web UI: `WebAccess.checkedBy(rule)` or `WebAccess.openToEveryCaller({ hosts })`. The page itself holds no
+ * fact of a run, so each caller gets it; the rule decides about every read and every command. */
+export type WebAccess = T.WebAccess;
+
 /** The app (async only). Every call names its target first. A call of the app inside a worker child process is a
  * defect: code in a worker uses its own caller (`attempt.app`, the workflow context). It closes at the end of an
  * `await using` block. */
@@ -172,7 +189,9 @@ import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { IdleClose as engine_IdleClose } from "../engine/definitions.ts";
 import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
+import { StoredValueLimit as engine_StoredValueLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
@@ -183,6 +202,7 @@ import { EveryAttempt as engine_EveryAttempt } from "../engine/definitions.ts";
 import { FirstAttempt as engine_FirstAttempt } from "../engine/definitions.ts";
 import { Once as engine_Once } from "../engine/definitions.ts";
 import { definePublishedValue as engine_definePublishedValue } from "../engine/definitions.ts";
+import { RunDeadline as engine_RunDeadline } from "../engine/definitions.ts";
 import { RunLimit as engine_RunLimit } from "../engine/definitions.ts";
 import { defineSignal as engine_defineSignal } from "../engine/definitions.ts";
 import { EndRequest as engine_EndRequest } from "../engine/definitions.ts";
@@ -207,6 +227,7 @@ import { valuesOf as engine_valuesOf } from "../engine/graph.ts";
 import { check as engine_check } from "../engine/app.ts";
 import { NOT_COMPLETED_ENDS as engine_NOT_COMPLETED_ENDS } from "../engine/subsurfaces.ts";
 import { RunFilter as engine_RunFilter } from "../engine/subsurfaces.ts";
+import { WebAccess as engine_WebAccess } from "../engine/web_access.ts";
 import { Perennial as engine_Perennial } from "../engine/app.ts";
 import { TestRuntime as engine_TestRuntime } from "../engine/test_runtime.ts";
 
@@ -219,8 +240,8 @@ export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
 
 /** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not
@@ -242,7 +263,9 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
+export const IdleClose: T.IdleCloseApi = engine_IdleClose;
 export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
+export const StoredValueLimit: T.StoredValueLimitApi = engine_StoredValueLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
@@ -260,6 +283,7 @@ export const FirstAttempt: T.FirstAttemptApi = engine_FirstAttempt;
 export const EveryAttempt: T.EveryAttemptApi = engine_EveryAttempt;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
+export const RunDeadline: T.RunDeadlineApi = engine_RunDeadline;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;
 
 /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
@@ -282,7 +306,7 @@ export const defineTask: T.defineTaskApi = engine_defineTask;
 export const defineDatabaseStepTask: T.defineDatabaseStepTaskApi = engine_defineDatabaseStepTask;
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
- * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * (a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
  * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
  * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
@@ -337,6 +361,7 @@ export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
 export const NOT_COMPLETED_ENDS: readonly ["FAILED", "CANCELLED", "DEADLINE_PASSED"] = engine_NOT_COMPLETED_ENDS;
 
 export const RunFilter: T.RunFilterApi = engine_RunFilter;
+export const WebAccess: T.WebAccessApi = engine_WebAccess;
 export const Perennial: T.PerennialApi = engine_Perennial;
 export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime;
 

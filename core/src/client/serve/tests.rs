@@ -11,23 +11,24 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
-use crate::broker::registries::RegistrationError;
-use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
-use crate::events::FeedNotice;
-use crate::process_exit::{ExitDrain, ProcessExit};
-use crate::refusal::RefusalCode;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{
-    idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::events::FeedNotice;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::{manifest, named, parsed};
+use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
+use perennial_core_model::refusal::RefusalCode;
+use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::executor::slots::scripted::{
+    idle_child_recording_pid, idle_child_until_its_boots_fail,
 };
-use crate::worker::executor::supervisor::ChildCommand;
-use crate::worker::from_manifest::RegistrationRefused;
-use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
-use crate::worker_manifest::tests::{manifest, named, parsed};
+use perennial_core_worker::worker::from_manifest::RegistrationRefused;
+use perennial_core_worker::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 
 fn one_isolated_child() -> Value {
     json!({
@@ -74,7 +75,10 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
 
 /// The manifest of a worker of one isolated child on `url`, whose child
 /// runs `command`.
-fn worker_manifest_on(url: &str, command: &ChildCommand) -> crate::worker_manifest::WorkerManifest {
+fn worker_manifest_on(
+    url: &str,
+    command: &ChildCommand,
+) -> perennial_core_model::worker_manifest::WorkerManifest {
     parsed(&worker_document_on(url, command))
 }
 
@@ -88,9 +92,9 @@ fn client_with_worker(url: &str, command: &ChildCommand) -> ClientCore {
 
 /// A client that serves `manifest` on `config` with `definitions`.
 pub(super) fn client_from(
-    config: crate::core::config::PostgresConfig,
-    manifest: crate::worker_manifest::WorkerManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    config: perennial_core_model::core::config::PostgresConfig,
+    manifest: perennial_core_model::worker_manifest::WorkerManifest,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
 ) -> ClientCore {
     client_from_with_exit(config, manifest, definitions, ProcessExit::default())
 }
@@ -98,14 +102,14 @@ pub(super) fn client_from(
 /// A client that serves `manifest` on `config` with `definitions` and the
 /// given self-stop process exit choice.
 fn client_from_with_exit(
-    config: crate::core::config::PostgresConfig,
-    manifest: crate::worker_manifest::WorkerManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    config: perennial_core_model::core::config::PostgresConfig,
+    manifest: perennial_core_model::worker_manifest::WorkerManifest,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
     process_exit: ProcessExit,
 ) -> ClientCore {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
+            perennial_core_model::manifest::core_database_url(&config.database_url),
         ),
         app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test gives the
@@ -117,20 +121,21 @@ fn client_from_with_exit(
             metrics: crate::client::MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: crate::client::OtlpEndpoint::Off,
         },
-        codec: crate::worker::from_manifest::AppCodec::PlainValues,
+        codec: perennial_core_model::core::declarations::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit,
         give_up_after: crate::client::GiveUpAfter::default(),
         sites: crate::client::ConfigSites::not_captured(),
     };
-    let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
-        .expect("the settings parse");
+    let connect =
+        ConnectInputs::parse_config(config, perennial_core_store::broker::PoolProfile::Producer)
+            .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
-        crate::broker::client_family::ClientFamily::Rust,
+        perennial_core_model::core::client_family::ClientFamily::Rust,
         ClientConfig::of_checked(
             data,
             connect,
-            crate::core::config::app_databases::AppDatabases::none().manifest(),
+            perennial_core_model::core::config::app_databases::AppDatabases::none().manifest(),
             CheckedWorker::Worker(Box::new(manifest)),
         ),
         definitions,
@@ -164,7 +169,7 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
 
 #[tokio::test]
 async fn a_worker_on_a_database_of_another_family_is_refused_with_a_deploy_error() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -203,9 +208,9 @@ async fn serve_on_a_closed_client_is_the_client_used_after_close_defect() {
     .await;
 
     let payload = panicked.expect_err("serve on a closed client panics");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
-        DefectSubject::Component(crate::refusal::CoreComponent::ClientHandle),
+        DefectSubject::Component(perennial_core_model::refusal::CoreComponent::ClientHandle),
     );
     assert_eq!(defect.cause, DefectCause::ClientUsedAfterClose);
     assert_eq!(defect.subject, DefectSubject::Call(CallName::Serve));
@@ -237,7 +242,10 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         loop {
             let rows = database
                 .client()
-                .query_opt("SELECT version FROM perennial.perennial_migrations", &[])
+                .query_opt(
+                    "SELECT version FROM perennial.perennial_migrations WHERE version = $1",
+                    &[&expected_schema_version()],
+                )
                 .await;
             if let Ok(Some(row)) = rows {
                 break row.get::<_, i64>(0);
@@ -247,7 +255,7 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
     })
     .await
     .expect("the worker installs the schema");
-    assert_eq!(installed, BASELINE_MIGRATION_VERSION);
+    assert_eq!(installed, expected_schema_version());
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(60), serving)
         .await
@@ -302,8 +310,8 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a breaking version while the worker runs");
@@ -316,11 +324,13 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
     assert_eq!(ended.code(), RefusalCode::DatabaseSchemaNewerThanClient);
     assert_eq!(
         ended.subject.target,
-        crate::refusal::SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
-            found: 2,
-            build: 1,
-            oldest_served: Some(2),
-        })
+        perennial_core_model::refusal::SubjectTarget::SchemaVersions(
+            perennial_core_model::refusal::SchemaVersions {
+                found: 3,
+                build: 2,
+                oldest_served: Some(3),
+            }
+        )
     );
     assert!(
         !stop.is_cancelled(),
@@ -365,7 +375,8 @@ async fn child_of_the_serving_worker(database: &TestDatabase, pid_file: &str) ->
 /// cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_answers_the_refusal_of_its_children_when_none_can_start_again_while_it_runs() {
-    let hook_failed = crate::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
+    let hook_failed =
+        perennial_core_worker::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
     for (boot_exit, code) in [
         (3, RefusalCode::ChildBootAttemptsExhausted),
         (hook_failed, RefusalCode::ChildStartHookFailed),
@@ -450,7 +461,7 @@ async fn serve_self_stop_exit_probe() {
 }
 
 async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let child = Command::new(std::env::current_exe().expect("the test binary"))
         .args([
             "--exact",
@@ -560,16 +571,18 @@ fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_names_the_cycle(
 
     assert_eq!(
         refused.kind,
-        RefusalKind::Deploy(crate::catalog::DeployCode::RunLimitWaitCycleWithAnotherBuild)
+        RefusalKind::Deploy(
+            perennial_core_model::catalog::DeployCode::RunLimitWaitCycleWithAnotherBuild
+        )
     );
     assert!(refused.detail.as_str().contains(CYCLE), "{refused:?}");
 }
 
 #[test]
 fn a_lost_reply_of_the_worker_registration_is_a_transient_refusal_and_no_defect() {
-    use crate::catalog::TransientCode;
-    use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
-    use crate::refusal::convert::RefusalOf;
+    use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+    use perennial_core_model::catalog::TransientCode;
+    use perennial_core_operations::client_calls::refusal_of::RefusalOf;
 
     let lost = StatementFailure::OutcomeUnknown {
         statement: "register_worker",
@@ -600,14 +613,14 @@ fn a_worker_logs_each_finding_of_its_config_as_one_warning_with_its_remedy() {
         "the detail",
         ProblemLocation::no_source(NoSourceCause::NotCaptured),
     );
-    let capture = crate::test_support::LogCapture::new();
+    let capture = perennial_core_store::test_support::LogCapture::new();
     let _default = capture.set_default();
 
     warn_of_findings(&[]);
     assert!(capture.events().is_empty());
     warn_of_findings(std::slice::from_ref(&finding));
 
-    let [event]: [crate::test_support::CapturedEvent; 1] =
+    let [event]: [perennial_core_store::test_support::CapturedEvent; 1] =
         capture.events().try_into().expect("one warning");
     assert_eq!(event.level, tracing::Level::WARN);
     assert_eq!(

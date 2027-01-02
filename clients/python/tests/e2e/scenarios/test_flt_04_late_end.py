@@ -22,7 +22,7 @@ from tests.e2e.scenarios.worker_outage import CommitAnswer, WorkerOutage
 PATIENT_APP: Final = 'tests.e2e.scenarios.programs.queue_claims:app_prefetch_two_patient'
 """Both workers have this timing, so neither stops itself nor declares the other dead in the outage of some seconds."""
 END_FUNCTION: Final = 'perennial_end_task_run_batch'
-"""The SQL function that a worker calls for the end of an attempt (core/src/broker/terminalization.rs)."""
+"""The SQL function that a worker calls for the end of an attempt (core/store/src/broker/terminalization.rs)."""
 
 
 @pytest.mark.e2e

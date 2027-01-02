@@ -9,6 +9,7 @@ import {
   Duration,
   PerennialDefect,
   Once,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -56,7 +57,7 @@ const FLOW = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.object({ out: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   signals: [PING],
 });
 
@@ -68,7 +69,7 @@ const REPORT_V1 = defineDurableFunction({
   output: h.object({ out: h.string() }),
   errors: [BROKEN],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const REPORT_V2 = defineDurableFunction({
@@ -78,7 +79,7 @@ const REPORT_V2 = defineDurableFunction({
   output: h.object({ out: h.string() }),
   errors: [BROKEN],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const DEFINITIONS = Definitions({

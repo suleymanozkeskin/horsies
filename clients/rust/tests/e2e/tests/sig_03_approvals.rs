@@ -361,10 +361,10 @@ async fn wait_step_error(url: &str, run: &program::RaceRef, step: u32) -> (i32, 
         .expect("connect for the wait step outcome");
     let rows = client
         .query(
-            "SELECT o.outcome_kind::int, ec.code \
-             FROM perennial.perennial_workflow_run_step_outcomes o \
-             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
-             WHERE o.workflow_run_id = $1 AND o.step_seq = $2::int",
+            "SELECT s.state::int, ec.code \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = s.outcome_error_code_id \
+             WHERE s.workflow_run_id = $1 AND s.step_seq = $2::int",
             &[
                 &run_uuid,
                 &i32::try_from(step).expect("the step number fits i32"),
@@ -542,8 +542,8 @@ async fn race_scenario(mode: Mode) {
             assert_eq!(facts.end, RunEndKind::Failed, "{label}");
             // guarantee: G04p
             assert_eq!(consumed, Vec::<u32>::new(), "{label}: {events:?}");
-            let (kind, code) = wait_step_error(&url, run, facts.number).await;
-            assert_eq!(kind, 2, "{label}: the wait step outcome kind");
+            let (state, code) = wait_step_error(&url, run, facts.number).await;
+            assert_eq!(state, 5, "{label}: the wait step failed");
             // guarantee: G04p
             assert_eq!(code, "SIGNAL_WAIT_TIMED_OUT", "{label}");
             match answer {
@@ -676,8 +676,8 @@ async fn race_scenario(mode: Mode) {
         StepFacts::Ended(ended) => ended.number,
         other => panic!("equal-time wait facts: {other:?}"),
     };
-    let (kind, code) = wait_step_error(&url, &equal, equal_step).await;
-    assert_eq!(kind, 2, "equal-time wait step outcome kind");
+    let (state, code) = wait_step_error(&url, &equal, equal_step).await;
+    assert_eq!(state, 5, "equal time: the wait step failed");
     assert_eq!(code, "SIGNAL_WAIT_TIMED_OUT");
     invariants::check_signals_once(
         &app,

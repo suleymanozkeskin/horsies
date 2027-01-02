@@ -66,7 +66,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(0)
 
     @perennial.graph(
-        'grf01_publish_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'grf01_publish_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(NodeIn(label='check'),), published=(NODE_VALUE,),
     )
     def publish_graph(g: perennial.GraphBuilder, value: NodeIn) -> perennial.GraphEnd[int]:

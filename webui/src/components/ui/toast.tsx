@@ -6,6 +6,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -68,18 +69,36 @@ const DEFAULT_DURATION_MS = 6_000;
 export function ToastProvider({ children }: { children: ReactNode }): ReactNode {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextId = useRef(1);
+  const mounted = useRef(true);
+  /** The auto-dismiss timer of each shown toast that has one, by toast id. */
+  const timers = useRef(new Map<number, number>());
+
+  // A timer that outlives the provider would set the state of a component that is gone.
+  useEffect(() => {
+    const pending = timers.current;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pending.forEach(timer => window.clearTimeout(timer));
+      pending.clear();
+    };
+  }, []);
 
   const dismiss = useCallback((id: number): void => {
+    window.clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
     setToasts(current => current.filter(toast => toast.id !== id));
   }, []);
 
   const notify = useCallback(
     (input: ToastInput): number => {
       const id = nextId.current++;
+      // The answer of a command can arrive after the unmount: there is no place to show it.
+      if (!mounted.current) return id;
       setToasts(current => [...current, { ...input, id }]);
       const duration = input.durationMs ?? DEFAULT_DURATION_MS;
       if (duration > 0) {
-        window.setTimeout(() => dismiss(id), duration);
+        timers.current.set(id, window.setTimeout(() => dismiss(id), duration));
       }
       return id;
     },

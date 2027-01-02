@@ -49,7 +49,7 @@ async def _notify(tx: perennial.AsyncCallerTransaction, channel: str) -> perenni
 
 
 @perennial.durable_function(
-    'fs_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+    'fs_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, statements: list[str]) -> perennial.WorkflowResult[str]:
     match statements:

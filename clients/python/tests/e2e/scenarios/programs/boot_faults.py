@@ -97,7 +97,7 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('boot', value.key, facts_of(attempt))
         return perennial.Ok(Done(key=value.key))
 
-    @perennial.durable_function('mod06_boot_durable', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('mod06_boot_durable', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def boot_durable(ctx: perennial.AsyncWorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(boot_task, value):
             case perennial.Completed(done):

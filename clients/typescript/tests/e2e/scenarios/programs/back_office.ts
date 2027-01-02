@@ -20,6 +20,7 @@ import {
   Duration,
   EndHook,
   Retry,
+  RunDeadline,
   RunLimit,
   Schedule,
   ScheduleSet,
@@ -183,7 +184,7 @@ export function program(mode: Mode): Program {
     input: LabelSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -193,7 +194,7 @@ export function program(mode: Mode): Program {
     input: LabelSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -203,7 +204,7 @@ export function program(mode: Mode): Program {
     input: h.runEndHookInput({ input: QuotaInSchema, output: DoneSchema }),
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -213,7 +214,7 @@ export function program(mode: Mode): Program {
     input: QuotaInSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     runLimit: QUOTA,
     endHooks: [EndHook.workflow(quotaReport)],

@@ -38,7 +38,7 @@ async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskR
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _limited_child(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
@@ -51,7 +51,7 @@ async def _limited_child(ctx: perennial.AsyncWorkflowContext, number: int) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _durable_parent(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
@@ -65,7 +65,7 @@ async def _durable_parent(ctx: perennial.AsyncWorkflowContext, number: int) -> p
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 def _graph_parent(builder: perennial.GraphBuilder, number: int) -> perennial.GraphEnd[int]:
@@ -79,7 +79,7 @@ def _graph_parent(builder: perennial.GraphBuilder, number: int) -> perennial.Gra
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _cycle_a(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
@@ -93,7 +93,7 @@ async def _cycle_a(ctx: perennial.AsyncWorkflowContext, number: int) -> perennia
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _cycle_b(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
@@ -107,7 +107,7 @@ async def _cycle_b(ctx: perennial.AsyncWorkflowContext, number: int) -> perennia
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _through_a(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
@@ -120,7 +120,7 @@ async def _through_a(ctx: perennial.AsyncWorkflowContext, number: int) -> perenn
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _through_unlimited(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:

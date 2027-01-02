@@ -4,6 +4,7 @@ route and its base tag, and how the adapter reads the path of a request."""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import MutableMapping
@@ -43,7 +44,7 @@ async def asgi_get(
         'method': 'GET',
         'path': path,
         'query_string': query,
-        'headers': [],
+        'headers': [(b'host', b'localhost')],
         'root_path': root_path,
     }
     if raw_path is not None:
@@ -70,7 +71,7 @@ async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of
     async with await _open(db_url):
         app, _ = await _web(db_url, allow_commands=False)
         async with app:
-            asgi = app.ops.web_ui(allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
+            asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
             meta = await _meta(asgi)
             status, _headers, page = await asgi_get(asgi, '/ops/', root_path='/ops')
     assert meta['trace_link_template'] == template
@@ -90,7 +91,7 @@ async def test_the_meta_route_reports_the_mount_the_switch_the_schema_the_trace_
     assert isinstance(meta['perennial_version'], str) and meta['perennial_version'] != ''
     assert meta['base_path'] == '/'
     assert meta['actions'] == 'ENABLED' and meta['can_act'] is True and meta['actions_disabled_reason'] is None
-    assert meta['schema'] == {'state': 'MATCH', 'version': 1, 'expected_version': 1}
+    assert meta['schema'] == {'state': 'MATCH', 'version': 2, 'expected_version': 2}
     assert meta['trace_link_template'] is None
     assert meta['commands'] == [
         'task_cancel',
@@ -136,6 +137,7 @@ def _request(path: str, grant: _core.AccessGrant, *, base_path: str = '') -> _co
         raw_query=None,
         intent_header=None,
         content_type=None,
+        host='localhost',
         body=b'',
         base_path=base_path,
         grant=grant,
@@ -148,7 +150,7 @@ async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refuse
         perennial.Definitions(), database=perennial.Database(url='postgresql://u@127.0.0.1:1/never_reached')
     )
     assert isinstance(created, perennial.Ok), created
-    web = created.value.ops.web_ui(allow_commands=True)
+    web = created.value.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=True)
     assert isinstance(web, AsgiWebUi), web
     refused = await web._handler.handle_async(
         _request('/api/meta', _core.AccessGrant(view='REFUSED', act='NOT_ASKED'))
@@ -158,6 +160,20 @@ async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refuse
 
 
 # --- the page of a client route ------------------------------------------------------------------------------------
+
+
+def _config_of(page: str) -> dict[str, str]:
+    """The config that the page of one answer holds in its `<meta>` element."""
+    found = re.search(r'<meta name="__PERENNIAL_UI__" content="([^"]*)">', page)
+    assert found is not None, page
+    return json.loads(html.unescape(found.group(1)))
+
+
+def _nonce_of(headers: dict[str, str]) -> str:
+    """The nonce that the content policy of one answer allows for a style element."""
+    found = re.search(r"style-src 'self' 'nonce-([0-9a-f]{64})';", headers['content-security-policy'])
+    assert found is not None, headers
+    return found.group(1)
 
 
 @pytest.mark.integration
@@ -172,13 +188,13 @@ async def test_a_client_route_gets_the_page_with_the_base_tag_and_the_config(db_
         app, web = await _web(db_url, allow_commands=False)
         async with app:
             status, headers, body = await asgi_get(web._asgi, path, query=query)
-            _, _, mounted = await asgi_get(web._asgi, path, root_path='/ops', query=query)
+            _, mounted_headers, mounted = await asgi_get(web._asgi, path, root_path='/ops', query=query)
     assert status == 200 and headers['content-type'] == 'text/html; charset=utf-8'
     page = body.decode()
     assert '<base href="/">' in page
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/", "apiBase": "/api"}' in page
+    assert _config_of(page) == {'basePath': '/', 'apiBase': '/api', 'styleNonce': _nonce_of(headers)}
     assert '<base href="/ops/">' in mounted.decode()
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/ops", "apiBase": "/ops/api"}' in mounted.decode()
+    assert _config_of(mounted.decode()) == {'basePath': '/ops', 'apiBase': '/ops/api', 'styleNonce': _nonce_of(mounted_headers)}
 
 
 @pytest.mark.integration
@@ -189,7 +205,7 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
         async with app:
             _, _, body = await asgi_get(web._asgi, '/')
     page = body.decode()
-    assert page.index('window.__PERENNIAL_UI__') < page.index('</head>')
+    assert page.index('<meta name="__PERENNIAL_UI__"') < page.index('</head>')
     assert page.index('<base href=') < page.index('</head>')
 
 

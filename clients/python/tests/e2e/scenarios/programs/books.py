@@ -149,7 +149,7 @@ def program() -> Program:
         return perennial.Ok(Closed(period=value.period, rows_kept=kept))
 
     @perennial.graph(
-        'mix02_close_books', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
+        'mix02_close_books', version=1, execution=perennial.Execution.ISOLATED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Books(period='check', block_seconds=0.0),),
     )
     def close_books(g: perennial.GraphBuilder, books: Books) -> perennial.GraphEnd[Closed]:

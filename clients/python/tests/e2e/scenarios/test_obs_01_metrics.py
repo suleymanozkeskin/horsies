@@ -45,7 +45,7 @@ APPROVER: Final = 'obs01metricsapprover'
 ORDER_ID: Final = 'o1'
 BATCH: Final = Batch(batch_id='obs01m-batch', orders=(Order(order_id=ORDER_ID, items=('a',), damaged_item=None),))
 REPORT: Final = BatchReport(batch_id=BATCH.batch_id, shipped=(ORDER_ID,), failed=())
-CATALOG: Final = Path(__file__).resolve().parents[5] / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+CATALOG: Final = Path(__file__).resolve().parents[5] / 'core/telemetry/src/telemetry/catalog_snapshot.txt'
 CATALOG_LABEL_RE: Final = re.compile(r'  label ([a-z_]+) \([^)]*\): (.*)')
 ID_RE: Final = re.compile(r'(?:tr|wr|wk)_[A-Za-z0-9_-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 LABEL_RE: Final = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')
@@ -79,7 +79,7 @@ class CatalogMetric:
 
 
 def metric_catalog() -> dict[str, CatalogMetric]:
-    """The metrics of `core/src/telemetry/catalog_snapshot.txt`, by their Prometheus name."""
+    """The metrics of `core/telemetry/src/telemetry/catalog_snapshot.txt`, by their Prometheus name."""
     catalog: dict[str, CatalogMetric] = {}
     name = ''
     for line in CATALOG.read_text(encoding='utf-8').splitlines():
@@ -333,7 +333,7 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
     )
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
 
         async def open_waits() -> dict[str, float]:
             """The open waits by kind that the metrics route of the web UI gives. The route reads the database at the

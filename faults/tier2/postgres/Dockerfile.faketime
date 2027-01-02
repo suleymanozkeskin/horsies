@@ -1,5 +1,5 @@
 # Digest-pinned PostgreSQL (Debian 13 trixie) with pinned libfaketime for Tier 2 DB clock-jump fault rows (L19).
-FROM ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+FROM ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
 
 ARG LIBFAKETIME_VERSION=0.9.10+2024-06-05+gba9ed5b2-0.6
 

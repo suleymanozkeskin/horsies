@@ -37,7 +37,6 @@ DIRECT_DB_URL: Final = os.environ.get(
 config = build_app_config()
 
 EVENTS_DIR_NAME: Final = '_events'
-END_WRITE_SPAN_ENDED_EVENTS_FILE: Final = 'end_write_span_ended.jsonl'
 ATTEMPT_COMPLETED_EVENTS_FILE: Final = 'attempt_completed.jsonl'
 
 Ok = perennial.Ok
@@ -181,7 +180,6 @@ class _TaskBuilder:
         timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
         new_execution = _redesigned_execution(execution)
         retry = _redesigned_retry(retry_policy, retry_on=retry_on)
-        cancel_grace = None if cancel_grace_ms is None else timedelta(milliseconds=cancel_grace_ms)
 
         def decorate(body: Any) -> perennial.Task[Any, Any, Any]:
             takes_runtime = _has_runtime_parameter(body)
@@ -213,13 +211,18 @@ class _TaskBuilder:
                         f'perennial.TaskResult[Any, {declared_error.__name__}]'
                     )
                 body_to_register = sync_wrapped
-            task: perennial.Task[Any, Any, Any] = perennial.task(
-                name,
-                execution=new_execution,
-                timeout=timeout,
-                retry=retry,
-                cancel_grace=cancel_grace,
-            )(body_to_register)
+            declared = (
+                perennial.task(name, execution=new_execution, timeout=timeout, retry=retry)
+                if cancel_grace_ms is None
+                else perennial.task(
+                    name,
+                    execution=new_execution,
+                    timeout=timeout,
+                    retry=retry,
+                    cancel_grace=timedelta(milliseconds=cancel_grace_ms),
+                )
+            )
+            task: perennial.Task[Any, Any, Any] = declared(body_to_register)
             self.tasks.append(task)
             return task
 
@@ -874,7 +877,7 @@ def fault_l5_zombie_default_policy(
     case_id: str = 'isolated_default_policy',
     hold_timeout_s: float = 90.0,
 ) -> Result[AttemptOutcomePayload, TaskError]:
-    """Default no-retry policy variant of L5 (crash-at-most-once/stalled-parent)."""
+    """Default no-retry policy variant of L5 (L3/stalled-parent)."""
     return _run_l5_sync_body(
         runtime,
         run_id=run_id,
@@ -1094,6 +1097,8 @@ def fault_l7_blackhole(
         perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
         perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
         perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+        perennial.BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+        perennial.BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
         perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
         perennial.BuiltInCode.NEIGHBOUR_STUCK,
     ),
@@ -2324,7 +2329,7 @@ def _l36_diamond_nodes(
     'fault_l36_diamond_promote_async',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L36_CHECK_INPUT,),
 )
 def fault_l36_diamond_promote_async(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
@@ -2335,7 +2340,7 @@ def fault_l36_diamond_promote_async(g: perennial.GraphBuilder, value: L36Diamond
     'fault_l36_diamond_promote_thread',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L36_CHECK_INPUT,),
 )
 def fault_l36_diamond_promote_thread(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
@@ -2346,7 +2351,7 @@ def fault_l36_diamond_promote_thread(g: perennial.GraphBuilder, value: L36Diamon
     'fault_l36_diamond_isolated_step',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(
         L36DiamondInput(run_id='check', wf_label='check', step_a_gate='', step_b_gate='b_go', step_c_gate='c_go'),
     ),
@@ -2407,7 +2412,7 @@ L4_DIAMOND_DEADLINE: Final = timedelta(minutes=30)
     'fault_l4_diamond',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=L4_DIAMOND_DEADLINE,
+    deadline=perennial.RunDeadline.after(L4_DIAMOND_DEADLINE),
     check_inputs=(_L4_CHECK_INPUT,),
 )
 def fault_l4_diamond(g: perennial.GraphBuilder, value: L4DiamondInput) -> perennial.GraphEnd[str]:
@@ -2423,8 +2428,6 @@ definitions = perennial.Definitions(
         fault_l4_diamond,
     ),
 )
-
-
 
 
 def _create_app(worker: perennial.Worker | None = None) -> perennial.AsyncPerennial:

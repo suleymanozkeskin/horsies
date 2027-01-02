@@ -79,13 +79,13 @@ def program(mode: Mode) -> Program:
     checkout_step = _body('checkout', execution, 'lim03_checkout_step')
 
     @perennial.graph(
-        'lim03_fulfil', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(OrderIn(ref='check'),)
+        'lim03_fulfil', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(OrderIn(ref='check'),)
     )
     def fulfil(g: perennial.GraphBuilder, value: OrderIn) -> perennial.GraphEnd[Charged]:
         pay = g.task('pay', fulfil_node, value)
         return g.end(output=pay, completes_when=perennial.AllOf(pay))
 
-    @perennial.durable_function('lim03_checkout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('lim03_checkout', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def checkout(ctx: perennial.AsyncWorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Charged]:
         match await ctx.run_step(checkout_step, value):
             case perennial.Completed(done):

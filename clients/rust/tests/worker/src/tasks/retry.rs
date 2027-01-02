@@ -1,4 +1,4 @@
-//! Retry task definitions for the Rust E2E worker suite (v0.9.0).
+//! Retry task definitions for the Rust E2E worker suite.
 
 use std::time::Duration;
 

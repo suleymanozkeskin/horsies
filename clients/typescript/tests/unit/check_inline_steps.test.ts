@@ -22,6 +22,7 @@ import {
   implement,
   ok,
   RunLimit,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 const COMMON = { input: h.int(), output: h.int(), timeout: Duration.seconds(5) } as const;
@@ -35,7 +36,7 @@ const inlinePublisher = defineTask({ name: "inline_publisher", ...COMMON, execut
 const inlineSlow = defineTask({ name: "inline_slow", ...COMMON, timeout: Duration.minutes(5), execution: "SHARED_ASYNC" });
 const slowDatabaseStep = defineDatabaseStepTask({ name: "slow_database_step", ...COMMON, timeout: Duration.minutes(5) });
 
-const FLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: null } as const;
+const FLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE } as const;
 const plainFlow = defineDurableFunction({ name: "inline_plain_flow", ...FLOW });
 const isolatedFlow = defineDurableFunction({ name: "inline_isolated_flow", ...FLOW });
 const limitedFlow = defineDurableFunction({ name: "inline_limited_flow", ...FLOW });

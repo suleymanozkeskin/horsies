@@ -21,6 +21,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type PublishedValue,
+  RunDeadline,
   type RunEndHookInput,
   type TaskDefinition,
   type TaskImplementation,
@@ -232,7 +233,7 @@ export function program(mode: Mode): Program {
     input: labelSchema,
     output: labelSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     endHooks: [EndHook.task(archiveCase)],
   });

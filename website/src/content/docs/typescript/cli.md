@@ -11,13 +11,13 @@ The `perennial` bin of the package has two commands for a module, and two tool c
 
 | Command | Does |
 |---------|------|
-| `perennial check <module> [--live]` | Validates the definitions that the module exports. With `--live`, also checks the database. |
+| `perennial check <module> [--live]` | Validates the definitions of the module. With `--live`, also checks the database. |
 | `perennial worker <module>` | Runs `app.serve()` on the app that the module exports. |
 | `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
-| `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. |
+| `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `DIR/perennial`. |
 | `perennial --version`, `perennial -V` | Prints `perennial <version>`. |
 
-`<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
+`<module>` is the path of a TypeScript or JavaScript module, or such a path with [an export](#name-an-export-of-the-module): `app.ts:buildApp`. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
 `perennial --help` and `perennial -h` print the usage. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64. The command then imports no module.
 
@@ -32,19 +32,21 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | Exit code | Meaning | Commands |
 |-----------|---------|----------|
 | 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
-| 1 | `worker`: it was refused for its configuration (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
+| 1 | `worker`: it was refused for its configuration, or the function of the module refused the app (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
-| 3 | The deployment refused the command (a `DeployError`), for example a database with no schema, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). | `worker`, `check --live` |
-| 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DEPLOYMENT_PROBLEM`), and the same command again is refused too. For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), until a worker installs it. | `worker`, `check --live` |
+| 4 | A transient cause stopped the command (`TRANSIENT_ERROR`), for example an unreachable database, a deadlock or a serialization conflict. The code in the printed line tells which. The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or the function of the module refused the app. | `check` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DEPLOYMENT_PROBLEM_MAY_CLEAR`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has `definitions` and no `app`. | all |
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
-- Start `perennial worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+- Start `perennial worker` again after 4, 5, 9 and 70, and after a crash. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+- A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s.
 
 A panic in a background thread of the core is a defect of Perennial. `perennial worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
@@ -68,6 +70,34 @@ Each command reads the export of the name above, and then the `default` export. 
 A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 6.
 
 `tasks.ts` and `app.ts` of [Getting Started](/perennial/typescript/quick-start/getting-started/) show a module with both exports.
+
+## Name an Export of the Module
+
+`<module>` can end with a colon and the name of an export. The export is an app, a `Definitions` value, or a function that returns the result of `Perennial.create`. The command calls the function with no argument:
+
+<!-- ts-check: skip partial -- uses the definitions of tasks.ts -->
+```ts
+import { Duration, Perennial } from "perennial-engine";
+
+import { definitions } from "./tasks.ts";
+
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
+  });
+}
+```
+
+```bash
+perennial check app.ts:buildApp
+perennial worker app.ts:buildApp
+```
+
+- Use the function when the configuration can be refused. The module does not throw, so `check` and `worker` print each problem with its place and its fix. `check` then exits with 8, and `worker` exits with 1.
+- Each child process and each thread seat of the worker calls the function too.
+- A function that returns another value, or a promise, is refused: 64 for `check`, 1 for `worker`. An error that the function throws is an error of the import.
+- A path with no export name reads `app`, `definitions` and `default` as before. It calls no function.
 
 ## `perennial check`
 
@@ -124,8 +154,8 @@ live check passed
 | Passed | `installation id: <id>`, the `[TRANSACTION]` line and `live check passed` on stdout | 0 |
 | Findings only | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per finding on stderr | 7 |
 | At least one problem | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per problem and finding on stderr | 8 |
-| The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 4 |
-| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 3 |
+| The live check did not run, for a transient cause | The findings of the static check, if there are some, then `transient error (CODE): detail` on stderr | 4 |
+| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | The findings of the static check, if there are some, then `deploy error (CODE): detail` on stderr | 3, or 9 when the cause can pass with no change of the deployment (`DATABASE_SERVER_DISK_FULL`) |
 | No `app` export | a message on stderr | 64 |
 
 ## `perennial worker`
@@ -141,6 +171,8 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785000+00:00
 ```
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
+
+A `SIGTERM` that comes before the command has loaded your module and begun to serve ends the process at once with the exit code 143, also when it is the first process of a container. Nothing was claimed or written. This window lasts as long as the load of your module; with a small test app on a Linux server it was about 0.2 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
 
 The [exit code](#exit-codes) names the cause of every other end.
 
@@ -158,7 +190,11 @@ A worker starts each child process with the command of its own process, then the
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 
-A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
+On Node, start the worker from built JavaScript in production, for example `perennial worker dist/app.js`. From `.ts` files, each child process also loads the code of Node that strips the types, which takes 12 MiB of memory or more in each one.
+
+An idle child process from built JavaScript has about 32 MiB of private memory. Under load it needs more, most of it for the garbage collector of V8: about 170 MiB at 10,000 short tasks or more in a second, and about 120 MiB at 100 bodies at a time that each keep 200 KB of JSON (Node 26, Linux on x86-64, one shared async child process with 100 seats). Set the memory limit of the worker for all its child processes under load.
+
+A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial-engine` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial-engine`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
 
 ## Next Steps
 

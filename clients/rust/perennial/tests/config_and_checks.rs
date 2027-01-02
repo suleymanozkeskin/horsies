@@ -94,7 +94,7 @@ impl Task for HighQueueTask {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
             .queue(Q_HIGH)
             .cancel_grace(Duration::from_secs(2))
-            .output_limit(OutputLimit::AtMost(1_073_741_824))
+            .output_limit(OutputLimit::AtMostBytes(1_073_741_824))
             .retry(Retry::none())
             .retention(Retention::days(7))
     }
@@ -1991,9 +1991,38 @@ fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_giv
         Config::new(Database::new(UNUSED_DB)).give_up_after(Duration::ZERO),
     )
     .expect("a zero give_up_after is a valid config");
-    let one_try = client.with_give_up_after(Duration::ZERO);
+    let one_try = client.with_give_up_after(Duration::ZERO).expect("one try");
     let longer = one_try.with_give_up_after(Duration::from_secs(1));
-    drop((one_try, longer));
+    assert!(longer.is_ok(), "{longer:?}");
+}
+
+/// The setting has two forms, and each value has one answer.
+#[test]
+fn a_bound_that_the_config_refuses_is_refused_by_with_give_up_after_with_the_same_problem() {
+    let of_the_config = |bound: Duration| {
+        let config = Config::new(Database::new(UNUSED_DB)).give_up_after(bound);
+        Client::create(Definitions::new(), config)
+    };
+    let client = Client::create(Definitions::new(), Config::new(Database::new(UNUSED_DB)))
+        .expect("the default bound");
+    for (bound, code) in [
+        (
+            Duration::new(1, 1_500),
+            CheckProblemCode::DurationNotWholeMicroseconds,
+        ),
+        (
+            Duration::from_secs(u64::MAX),
+            CheckProblemCode::ValueOutOfBound,
+        ),
+    ] {
+        let of_the_method = client
+            .with_give_up_after(bound)
+            .expect_err("the method refuses");
+        let of_the_config = of_the_config(bound).expect_err("the config refuses");
+        assert_eq!(of_the_method.problems, of_the_config.problems);
+        assert_eq!(of_the_method.problems.len(), 1);
+        assert_eq!(of_the_method.problems[0].code, code);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2664,7 +2693,7 @@ fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
 // One cause, one code: the core's check owns every repeated name, the workflow merge, every duration and every
 // schedule pattern; this client sends each declaration as given and reports none of these problems itself. The
 // expected problems are the core's: its codes (spec `spec/model/catalog.toml`), its subjects and its texts
-// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/src/worker/scheduler/calculator.rs`), in the
+// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/model/src/core/schedule_times.rs`), in the
 // order of the catalog, then subject.
 // ---------------------------------------------------------------------------------------------------------------------
 

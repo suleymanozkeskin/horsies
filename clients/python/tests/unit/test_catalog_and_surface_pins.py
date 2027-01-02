@@ -209,7 +209,7 @@ def test_config_defaults_pinned_to_catalog(
             app_defs = compile_mod.compile_app_definitions(perennial.Definitions(cluster=obj))
             # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
             settings = cast('dict[str, object]', app_defs['cluster_settings'])
-            assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
+            assert settings['stored_value_limit'] == {'kind': 'AT_MOST_BYTES', 'bytes': cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES}
             assert settings['request_record_days'] == cat_defaults.CLUSTER_REPEAT_RECORDS // days
             assert settings['worker_snapshot_days'] == cat_defaults.CLUSTER_WORKER_SNAPSHOTS // days
             assert settings['incident_record_days'] == cat_defaults.CLUSTER_INCIDENT_RECORDS // days
@@ -267,12 +267,12 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
     assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 6
     assert isinstance(perennial.PROCESS_LOSS_CODES, tuple)
-    assert len(perennial.PROCESS_LOSS_CODES) == 10
+    assert len(perennial.PROCESS_LOSS_CODES) == 12
     assert all(isinstance(code, perennial.BuiltInCode) for code in perennial.PROCESS_LOSS_CODES)
     assert perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in perennial.PROCESS_LOSS_CODES
     assert perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in perennial.PROCESS_LOSS_CODES
     assert perennial.BuiltInCode.NEIGHBOUR_STUCK in perennial.PROCESS_LOSS_CODES
-    assert len(list(perennial.CallName)) == 65
+    assert len(list(perennial.CallName)) == 68
     assert len(perennial.SUPPORTED_EXECUTION_KINDS) == 3
     assert perennial.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 

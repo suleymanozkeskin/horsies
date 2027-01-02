@@ -29,9 +29,15 @@ import type {
   BuiltInCode,
   RetryableBuiltInCode,
   Cap as CapType,
+  IdleClose as IdleCloseType,
+  IdleCloseApi,
   OutputLimit as OutputLimitType,
+  StoredValueLimit as StoredValueLimitType,
+  RunDeadline as RunDeadlineType,
+  RunDeadlineApi,
   CapApi,
   OutputLimitApi,
+  StoredValueLimitApi,
   PlaceReuseDelay as PlaceReuseDelayType,
   PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
@@ -103,6 +109,15 @@ import { Instant, exactMicros, isTime, timeToMicros } from "./value_kinds.ts";
 
 // ---- Internal runtime metadata shapes ----
 
+export interface RunDeadlineInternal extends RunDeadlineType {
+  /** The length from the due time of a run; `null`: no deadline. */
+  readonly _length: Duration | null;
+}
+
+export interface StoredValueLimitInternal extends StoredValueLimitType {
+  readonly _limit: { readonly kind: "AT_MOST_BYTES"; readonly bytes: number } | { readonly kind: "LARGEST_STORABLE" };
+}
+
 export interface OutputLimitInternal extends OutputLimitType {
   /** The most stored bytes of one attempt; `null`: no limit. */
   readonly _limit: number | null;
@@ -111,6 +126,10 @@ export interface OutputLimitInternal extends OutputLimitType {
 export interface CapInternal extends CapType {
   readonly _limit: number | null;
   readonly _stripes?: number | undefined;
+}
+
+export interface IdleCloseInternal extends IdleCloseType {
+  readonly _close: { readonly kind: "NEVER" } | { readonly kind: "AFTER"; readonly wait: Duration };
 }
 
 export interface QueueInternal extends QueueType {
@@ -232,7 +251,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   extends DurableFunctionDefinition<I, O, E> {
   readonly _signature: Signature<I, O, AnyErrorDefinition>;
   readonly _execution: WorkflowExecutionInternal;
-  readonly _deadline: Duration | null;
+  readonly _deadline: RunDeadlineInternal;
   readonly _retention: RetentionInternal | undefined;
   readonly _signals: readonly AnySignal[];
   readonly _published: readonly AnyPublishedValue[];
@@ -252,7 +271,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
 export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _signature: Signature<I, O, never>;
   readonly _execution: WorkflowExecutionInternal;
-  readonly _deadline: Duration | null;
+  readonly _deadline: RunDeadlineInternal;
   readonly _retention: RetentionInternal | undefined;
   readonly _signals: readonly AnySignal[];
   readonly _published: readonly AnyPublishedValue[];
@@ -344,11 +363,66 @@ export const Cap: CapApi = Object.freeze({
   },
 });
 
+const NEVER_CLOSE_IDLE: IdleCloseInternal = Object.freeze({ [brand]: "IdleClose" as const, _close: { kind: "NEVER" as const } });
+
+export const IdleClose: IdleCloseApi = Object.freeze({
+  NEVER: NEVER_CLOSE_IDLE,
+  after(wait: Duration): IdleCloseType {
+    const after: IdleCloseInternal = { [brand]: "IdleClose", _close: { kind: "AFTER", wait } };
+
+    return Object.freeze(after);
+  },
+});
+
+// A limit in a unit names its unit (`atMostBytes`); a limit of a count does not (`Cap.atMost`).
+
+const LARGEST_STORABLE_VALUE: StoredValueLimitInternal = Object.freeze({
+  [brand]: "StoredValueLimit" as const,
+  _limit: Object.freeze({ kind: "LARGEST_STORABLE" as const }),
+});
+
+export const StoredValueLimit: StoredValueLimitApi = Object.freeze({
+  LARGEST_STORABLE: LARGEST_STORABLE_VALUE,
+  atMostBytes(limit: number): StoredValueLimitType {
+    const atMost: StoredValueLimitInternal = {
+      [brand]: "StoredValueLimit",
+      _limit: Object.freeze({ kind: "AT_MOST_BYTES", bytes: limit }),
+    };
+
+    return Object.freeze(atMost);
+  },
+});
+
+const NO_RUN_DEADLINE: RunDeadlineInternal = Object.freeze({ [brand]: "RunDeadline" as const, _length: null });
+
+export const RunDeadline: RunDeadlineApi = Object.freeze({
+  NO_DEADLINE: NO_RUN_DEADLINE,
+  after(length: Duration): RunDeadlineType {
+    const after: RunDeadlineInternal = { [brand]: "RunDeadline", _length: length };
+
+    return Object.freeze(after);
+  },
+});
+
+/** The deadline that a definition gave. Another value, `null` too, is a defect of the caller: a program in JavaScript has no
+ * type that refuses it. */
+function declaredRunDeadline(call: string, deadline: RunDeadlineType): RunDeadlineInternal {
+  // SAFETY: the value of an untyped caller has any type, so it is judged as an unknown one; only `RunDeadline` sets this brand.
+  const given = deadline as unknown as { readonly [brand]?: unknown } | null | undefined;
+
+  if (given?.[brand] !== "RunDeadline") {
+    throw new PerennialDefect(call, "deadline is not RunDeadline.after(length) or RunDeadline.NO_DEADLINE");
+  }
+
+  // SAFETY: a run deadline is made by `RunDeadline`, which builds a `RunDeadlineInternal`.
+  return deadline as unknown as RunDeadlineInternal;
+}
+
 const UNLIMITED_OUTPUT: OutputLimitInternal = Object.freeze({ [brand]: "OutputLimit" as const, _limit: null });
 
 export const OutputLimit: OutputLimitApi = Object.freeze({
   UNLIMITED: UNLIMITED_OUTPUT,
-  atMost(limit: number): OutputLimitType {
+  atMostBytes(limit: number): OutputLimitType {
     const atMost: OutputLimitInternal = { [brand]: "OutputLimit", _limit: limit };
 
     return Object.freeze(atMost);
@@ -1177,7 +1251,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     version: declaration.version,
     _signature: { input: declaration.input, output: declaration.output, errors: declaration.errors },
     _execution: workflowExecutionOf(declaration.execution, declaration.queue),
-    _deadline: declaration.deadline,
+    _deadline: declaredRunDeadline("defineDurableFunction", declaration.deadline),
     // SAFETY: a retention is made by `Retention`; absent: the default of `Definitions`.
     _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _signals: [...(declaration.signals ?? [])],
@@ -1223,7 +1297,7 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     version: declaration.version,
     _signature: { input: declaration.input, output: declaration.output },
     _execution: workflowExecutionOf(declaration.execution, declaration.queue),
-    _deadline: declaration.deadline,
+    _deadline: declaredRunDeadline("defineGraph", declaration.deadline),
     // SAFETY: a retention is made by `Retention`; absent: the default of `Definitions`.
     _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _signals: [...(declaration.signals ?? [])],
@@ -1630,7 +1704,13 @@ export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I
 
 export type Cap = CapType;
 
+export type IdleClose = IdleCloseType;
+
 export type OutputLimit = OutputLimitType;
+
+export type StoredValueLimit = StoredValueLimitType;
+
+export type RunDeadline = RunDeadlineType;
 
 export type Definitions = DefinitionsType;
 

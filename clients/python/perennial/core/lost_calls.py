@@ -1,6 +1,6 @@
 """Reading back stored lost calls (`to_text()` forms) and held calls.
 
-The core gives, from the text of a lost call, the subtag, the run ids and the definition of the runs (`lost_call_runs`):
+The core gives, from the text of a lost call, the subtag, the run ids and the definition of the runs (`lost_call_parse`):
 a task name, or a workflow name, version and form. A ref read back from a text carries that definition.
 """
 # pyright: reportPrivateUsage=false
@@ -121,9 +121,7 @@ class _LostCallFacts:
 def _read_text(text: str) -> _LostCallFacts | InvalidCall[ParseInvalid]:
     """The facts of the lost call of `text`, or the refusal of the text."""
     try:
-        subtag = _core.lost_call_subtag(text)
-        key = _core.lost_call_key(text)
-        runs = _core.lost_call_runs(text)
+        subtag, key, runs = _core.lost_call_parse(text)
     except ValueError as err:
         return stored_text_refusal(err)
     return _LostCallFacts(subtag, key == 'KEYED', runs)
@@ -156,14 +154,14 @@ def _workflow_ref(run: uuid.UUID, runs: _core.LostWorkflowRuns) -> DurableRunRef
             return DurableRunRef(run_id, runs['workflow_name'], runs['version'], None)
         case _:
             raise PerennialDefect(
-                'lost_call_runs',
+                'lost_call_parse',
                 f'the core named the workflow form {form!r}, which is neither GRAPH nor DURABLE_FUNCTION',
             )
 
 
 def _task_runs(runs: _LostRuns, subtag: _core.LostTaskCallName) -> _core.LostTaskRuns:
     if runs['kind'] != 'TASK':
-        raise PerennialDefect('lost_call_runs', f'the {subtag} text names {runs["kind"]} runs, not task runs')
+        raise PerennialDefect('lost_call_parse', f'the {subtag} text names {runs["kind"]} runs, not task runs')
     return runs
 
 
@@ -171,14 +169,14 @@ def _workflow_runs(
     runs: _LostRuns, subtag: _core.LostWorkflowCallName | Literal['SIGNAL_OR_START']
 ) -> _core.LostWorkflowRuns:
     if runs['kind'] != 'WORKFLOW':
-        raise PerennialDefect('lost_call_runs', f'the {subtag} text names {runs["kind"]} runs, not workflow runs')
+        raise PerennialDefect('lost_call_parse', f'the {subtag} text names {runs["kind"]} runs, not workflow runs')
     return runs
 
 
 def _signaled_run(runs: _LostRuns) -> uuid.UUID:
     """The run that a lost signal named."""
     if runs['kind'] != 'SIGNAL_TARGET':
-        raise PerennialDefect('lost_call_runs', f'the SIGNAL text names {runs["kind"]} runs, not the run that the signal named')
+        raise PerennialDefect('lost_call_parse', f'the SIGNAL text names {runs["kind"]} runs, not the run that the signal named')
     return runs['runs'][0]
 
 

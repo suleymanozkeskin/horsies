@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
 import type { WorkflowContext } from "../../perennial/src/engine/types.ts";
@@ -27,7 +27,7 @@ const flow = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
 });
 
 const taskRun = task.ref(makeTaskRunIdFromUuid(RUN_UUID));

@@ -16,7 +16,7 @@ use crate::client::{
     UsedDefault,
 };
 use crate::compile::{PanicStrategy, compile};
-use crate::config_data::client_config_data;
+use crate::config_data::{ConfigRefusal, client_config_data};
 use crate::reasons::{CallName, InvalidConfig, ReasonSubject};
 use crate::registry::Registry;
 
@@ -245,20 +245,7 @@ pub(crate) fn check_config(
     let codec = crate::bodies::app_codec_of(config.value_codec.as_ref());
     let data = match client_config_data(config, codec, &child) {
         Ok(data) => data,
-        Err(refused) => {
-            return Err(invalid_config_of(
-                CallName::Create,
-                vec![ConfigProblem {
-                    code: refused.code,
-                    severity: CheckSeverity::Problem,
-                    subject: CheckSubject {
-                        text: refused.subject,
-                    },
-                    detail: refused.detail,
-                    location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
-                }],
-            ));
-        }
+        Err(refused) => return Err(refused_config(refused)),
     };
     let refusals = compiled.refusals;
     let inputs = ClientInputs {
@@ -272,6 +259,22 @@ pub(crate) fn check_config(
         record_unions: compiled.record_unions,
     };
     answer_with_refusals(CallName::Create, check_client(inputs), &refusals, |_| &[])
+}
+
+/// The refusal of the one config value that `refused` names.
+pub(crate) fn refused_config(refused: ConfigRefusal) -> InvalidConfig {
+    invalid_config_of(
+        CallName::Create,
+        vec![ConfigProblem {
+            code: refused.code,
+            severity: CheckSeverity::Problem,
+            subject: CheckSubject {
+                text: refused.subject,
+            },
+            detail: refused.detail,
+            location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+        }],
+    )
 }
 
 #[cfg(test)]

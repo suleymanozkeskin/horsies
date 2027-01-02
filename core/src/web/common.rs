@@ -1,6 +1,7 @@
 //! The answers of the web routes: one error type with a closed code set, and
 //! the parsers of the request text. Every refusal is the JSON body
-//! `{"code": ..., "detail": ...}`; two different causes never share a code. The code
+//! `{"code": ..., "detail": ...}`; two different causes never share a code. The detail never
+//! holds a text of the database or of its connection ([`DetailText`]). The code
 //! `QUERY_VALUE_NOT_ACCEPTED` has more fields: [`RefusedQueryValue`].
 
 #![deny(
@@ -18,8 +19,8 @@ use axum::Json;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::broker::BrokerError;
-use crate::core::defaults::PAGE_MAXIMUM;
+use perennial_core_model::core::defaults::PAGE_MAXIMUM;
+use perennial_core_store::broker::BrokerError;
 
 use super::closed_values::value_in;
 
@@ -35,6 +36,10 @@ pub(crate) enum ApiCode {
     NotAuthorized,
     /// An action request without the intent header.
     IntentHeaderMissing,
+    /// The web UI does not serve the host that the request names.
+    HostNotServed,
+    /// The access rule of the app could not decide about the caller.
+    AccessRuleFailed,
     /// The request text is not valid (path, query, body).
     InvalidInput,
     /// A query parameter takes one value of a closed set, and the text is none
@@ -104,6 +109,7 @@ pub(crate) enum ApiCode {
     DatabasePartitionMissing,
     /// The schema holds no version row: it is not the chain of this build.
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     /// The schema is of a version above the one of this build.
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
@@ -140,6 +146,102 @@ pub(crate) enum ApiCode {
     StreamLimitReached,
     /// A refusal that the route's call cannot produce.
     UnexpectedRefusal,
+}
+
+/// Where the detail text of a code comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetailText {
+    /// It tells about the request, or about a fact that the core read: the caller gets it.
+    OfTheRequest,
+    /// The cause can hold a server error or the connection URL. The caller gets this text, and
+    /// the log gets the cause.
+    Fixed(&'static str),
+}
+
+/// The text for a schema that does not fit. `GET /api/meta` gives the versions.
+const SCHEMA_DOES_NOT_FIT: &str =
+    "the schema of the database does not fit this build; the log of the web host has the cause";
+
+/// The text for an access rule of the app that could not decide.
+const ACCESS_NOT_CHECKED: &str =
+    "the web UI could not check who asks; the same request may succeed later";
+
+/// The text for a time whose range of ids is not open.
+const NO_STORAGE_FOR_THE_TIME: &str =
+    "the storage for the time of the request does not exist yet; the same request may succeed later";
+
+impl ApiCode {
+    /// What the detail of an answer with this code may hold. Pure.
+    const fn detail_text(self) -> DetailText {
+        match self {
+            Self::DatabaseUnavailable => DetailText::Fixed(
+                "the database did not answer; the same request may succeed later",
+            ),
+            Self::AccessRuleFailed => DetailText::Fixed(ACCESS_NOT_CHECKED),
+            Self::LostReply => DetailText::Fixed(
+                "the commit reply was lost; repeat with the same command_id",
+            ),
+            Self::ReadFailed => DetailText::Fixed(
+                "the read failed, and a repeat does not help; the log of the web host has the cause",
+            ),
+            Self::StoredRowRefused | Self::DatabaseSchemaRowUnreadable => DetailText::Fixed(
+                "a stored row does not read back; the log of the web host has the cause",
+            ),
+            Self::UnexpectedRefusal => DetailText::Fixed(
+                "the request was refused for a cause that has no code of its own; the log of the \
+                 web host has the cause",
+            ),
+            Self::IdRangeNotOpen => DetailText::Fixed(NO_STORAGE_FOR_THE_TIME),
+            Self::DatabasePartitionMissing => DetailText::Fixed(
+                "a partition of the database is missing; the log of the web host has the cause",
+            ),
+            Self::DatabaseSchemaObjectMissing
+            | Self::DatabaseSchemaNotOwnChain
+            | Self::DatabaseSchemaHasNoUpgradePath
+            | Self::DatabaseSchemaNewerThanClient
+            | Self::DatabaseSchemaOlderThanClient
+            | Self::SchemaMigrationBlockedByOlderWorkers
+            | Self::DatabaseSchemaVersionDiffersFromClient
+            | Self::DatabaseOfOtherClientFamily => DetailText::Fixed(SCHEMA_DOES_NOT_FIT),
+            Self::NotAuthorized
+            | Self::IntentHeaderMissing
+            | Self::HostNotServed
+            | Self::InvalidInput
+            | Self::QueryValueNotAccepted
+            | Self::RouteNotFound
+            | Self::RunNotFound
+            | Self::RunDroppedByRetention
+            | Self::RunDroppedOutsideRetention
+            | Self::RunNotFoundMayStillCommit
+            | Self::RunLimitHasNoKeyField
+            | Self::RunLimitNotKeyedByCreatingRun
+            | Self::WorkerNotFound
+            | Self::QueueNotRegistered
+            | Self::ScheduleNotRegistered
+            | Self::RunLimitNotRegistered
+            | Self::ScheduleWasRemoved
+            | Self::NotQuarantined
+            | Self::QuarantineNotCurrent
+            | Self::CommandOnOwnRun
+            | Self::VersionMoveOfGraphRun
+            | Self::WorkflowVersionNotRegistered
+            | Self::WakeUpRouteNotRegistered
+            | Self::VersionMoveChangesRunLimit
+            | Self::VersionMoveDropsBufferedSignal
+            | Self::RunAlreadyEnded
+            | Self::CommandNotAllowedInState
+            | Self::CancelRefusedTaskRunning
+            | Self::CommandIdReused
+            | Self::OutcomeUnknowable
+            | Self::TaskRunIsStepOfWorkflowRun
+            | Self::AssetsMissing
+            | Self::RequestBodyTooLarge
+            | Self::WorkerAlreadyDeclaredDead
+            | Self::FeedPositionAheadOfReader
+            | Self::FeedGap
+            | Self::StreamLimitReached => DetailText::OfTheRequest,
+        }
+    }
 }
 
 /// The query value that is outside its closed set.
@@ -182,11 +284,27 @@ pub(crate) struct ApiError {
 }
 
 impl ApiError {
-    pub(crate) fn new(status: StatusCode, code: ApiCode, detail: impl Into<String>) -> Self {
+    /// The refusal `code`. `cause` is its detail, when the caller may read it. Else the detail is
+    /// the fixed text of the code, and `cause` goes to the log ([`DetailText`]).
+    pub(crate) fn new(status: StatusCode, code: ApiCode, cause: impl Into<String>) -> Self {
+        let detail = match code.detail_text() {
+            DetailText::OfTheRequest => cause.into(),
+            DetailText::Fixed(text) => {
+                let cause: String = cause.into();
+                tracing::warn!(
+                    status = status.as_u16(),
+                    code = ?code,
+                    %cause,
+                    "a web request was answered {}: {cause}",
+                    status.as_u16(),
+                );
+                text.to_owned()
+            }
+        };
         Self {
             status,
             code,
-            detail: detail.into(),
+            detail,
             facts: RefusalFacts::NoMoreFields {},
         }
     }
@@ -238,7 +356,7 @@ impl ApiError {
     }
 
     /// The answer for a failed broker operation: 503 when the cause may
-    /// clear, 500 when it stays. `what` names the read or the command.
+    /// clear, 500 when it stays. `what` names the read or the command in the log.
     pub(crate) fn from_broker(what: &str, error: &BrokerError) -> Self {
         let detail = format!("{what} failed: {error}");
         match error.is_retryable() {
@@ -263,7 +381,7 @@ impl ApiError {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ApiCode::LostReply,
-            format!("{what}: the commit reply was lost; repeat with the same command_id"),
+            format!("{what}: the commit reply was lost"),
         )
     }
     #[cfg(test)]
@@ -358,10 +476,10 @@ pub(crate) fn parse_run_id(raw: &str) -> Result<Uuid, ApiError> {
     if let Ok(id) = Uuid::parse_str(raw) {
         return Ok(id);
     }
-    if let Ok(id) = crate::text_forms::TaskRunIdText::parse(raw) {
+    if let Ok(id) = perennial_core_model::core::id_texts::TaskRunIdText::parse(raw) {
         return Ok(id.0);
     }
-    if let Ok(id) = crate::text_forms::WorkflowRunIdText::parse(raw) {
+    if let Ok(id) = perennial_core_model::core::id_texts::WorkflowRunIdText::parse(raw) {
         return Ok(id.0);
     }
     Err(ApiError::invalid(format!("{raw:?} is not a run id")))
@@ -380,6 +498,21 @@ pub(crate) fn parse_whole(name: &str, raw: &str, minimum: i64) -> Result<i64, Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cause_of_the_database_is_in_no_detail_and_a_cause_of_the_request_is() {
+        let hidden = ApiError::from_broker(
+            "task read",
+            &BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Shape {
+                statement: "read_task",
+                reason: "SERVER TEXT".to_owned(),
+            }),
+        );
+        assert!(!hidden.detail().contains("SERVER TEXT"), "{hidden:?}");
+        assert!(!hidden.detail().is_empty());
+        let shown = ApiError::invalid("size must be a whole number");
+        assert_eq!(shown.detail(), "size must be a whole number");
+    }
 
     #[test]
     fn a_page_size_outside_the_bound_is_refused() {
@@ -429,10 +562,10 @@ mod tests {
         let id = Uuid::parse_str("0190a3c0-0000-7000-8000-000000000001").expect("a uuid");
         assert!(parse_run_id("not-a-uuid").is_err());
         assert_eq!(parse_run_id(&id.to_string()).ok(), Some(id));
-        let task = crate::text_forms::TaskRunIdText(id)
+        let task = perennial_core_model::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("a task run text form");
-        let workflow = crate::text_forms::WorkflowRunIdText(id)
+        let workflow = perennial_core_model::core::id_texts::WorkflowRunIdText(id)
             .to_text()
             .expect("a workflow run text form");
         assert_eq!(parse_run_id(&task).ok(), Some(id));
@@ -483,6 +616,8 @@ mod tests {
         match code {
             ApiCode::NotAuthorized => "NOT_AUTHORIZED",
             ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
+            ApiCode::HostNotServed => "HOST_NOT_SERVED",
+            ApiCode::AccessRuleFailed => "ACCESS_RULE_FAILED",
             ApiCode::InvalidInput => "INVALID_INPUT",
             ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
@@ -515,6 +650,7 @@ mod tests {
             ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             ApiCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            ApiCode::DatabaseSchemaHasNoUpgradePath => "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
             ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
             ApiCode::SchemaMigrationBlockedByOlderWorkers => {
@@ -539,9 +675,11 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 50] = [
+    const EVERY_CODE: [ApiCode; 53] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
+        ApiCode::HostNotServed,
+        ApiCode::AccessRuleFailed,
         ApiCode::InvalidInput,
         ApiCode::QueryValueNotAccepted,
         ApiCode::RouteNotFound,
@@ -574,6 +712,7 @@ mod tests {
         ApiCode::DatabaseSchemaObjectMissing,
         ApiCode::DatabasePartitionMissing,
         ApiCode::DatabaseSchemaNotOwnChain,
+        ApiCode::DatabaseSchemaHasNoUpgradePath,
         ApiCode::DatabaseSchemaNewerThanClient,
         ApiCode::DatabaseSchemaOlderThanClient,
         ApiCode::SchemaMigrationBlockedByOlderWorkers,
@@ -604,7 +743,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 50);
+        assert_eq!(seen.len(), EVERY_CODE.len());
     }
 
     #[test]

@@ -24,6 +24,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -139,7 +140,7 @@ function buildIsolatedFamily(): BuiltFamily {
     input: JOB_INPUT,
     output: DONE_OUTPUT,
     execution: executionOf("isolated"),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -163,7 +164,7 @@ function buildIsolatedFamily(): BuiltFamily {
     input: JOB_INPUT,
     output: DONE_OUTPUT,
     execution: executionOf("isolated"),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -202,7 +203,7 @@ function buildSharedAsyncFamily(): BuiltFamily {
     input: JOB_INPUT,
     output: DONE_OUTPUT,
     execution: executionOf("shared_async"),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -226,7 +227,7 @@ function buildSharedAsyncFamily(): BuiltFamily {
     input: JOB_INPUT,
     output: DONE_OUTPUT,
     execution: executionOf("shared_async"),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

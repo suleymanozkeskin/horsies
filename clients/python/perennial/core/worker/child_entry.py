@@ -23,6 +23,7 @@ from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCa
 from perennial.core.settings import app_locator_of_this_process
 from perennial.core.worker.import_path import words_before_the_module
 from perennial.core.worker.rerun_entry import (
+    EntryNotRerunnable,
     ModuleEntry,
     NotRerunnableEntry,
     ScriptEntry,
@@ -64,8 +65,14 @@ _child_host_started = False
 
 
 def child_host_started() -> bool:
-    """Whether the program of this child reached `app.serve()`: from then on the core host owns the socket to the worker."""
+    """Whether the thread of the core host of this child started: from then on the host owns the socket to the worker."""
     return _child_host_started
+
+
+def note_child_host_started() -> None:
+    """Called once by the child, as soon as the thread of its core host started."""
+    global _child_host_started
+    _child_host_started = True
 
 
 def current_child_start() -> ChildStart | None:
@@ -118,11 +125,9 @@ def the_one_serve_of_this_process() -> Generator[None, None, None]:
 
 
 def _serve_as_child_blocking(app: AsyncPerennial | Perennial, start: ChildStart) -> NoReturn:
-    from perennial.core.worker.child_main import end_child, run_child_with_app
+    from perennial.core.worker.child_main import serve_child_to_its_end
 
-    global _child_host_started
-    _child_host_started = True
-    end_child(run_child_with_app(start.socket_fd, start.worker_pid, app))
+    serve_child_to_its_end(start.socket_fd, start.worker_pid, app)
 
 
 async def enter_serve_async(app: AsyncPerennial, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
@@ -142,6 +147,26 @@ def enter_serve_blocking(app: Perennial, *, has_worker: bool) -> InvalidCall[Ser
     return _refusal_of_unrerunnable_entry(has_worker=has_worker)
 
 
+def text_of_unrerunnable_entry(reason: EntryNotRerunnable, entry: str) -> str:
+    """The cause and the repair for a command line that a child cannot run again."""
+    match reason:
+        case EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND:
+            return (
+                f'{reason.value}: the script {entry!r} is not there, seen from the present directory of the process, so no '
+                'child can run it. Keep the file, and do not change the directory before `serve`.'
+            )
+        case (
+            EntryNotRerunnable.INTERACTIVE_INTERPRETER
+            | EntryNotRerunnable.ENTRY_MISSING
+            | EntryNotRerunnable.COMMAND_TEXT
+            | EntryNotRerunnable.SCRIPT_FROM_STDIN
+        ):
+            return (
+                f'{reason.value}: the entry {entry!r} cannot be run again by a child. Start the worker from a '
+                'script file or with `python -m module`, or with `perennial worker <app>`.'
+            )
+
+
 def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
     if not has_worker or app_locator_of_this_process() is not None:
         return None
@@ -152,10 +177,7 @@ def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInva
                 code=InvalidCallCode.WORKER_ENTRY_NOT_RERUNNABLE,
                 field='sys.orig_argv',
                 subject=ReasonSubject(call=CallName.SERVE, target=None),
-                detail=(
-                    f'{reason.value}: the entry {detail!r} cannot be run again by a child. Start the worker from a '
-                    'script file or with `python -m module`, or with `perennial worker <app>`.'
-                ),
+                detail=text_of_unrerunnable_entry(reason, detail),
             )
         case ScriptEntry() | ModuleEntry():
             return None

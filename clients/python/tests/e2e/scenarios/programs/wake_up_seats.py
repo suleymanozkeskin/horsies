@@ -119,7 +119,7 @@ def _tell_seats(mode: Mode) -> perennial.DurableFunction[SeatIn, SeatsOfWakeUps,
     name = f'wake_up_seats_tell_{mode.value}'
     if mode.blocking:
 
-        @perennial.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function(name, version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def tell_blocking(ctx: perennial.WorkflowContext, value: SeatIn) -> perennial.WorkflowResult[SeatsOfWakeUps]:
             first = _recorded(ctx.record(seat_here))
             ctx.sleep(SLEEP)
@@ -127,7 +127,7 @@ def _tell_seats(mode: Mode) -> perennial.DurableFunction[SeatIn, SeatsOfWakeUps,
 
         return tell_blocking
 
-    @perennial.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function(name, version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def tell_async(ctx: perennial.AsyncWorkflowContext, value: SeatIn) -> perennial.WorkflowResult[SeatsOfWakeUps]:
         first = _recorded(await ctx.record(seat_here))
         await ctx.sleep(SLEEP)
@@ -150,7 +150,7 @@ def program() -> Program:
         return perennial.Ok(Stood(key=value.key))
 
     @perennial.durable_function(
-        'wake_up_seats_block_a_seat', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE
+        'wake_up_seats_block_a_seat', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     def block_a_seat(ctx: perennial.WorkflowContext, value: SeatIn) -> perennial.WorkflowResult[Seat]:
         seat = _recorded(ctx.record(seat_here))

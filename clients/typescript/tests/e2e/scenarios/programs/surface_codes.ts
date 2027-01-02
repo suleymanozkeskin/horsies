@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   definePublishedValue,
   defineDatabaseStepTask,
@@ -42,6 +43,7 @@ import {
   type TaskDefinition,
   type Worker,
   type WorkflowContext,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -186,7 +188,7 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 const OTHER_CLUSTER_SETTINGS: Cluster = {
-  storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
+  storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES),
   batchesAtOnce: 7,
   lockEntriesForOtherApps: 1_000_000,
 };
@@ -382,7 +384,7 @@ export function program(): Program {
     return ok({ label: value.label });
   });
 
-  const durable = { version: 1, input: label, output: label, execution, deadline: WORKFLOW_DEADLINE } as const;
+  const durable = { version: 1, input: label, output: label, execution, deadline: RunDeadline.after(WORKFLOW_DEADLINE) } as const;
 
   const refusedSend = defineDurableFunction({ name: "surface_codes_refused_send", ...durable });
 
@@ -426,7 +428,7 @@ export function program(): Program {
   const pausedDeadline = defineDurableFunction({
     name: "surface_codes_paused_deadline",
     ...durable,
-    deadline: Duration.seconds(2),
+    deadline: RunDeadline.after(Duration.seconds(2)),
     queue: PAUSED_DEADLINE_QUEUE,
   });
 
@@ -671,7 +673,7 @@ export function program(): Program {
     ],
   };
 
-  const definitions = scenarioDefinitions({ ...listed, cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES } });
+  const definitions = scenarioDefinitions({ ...listed, cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) } });
   const definitionsWithOtherClusterSettings = scenarioDefinitions({ ...listed, cluster: OTHER_CLUSTER_SETTINGS });
 
   cached = {
@@ -735,7 +737,7 @@ export function alternateProgram(): AlternateProgram {
     input: label,
     output: label,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     runLimit: LIMIT_B,
   });
 
@@ -745,7 +747,7 @@ export function alternateProgram(): AlternateProgram {
     definitions: scenarioDefinitions({
       tasks: [limitedTaskBody, databaseStepAsTaskBody],
       workflows: [limitedFlowBody],
-      cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+      cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
     }),
     limitedTask,
     limitedFlow,

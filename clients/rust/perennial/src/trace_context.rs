@@ -34,10 +34,12 @@ struct ActiveTrace {
 
 fn active_trace() -> Option<ActiveTrace> {
     let context = Context::current();
-    let span_context = context.span().span_context().clone();
+    let span = context.span();
+    let span_context = span.span_context();
     if !span_context.is_valid() {
         return None;
     }
+    let trace_id = Uuid::from_bytes(span_context.trace_id().to_bytes());
     let mut carrier = BTreeMap::new();
     global::get_text_map_propagator(|propagator| {
         propagator.inject_context(&context, &mut CarrierInjector(&mut carrier));
@@ -52,10 +54,7 @@ fn active_trace() -> Option<ActiveTrace> {
             format!("the carrier text does not encode as JSON: {cause}"),
         ),
     };
-    Some(ActiveTrace {
-        trace_id: Uuid::from_bytes(span_context.trace_id().to_bytes()),
-        carrier,
-    })
+    Some(ActiveTrace { trace_id, carrier })
 }
 
 /// The trace of a task send, workflow start or rerun, or `None` when the

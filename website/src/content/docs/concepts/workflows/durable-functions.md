@@ -92,7 +92,7 @@ async def check_stock(attempt: AsyncAttempt, input: str) -> TaskResult[bool]:
     "checkout",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(Approved,),
     published=(STAGE,),
 )
@@ -294,15 +294,46 @@ A step that the record holds is not run again. A step that was started before a 
 
 Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
 
-- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value. The first run and each replay give `Ok(value)`, with the value as the record holds it, read back as the return type of `compute`. A value above 1 MiB gives `Err(InvalidCall)` with `VALUE_TOO_LARGE`. A function that names no return type (a `lambda`) gives plain JSON: a dataclass comes back as a `dict`.
+- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value. The first run and each replay give `Ok(value)`, with the value as the record holds it, read back as the return type of `compute`. A value above 1 MiB, or above the stored value limit of the cluster when that is lower, gives `Err(InvalidCall)` with `VALUE_TOO_LARGE`. A function that names no return type (a `lambda`) gives plain JSON: a dataclass comes back as a `dict`.
 - does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
-- does not catch the `PerennialDefect` of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type quarantines the run with `RECORD_UNREADABLE`. When the value codec raises on a value of a `ctx` call, on a stored value or on the returned value, the wake-up ends, and the run is due again after 5 seconds. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when Perennial refuses it: a step input, a published value or a reply that does not fit its declared type, a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. An `except` around the `ctx` call does not change that, and each later `ctx` call raises the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on.
+- does not catch the `PerennialDefect` of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type quarantines the run with `RECORD_UNREADABLE`. When the value codec raises on a value of a `ctx` call or on a stored value, the wake-up ends, and the run is due again after 5 seconds. When it raises on the returned value, the wake-up ends with `RESULT_REFUSED_BY_VALUE_CODEC`: the run is due again after 30 seconds, and the end counts toward `wake_up_crash_limit`. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when Perennial refuses it: a step input, a published value or a reply that does not fit its declared type, an `until` with no time zone, an argument of another type, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. An `except` around the `ctx` call does not change that, and each later `ctx` call raises the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step or a child whose input is above the stored value limit does not quarantine the run: it ends at its start with `NotCompleted` and the code `STEP_INPUT_REFUSED`, and the body gets that outcome. This end is recorded, so a replay gives the same end, also after you raise the limit.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`, and so does a body that returns before it made every recorded call. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 - makes one `ctx` call at a time. A call that comes while another one runs is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the refusal. To run steps beside each other, start each one with `await ctx.start_step(...)` and wait with `ctx.wait_all`.
 
 `perennial check` scans the body for direct reads of a clock, randomness, the environment and files, for network and database calls, for iteration over a set, for threads, asyncio tasks and the asyncio forms that cancel or shield the body (`asyncio.timeout`, `asyncio.wait_for`, `asyncio.shield`, `asyncio.to_thread`), and for a handler that catches `BaseException` (the `DURABLE_BODY_*` codes). See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
 The body scan reads the source of the body, and of each plain function that the body gives its context. It finds a call by the function that the name means, so renamed imports of the module do not hide it. It cannot see a call through other helpers, through type aliases or through a name that the body binds itself (an import inside the body too), and it cannot see a body whose source it cannot read. The scan runs no code of the app, so it does not see an object that a property or the `__getattr__` of a module gives. A side effect in a helper that reaches no recorded context call can repeat on every replay.
+
+### The Rules Hold for Every Helper
+
+The rules hold for the body **and for every function that the body calls**, at every depth. A helper gets the time, an id or a random value as an argument, from `await ctx.now()`, `await ctx.new_id()` or `await ctx.record(compute)`. A helper does no I/O: a task does it.
+
+<!-- check: skip partial -- shows one helper in the wrong and in the right form -->
+```python
+# Wrong: the helper reads the clock. Each replay makes another invoice.
+def make_invoice(order: Order) -> Invoice:
+    return Invoice(order_id=order.order_id, issued_at=datetime.now(UTC))
+
+# Right: the helper gets the time, and the record of the run holds it.
+def make_invoice(order: Order, issued_at: datetime) -> Invoice:
+    return Invoice(order_id=order.order_id, issued_at=issued_at)
+
+# In the body:
+invoice = make_invoice(order, await ctx.now())
+sent = await ctx.run_step(send_invoice, invoice)
+```
+
+**What the check reads.** `perennial check` reads the body, and each plain function that the body gives its `ctx`. It reads a body under a decorator with `functools.wraps` like a plain one. It reads no other helper: `make_invoice` with the clock read passes the check. So this rule is yours to keep.
+
+**What happens when a helper breaks the rule:**
+
+- The value goes into the input of a step: the next replay finds another input, and the run is quarantined with `STEP_INPUT_CHANGED`.
+- The value decides which `ctx` call comes next: the run is quarantined with `JOURNAL_MISMATCH` at the first call that differs.
+- In both cases the run does not fail, and a step that the record holds does not run again. The run waits until you repair the code and unblock it.
+- A request, a file or a row that the helper itself writes is in no record. It happens again on each replay, and nothing reports it.
+- A value that reaches no `ctx` call is not compared either.
+
+**How to find it before a deploy.** `app.ops.replay_test(max_runs=1_000)` replays the open runs on this build and gives `ReplayFoundProblems` with the runs that would be quarantined. It needs open runs with a recorded call after the helper. A repair that adds a `ctx` call changes the order of the calls of open runs: put it behind a patch, see [Versions and Patches](#versions-and-patches).
 
 ## Declare Wait Targets
 
@@ -331,7 +362,7 @@ A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`Ch
     "settle_order",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
 )
 async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResult[Receipt, OrderError]:
     picked = pick_card_task(order)
@@ -350,10 +381,10 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. A step whose `start_by` names a time that passed before the start of the step sends no task run: it ends `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
 | `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait`, `wait_first`, `wait_all` or `stop_steps`. |
 | `start_steps(task, items)` | Sends one step of `task` for each `StepItem(input, start_by=, priority=, end_hooks=)`, 1 to 10,000, and gives their `Pending` in item order for `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that failed; the other items start. A list that does not fit into the segment starts nothing: raise `max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. |
-| `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
+| `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run or the window of an end request passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. `check` refuses `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`, and, for an app with a `Worker`, `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. |
 | `run_database_step(task, input)` | Runs a `@perennial.database_step_task`. Its body writes your tables in the transaction that records the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/perennial/concepts/workflows/subworkflows/). |
-| `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. |
+| `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. An argument that Perennial refuses is recorded too: `send`, `start` and `signal_or_start` give `InvalidCall` with the code and the `field` of the refusal, for example `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`, and the replay gives the same refusal. When the worker cannot make the id of the new run (its clock is outside the time range of an id), nothing is recorded: the wake-up ends, and the run is due again after 5 seconds. |
 | `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `other_targets`. |
 | `publish(value, v)` | Writes a published value of this run. It gives no outcome. When the database fails during the write, the wake-up ends, and the next wake-up makes the call again. A value over the registered limit, or a name that `published=` does not list, quarantines the run. No step records such a call: after a deploy that corrects the cause, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
@@ -380,7 +411,7 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `run_database_step` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the Perennial database. See [Database Steps](#database-steps). |
 
 - Each kind keeps its result in the record of the run. A replay does not run the body again.
-- A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry=` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry=` policy of the task lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy: nothing of it was recorded. After a failover that lost the commit of an end, an attempt can end with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, because its worker lives and does not hold it. `PROCESS_LOSS_CODES` does not hold this code: add it to the policy to retry such an attempt.
 - An inline step has no live output. Perennial records a call of `attempt.output.write` as a failure, and the body goes on.
 
 ## Steps and Their Failure
@@ -463,7 +494,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> Database
     "take_payment",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
 )
 async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowResult[str]:
     match await ctx.run_database_step(record_payment, input):
@@ -485,13 +516,13 @@ The tables of a database step are in the Perennial database, and the database ro
 | Returns a declared error, raises, or runs past its `timeout` | Roll back | Ends with that error. When the `retry=` policy of the task lists the code, the body runs again in a new transaction. |
 | Returns after a refused call or a failed statement of its transaction | Roll back | Ends with `STEP_TRANSACTION_ABORTED`. A `retry` policy can list the code. |
 | Loses its connection, meets a deadlock or a serialization failure, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
-| Runs when its run is told to stop: a cancel or a fail that includes the running steps, or the deadline of the run | Roll back | Perennial cancels the statement that runs. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded. |
+| Runs when its run is told to stop: a cancel or a fail that includes the running steps, the deadline of the run, or the end of the window of an end request | Roll back | Perennial cancels the statement that runs. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded. |
 
 So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
 
 A deadlock and a serialization failure (SQLSTATE class 40) raise in the body as each failed statement does. The step uses no attempt for them, whatever the body does next: the next wake-up runs the body again. You need no retry policy for them.
 
-The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its `timeout` (1 second or more) Perennial cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the `timeout` below `WorkflowPolicy(wake_up_time_limit=)`, 60 s by default: `perennial check` does not compare the two for a database step.
+The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its `timeout` (1 second or more) Perennial cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. When another body holds the event loop of the child, the step waits with its transaction open. If the `idle_in_transaction_session_timeout` of the server is shorter than that wait, the server ends the transaction, and the step runs again. Set the `timeout` below `WorkflowPolicy(wake_up_time_limit=)`, 60 s by default: `perennial check` does not compare the two for a database step.
 
 ### The SQL of a Database Step
 
@@ -505,7 +536,8 @@ This is not the connection of your own transaction. In [Send in Your Transaction
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A function that returns nothing (the type `void`, as `pg_notify`) answers `None`. |
 | Rows of an answer | At most 10,000 for each statement. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
-| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. `search_path` and the planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role, so a table name without a schema is your table. A `SET LOCAL` of the body holds for the body only. So does a `SET`, a `RESET ALL` or a `set_config`: the session gets the settings of Perennial back with the end of the step. Behind a transaction pooler use `SET LOCAL` only, because the server session is shared and keeps a `SET`. |
+| Isolation level | The transaction of the step runs at READ COMMITTED, also when the server has another default. The body cannot change the level: Perennial has run statements before it, so PostgreSQL refuses `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` (SQLSTATE `25001`), and nothing of the transaction can commit. Two steps at once can each read rows that the other one changes. When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. When it depends on rows that do not exist yet, use a unique or exclusion constraint, or `pg_advisory_xact_lock` with one key for the rule. |
+| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. `search_path` and the planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role, so a table name without a schema is your table. A `SET LOCAL` of the body holds for the body only. So does a `SET`, a `RESET ALL` or a `set_config`: the session gets the settings of Perennial back with the end of the step. Behind a transaction pooler use `SET LOCAL` only, because the server session is shared and keeps a `SET`. There the step resets only the settings that a later statement of Perennial relies on: the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. |
 | Advisory locks | An advisory lock of the session (`pg_advisory_lock`) ends with the body, before the commit. Use `pg_advisory_xact_lock`, which holds up to the commit. Behind a transaction pooler `pg_advisory_lock` stays on the shared session. |
 | A failed statement | `execute` raises `DatabaseStatementFailed`. After a refusal of the database, nothing of the transaction can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
 
@@ -580,7 +612,7 @@ For work that must go on after the run, use `ctx.send` or `ctx.start`. The run t
 
 ## Segments
 
-A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)`, `Err(NewSegmentWithOpenSteps)` or `Err(InvalidCall)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so Perennial records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
+A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)`, `Err(NewSegmentWithOpenSteps)` or `Err(InvalidCall)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so Perennial records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A full record quarantines the run with `SEGMENT_FULL`. A deploy with a lower limit holds from the next segment: an open segment keeps the limit that your code declared when it began. A deploy with a higher limit holds at once. After it, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must be registered, must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
 
 ## Versions and Patches
 
@@ -607,7 +639,7 @@ FASTER_PRICING = Patch("faster-pricing")
     "checkout",
     version=2,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(Approved,),
     published=(STAGE,),
     patches=(FASTER_PRICING,),
@@ -629,7 +661,7 @@ async def checkout_v2(ctx: AsyncWorkflowContext, input: CheckoutInput) -> Workfl
 | Items of `start_steps` | 1 to 10,000 |
 | Calls in one segment | `max_steps_per_segment`, 1 to 10,000, default 1,000 |
 | `end_hooks` of a definition | 0 to 8 |
-| `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A definition with a `WhenFull.WAIT` run limit needs a finite deadline. |
+| `deadline` | `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. A definition with a `WhenFull.WAIT` run limit needs a finite deadline. |
 
 ## Next Steps
 

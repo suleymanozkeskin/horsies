@@ -8,6 +8,7 @@ import {
   Duration,
   Queue,
   Retention,
+  RunDeadline,
   RunLimit,
   SchedulePattern,
   defineDurableFunction,
@@ -77,7 +78,7 @@ function flowDefinition(name: string, deadline: Duration): DurableFunctionDefini
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline,
+    deadline: RunDeadline.after(deadline),
     retention: REGISTERED_RETENTION,
   });
 }

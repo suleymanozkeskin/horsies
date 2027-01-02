@@ -1,4 +1,4 @@
-//! Two-session race tests of the 0.9.0 write paths on live PostgreSQL.
+//! Two-session race tests of the write paths on live PostgreSQL.
 //!
 //! Each test runs one production path in one session while a second session
 //! holds the lock that the race is about, in a fixed order: the holder takes

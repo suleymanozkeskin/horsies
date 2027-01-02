@@ -239,7 +239,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+            'dur01_process_order', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(PaymentConfirmed,),
         )
         def process_order(ctx: perennial.WorkflowContext, value: OrderInput) -> perennial.WorkflowResult[Shipment, OrderError]:
@@ -291,7 +291,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+            'dur01_process_order', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(PaymentConfirmed,),
         )
         async def process_order(
@@ -368,7 +368,7 @@ def program(mode: Mode) -> Program:
             'dur01_err_after_start',
             version=1,
             execution=mode.execution,
-            deadline=WORKFLOW_DEADLINE,
+            deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(PaymentConfirmed,),
             other_targets=(open_step,),
         )
@@ -408,7 +408,7 @@ def program(mode: Mode) -> Program:
             'dur01_err_after_start',
             version=1,
             execution=mode.execution,
-            deadline=WORKFLOW_DEADLINE,
+            deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(PaymentConfirmed,),
             other_targets=(open_step,),
         )

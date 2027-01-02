@@ -255,7 +255,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(RowCreated(tenant_id=value.tenant_id))
 
     @perennial.graph(
-        'cmp02_migrate', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp02_migrate', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(MigrateIn(tenant_id='check', name='db'),),
     )
     def migrate(g: perennial.GraphBuilder, value: MigrateIn) -> perennial.GraphEnd[Migrated]:
@@ -265,7 +265,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def configure_service(ctx: perennial.WorkflowContext, value: ServiceIn) -> perennial.WorkflowResult[ServiceReady]:
             step = ServiceStep(tenant_id=value.tenant_id, name=value.name, host=value.dns.host)
             schema = ctx.start_step(create_schema, step)
@@ -283,7 +283,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def configure_service(
             ctx: perennial.AsyncWorkflowContext, value: ServiceIn
         ) -> perennial.WorkflowResult[ServiceReady]:
@@ -300,7 +300,7 @@ def program(mode: Mode) -> Program:
                     return failure
 
     @perennial.graph(
-        'cmp02_provision', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp02_provision', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ProvisionIn(tenant_id='check', services=('db', 'cache')),),
     )
     def provision(g: perennial.GraphBuilder, value: ProvisionIn) -> perennial.GraphEnd[Smoked]:
@@ -323,7 +323,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'cmp02_onboard_tenant', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(PHASE,)
+            'cmp02_onboard_tenant', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), published=(PHASE,)
         )
         def onboard_tenant(ctx: perennial.WorkflowContext, value: Tenant) -> perennial.WorkflowResult[Onboarded]:
             tenant = TenantRef(tenant_id=value.tenant_id)
@@ -353,7 +353,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'cmp02_onboard_tenant', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(PHASE,)
+            'cmp02_onboard_tenant', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), published=(PHASE,)
         )
         async def onboard_tenant(ctx: perennial.AsyncWorkflowContext, value: Tenant) -> perennial.WorkflowResult[Onboarded]:
             tenant = TenantRef(tenant_id=value.tenant_id)

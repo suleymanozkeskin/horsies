@@ -28,28 +28,29 @@ use uuid::Uuid;
 
 use super::tests::idle;
 use super::*;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::ExecutionMode;
-use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::db::CorePool;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::from_manifest::parity_app::{
-    self, calls_input, task_input, Act, Call, QueuedTask, CALLS_FLOW, JOIN_GRAPH, SIGNAL,
-};
-use crate::worker::from_manifest::parity_worker::{
-    registered_classes, send_task, start_run, ClassIds, LiveWorker,
-};
-use crate::workflow_engine::lifecycle::{
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_worker::worker::from_manifest::parity_app;
+use perennial_core_worker::worker::from_manifest::parity_app::{
+    calls_input, task_input, Act, Call, QueuedTask, CALLS_FLOW, JOIN_GRAPH, SIGNAL,
+};
+use perennial_core_worker::worker::from_manifest::parity_worker::{
+    registered_classes, send_task, start_run, ClassIds, LiveWorker,
 };
 use rows::{Fact, Rows};
 
@@ -641,9 +642,10 @@ impl Side {
     async fn signal(&self, run: Uuid) {
         let request = SignalSendRequest {
             target: self.workflow_run(run),
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-                CALLS_FLOW.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    CALLS_FLOW.to_owned(),
+                ),
             signal_name: SIGNAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

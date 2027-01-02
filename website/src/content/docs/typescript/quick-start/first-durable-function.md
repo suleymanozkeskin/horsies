@@ -9,7 +9,7 @@ tags: [typescript, quick start, durable function, signal, workflow, tutorial]
 
 A durable function is a workflow that you write as an `async` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up. Every call on the context is recorded and replayed.
 
-This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/).
+This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/). Use a new folder with the setup of Getting Started, and stop the worker of the last page with Ctrl+C: this page writes its own `workflow.ts`, `app.ts` and `producer.ts`.
 
 ## 1. Define the Signal, the Tasks and the Function
 
@@ -27,6 +27,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   type TaskResult,
   type WorkflowResult,
 } from "perennial-engine";
@@ -72,7 +73,7 @@ export const signup = defineDurableFunction({
   output: h.object({ userId: h.string(), welcomeId: h.string() }),
   errors: [SignupExpired],
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(3),
+  deadline: RunDeadline.after(Duration.days(3)),
   signals: [emailConfirmed],
 });
 
@@ -105,7 +106,7 @@ export const definitions = Definitions({
 });
 ```
 
-- `defineDurableFunction` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. `deadline: null` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `defineDurableFunction` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. The deadline is `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - `signals: [emailConfirmed]` declares the signals that the function receives. `defineSignal({ name, payload, bufferLimit, matchKey })` declares a signal. `bufferLimit` is from 1 to 10,000. `matchKey: "REQUIRED"` says that each send and each wait gives a match key: the type refuses a call with none.
 - `defineError("SIGNUP_EXPIRED", schema)` declares an error. `errors: [SignupExpired]` lists the errors of the function. `WorkflowResult<Output, SignupExpired>` is the contract of the run: a value, or the declared error.
 - `ctx.runStep(task, input)` runs a task as a step and waits for its end. It returns `COMPLETED` with the value, a declared error of the task, or `NOT_COMPLETED`. The function returns a `NOT_COMPLETED` as it is. The run then ends as failed, and the step is the cause.
@@ -121,26 +122,23 @@ import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./workflow.ts";
 
-const created = Perennial.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: {
-    name: "docs-worker",
-    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
-    workflows: { wakeUpCrashLimit: 3 },
-  },
-});
-
-if (created.kind !== "OK") {
-  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: {
+      name: "docs-worker",
+      sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+      workflows: { wakeUpCrashLimit: 3 },
+    },
+  });
 }
 
 export { definitions };
-export const app = created.value;
 ```
 
 ```bash
-perennial check app.ts
-perennial worker app.ts
+npx perennial check app.ts:buildApp
+npx perennial worker app.ts:buildApp
 ```
 
 ```text
@@ -242,6 +240,9 @@ welcome-u-1
 
 ## Next Steps
 
-- [First Graph](/perennial/typescript/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
 - [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker.
+- [Durable Functions](/perennial/typescript/concepts/workflows/durable-functions/): every call of a body, and the rules of a replay.
+- [Signals](/perennial/typescript/concepts/workflows/signals/): match keys, dedup keys and replies.
+- [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
 - [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/): states and rules of a workflow run.

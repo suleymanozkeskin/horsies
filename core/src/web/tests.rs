@@ -9,14 +9,14 @@ use super::handler::GrantedAccess;
 use super::spa::{AssetStore, MemoryAssets};
 use super::{
     refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, Bytes, Method, RequestParts,
-    StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
-    MAX_REQUEST_BODY_BYTES,
+    ServedHosts, StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig,
+    ASSETS_MISSING_DETAIL, MAX_REQUEST_BODY_BYTES,
 };
+use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::{FaultSeam, GiveUpAfter};
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
-use crate::test_support::own_process::OwnProcess;
-use crate::test_support::TestDatabase;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_store::test_support::{LogCapture, TestDatabase};
 
 /// The module runs in a process of its own: a client call is refused in a process that an in-process child host
 /// test marked as one that runs task bodies.
@@ -32,6 +32,7 @@ const ALLOWED: AccessGrant = AccessGrant {
 
 fn config(actions: Actions) -> WebHandlerConfig {
     WebHandlerConfig {
+        hosts: ServedHosts::Every,
         actions,
         ui: WebUiConfig::default(),
         client_version: "test".to_owned(),
@@ -62,6 +63,7 @@ fn get_request(path: &str) -> RequestParts {
         raw_query: None,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     }
@@ -192,6 +194,71 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
     }
 }
 
+/// The URL of the server of `database` for the database `private_db`, which it does not have.
+fn url_of_a_missing_database(database: &TestDatabase) -> String {
+    let (server, name_and_query) = database.url().rsplit_once('/').expect("a URL with a path");
+    match name_and_query.split_once('?') {
+        Some((_name, query)) => format!("{server}/private_db?{query}"),
+        None => format!("{server}/private_db"),
+    }
+}
+
+/// A database that cannot be reached, and a server that refuses with a text of its own: no
+/// answer shows a piece of the URL or that text. The log has the cause, with the password masked.
+#[tokio::test]
+async fn no_answer_on_a_failing_database_shows_its_url_or_the_text_of_the_server() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let database = TestDatabase::create_empty().await;
+    let out_of_reach =
+        "postgresql://private_user:p@PASSWORD_PIECE@127.0.0.1:1/private_db?application_name=private_app";
+    for (url, code) in [
+        (out_of_reach.to_owned(), "DATABASE_UNAVAILABLE"),
+        (url_of_a_missing_database(&database), "READ_FAILED"),
+    ] {
+        let handler = handler_with_one_try(&url, Actions::Enabled);
+        let capture = LogCapture::new();
+        let logging = capture.set_default();
+        let mut answers = Vec::new();
+        for path in ["/api/tasks", "/api/health", "/api/run-limits/load"] {
+            answers.push((path, answer(&handler, get_request(path), ALLOWED).await));
+        }
+        let meta = "/api/meta";
+        answers.push((meta, answer(&handler, get_request(meta), BOTH).await));
+        for (path, body) in ACTION_ROUTES {
+            answers.push((path, super::db_tests::post(&handler, path, body).await));
+        }
+        drop(logging);
+
+        for (path, (status, body)) in &answers {
+            assert!(status.is_server_error(), "{path}: {status} {body}");
+            assert_eq!(body["code"], code, "{path}: {body}");
+            let text = body.to_string();
+            for hidden in [
+                "PASSWORD_PIECE",
+                "private_",
+                "127.0.0.1",
+                "://",
+                "does not exist",
+            ] {
+                assert!(!text.contains(hidden), "{path} shows {hidden}: {text}");
+            }
+        }
+        let logged = capture.lines_starting(tracing::Level::WARN, "a web request was answered");
+        assert_eq!(
+            logged.len(),
+            answers.len(),
+            "one cause for each answer: {logged:?}"
+        );
+        for line in &logged {
+            assert!(line.message.contains("private_db"), "{line:?}");
+            assert!(!format!("{line:?}").contains("PASSWORD_PIECE"), "{line:?}");
+        }
+    }
+    database.drop().await;
+}
+
 #[tokio::test]
 async fn the_meta_route_answers_a_failed_connect_with_its_own_code() {
     if !OWN_PROCESS.runs_here() {
@@ -309,6 +376,52 @@ async fn the_page_is_served_with_no_verdict_and_names_its_mount() {
     assert!(page.contains("<base href=\"/ops/\">"), "{page}");
 }
 
+/// A host can take the base path from a request header. A text that a browser reads as
+/// another origin makes no page.
+#[tokio::test]
+async fn a_base_path_that_is_no_path_of_the_site_answers_400_and_no_page() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let public = AccessGrant {
+        view: Verdict::NotAsked,
+        act: Verdict::NotAsked,
+    };
+    let answer = |base_path: &str| {
+        let mut request = get_request("/");
+        request.base_path = base_path.to_owned();
+        handler.handle(request, public)
+    };
+    for refused in [
+        "//attacker.example",
+        "https://attacker.example",
+        "attacker.example",
+        "/\\attacker.example",
+        "/\t/attacker.example",
+        "/ops//x",
+        "//",
+        "/../x",
+        "/ops/.",
+        "/ops?x",
+        "/ops#x",
+    ] {
+        let parts = answer(refused).await;
+        assert_eq!(parts.status, StatusCode::BAD_REQUEST, "{refused:?}");
+        let body = String::from_utf8(parts.body.to_vec()).expect("the answer is text");
+        assert!(!body.contains("<base"), "{refused:?}: {body}");
+    }
+    for taken in [
+        "",
+        "/",
+        "/ops",
+        "/ops/",
+        "/a/b-c_d.e/~f",
+        "/betrieb/%C3%BC",
+        "/ü",
+    ] {
+        let status = answer(taken).await.status;
+        assert_ne!(status, StatusCode::BAD_REQUEST, "{taken:?}");
+    }
+}
+
 fn post_request(path: &str, intent: bool, body: &str) -> RequestParts {
     RequestParts {
         method: Method::POST,
@@ -316,6 +429,7 @@ fn post_request(path: &str, intent: bool, body: &str) -> RequestParts {
         raw_query: None,
         intent_header: intent.then(|| super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
+        host: None,
         body: Bytes::from(body.to_owned()),
         base_path: String::new(),
     }
@@ -433,7 +547,7 @@ async fn a_refused_act_on_the_meta_route_is_not_a_refusal() {
         view: Verdict::Allowed,
         act: Verdict::Refused,
     };
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let handler = handler_on(database.url(), Actions::Enabled);
 
     let refusal = refusal_by_policy(AccessNeed::ViewReportAct, refused_act).await;
@@ -512,7 +626,7 @@ async fn a_body_over_the_bound_with_an_unknown_key_is_413_on_every_action_route(
 // ---- the page and its assets ----
 
 fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
-    WebHandler::from_state(WebState {
+    let state = WebState {
         client: Arc::new(client_on(url)),
         authorization_policy: Arc::new(GrantedAccess),
         actions: Actions::Enabled,
@@ -525,7 +639,9 @@ fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
         due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
-    })
+        connected_cache: Arc::default(),
+    };
+    WebHandler::from_state(state, ServedHosts::Every)
 }
 
 const PUBLIC: AccessGrant = AccessGrant {
@@ -581,7 +697,7 @@ async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers()
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let handler = handler_with_assets(database.url(), MemoryAssets::empty());
 
     let (page_status, page_body) = answer(&handler, get_request("/"), PUBLIC).await;
@@ -617,4 +733,219 @@ fn a_path_below_its_mount_loses_the_mount_and_another_path_stays_whole() {
             "{path:?} below {base_path:?}"
         );
     }
+}
+
+// ---- the hosts that the web UI serves ----
+
+/// A handler with one try for each call that serves `localhost` only.
+fn handler_of_localhost() -> WebHandler {
+    let client = client_giving_up_after(
+        UNREACHABLE_URL,
+        AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
+            .expect("no app database is a valid set"),
+        FaultSeam::Production,
+        GiveUpAfter::from_micros(0),
+    );
+    let config = WebHandlerConfig {
+        hosts: ServedHosts::only(&["localhost"]).expect("a host name"),
+        ..config(Actions::Enabled)
+    };
+    WebHandler::new(Arc::new(client), config)
+}
+
+/// A read, the metrics and a command: a foreign host gets none of them.
+#[tokio::test]
+async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    let (command, _body) = ACTION_ROUTES[0];
+
+    for host in [Some("rebind.attacker.example:8000"), None] {
+        for (request, grant) in [
+            (get_request("/api/nothing"), PUBLIC),
+            (get_request("/api/tasks"), ALLOWED),
+            (get_request("/metrics"), ALLOWED),
+            (post_request(command, true, "{}"), BOTH),
+        ] {
+            let path = request.path.clone();
+            let request = RequestParts {
+                host: host.map(str::to_owned),
+                ..request
+            };
+            let (status, body) = answer(&handler, request, grant).await;
+
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{path} {host:?}");
+            assert_eq!(body["code"], "HOST_NOT_SERVED", "{path} {host:?}");
+        }
+    }
+}
+
+/// The page itself: a person reads why, and the answer repeats nothing of the request.
+#[tokio::test]
+async fn the_page_under_a_foreign_host_is_a_421_that_a_person_can_read() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    for path in ["/", "/tasks", "/assets/index.js"] {
+        let request = RequestParts {
+            host: Some("rebind.attacker.example:8000".to_owned()),
+            ..get_request(path)
+        };
+        let parts = handler.handle(request, PUBLIC).await;
+
+        assert_eq!(parts.status, StatusCode::MISDIRECTED_REQUEST, "{path}");
+        assert_eq!(
+            header_texts(&parts, &http::header::CONTENT_TYPE),
+            ["text/html; charset=utf-8"]
+        );
+        let page = std::str::from_utf8(&parts.body).expect("text");
+        for word in [
+            "HOST_NOT_SERVED",
+            "open_to_every_caller",
+            "openToEveryCaller",
+        ] {
+            assert!(page.contains(word), "{word}");
+        }
+        assert!(!page.contains("attacker") && !page.contains("localhost"));
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
+        assert_eq!(policy.len(), 1, "{policy:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_a_served_host_reaches_its_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    let request = RequestParts {
+        host: Some("localhost:8000".to_owned()),
+        ..get_request("/api/nothing")
+    };
+
+    let (status, body) = answer(&handler, request, PUBLIC).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "ROUTE_NOT_FOUND");
+}
+
+// ---- the headers of every answer ----
+
+fn header_texts<'parts>(
+    parts: &'parts super::ResponseParts,
+    name: &http::HeaderName,
+) -> Vec<&'parts str> {
+    let found = parts.headers.iter().filter(|(known, _value)| known == name);
+    found
+        .map(|(_name, value)| value.to_str().expect("text"))
+        .collect()
+}
+
+/// The page, a file of the page, a missing file, a refusal and a foreign host.
+#[tokio::test]
+async fn every_answer_has_the_headers_and_a_cache_keeps_the_built_files_only() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let every_host = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
+    let localhost = handler_of_localhost();
+    let refused = AccessGrant {
+        view: Verdict::Refused,
+        act: Verdict::NotAsked,
+    };
+    const KEPT: &str = "private, max-age=31536000, immutable";
+    for (handler, path, grant, status, cache) in [
+        (&every_host, "/", PUBLIC, 200, "no-store"),
+        (&every_host, "/assets/app.js", PUBLIC, 200, KEPT),
+        (&every_host, "/assets/missing.js", PUBLIC, 200, "no-store"),
+        (&every_host, "/index%2ehtml", PUBLIC, 200, "no-store"),
+        (&every_host, "/api/tasks", refused, 403, "no-store"),
+        (&every_host, "/api/nothing", PUBLIC, 404, "no-store"),
+        (&localhost, "/", PUBLIC, 421, "no-store"),
+    ] {
+        let parts = handler.handle(get_request(path), grant).await;
+
+        assert_eq!(parts.status.as_u16(), status, "{path}");
+        assert_eq!(
+            header_texts(&parts, &http::header::CACHE_CONTROL),
+            [cache],
+            "{path}"
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::X_CONTENT_TYPE_OPTIONS),
+            ["nosniff"]
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::X_FRAME_OPTIONS),
+            ["SAMEORIGIN"]
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::REFERRER_POLICY),
+            ["same-origin"]
+        );
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
+        let [policy] = policy.as_slice() else {
+            panic!("{path} has the policies {policy:?}");
+        };
+        assert!(policy.contains("script-src 'self';"), "{policy}");
+        assert!(policy.ends_with("frame-ancestors 'self'"), "{policy}");
+    }
+}
+
+/// The content policy refuses a script in the page text, so the page has none.
+#[tokio::test]
+async fn the_page_names_its_scripts_and_holds_none() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+
+    let parts = handler.handle(get_request("/"), PUBLIC).await;
+
+    let page = String::from_utf8(parts.body.to_vec()).expect("text");
+    let scripts: Vec<&str> = page.split("<script").skip(1).collect();
+    assert!(!scripts.is_empty(), "{page}");
+    for script in scripts {
+        let (tag, after) = script.split_once('>').expect("a whole tag");
+        assert!(tag.contains(" src=\"./assets/"), "{tag}");
+        assert!(after.starts_with("</script>"), "{after}");
+    }
+    for inline in ["<style", " style=", "javascript:"] {
+        assert!(!page.contains(inline), "{inline} in {page}");
+    }
+    let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY)[0];
+    let (_before, nonce) = policy.split_once("'nonce-").expect("a nonce");
+    let (nonce, _after) = nonce.split_once('\'').expect("the end of the nonce");
+    let config = format!("&quot;styleNonce&quot;: &quot;{nonce}&quot;");
+    assert!(page.contains(&config), "{page}");
+}
+
+/// The access rule of the app could not decide: the log has the cause once, and the answer has
+/// the headers of every answer and not the cause.
+#[tokio::test]
+async fn a_failed_rule_is_logged_once_and_its_cause_is_not_in_the_answer() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    const CAUSE: &str = "the session store is down";
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let capture = perennial_core_store::test_support::LogCapture::new();
+    let parts = {
+        let _capturing = capture.set_default();
+        handler.answer_to_a_failed_rule(CAUSE.to_owned()).await
+    };
+
+    assert_eq!(parts.status, StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = serde_json::from_slice(&parts.body).expect("JSON");
+    assert_eq!(body["code"], "ACCESS_RULE_FAILED");
+    assert!(!body.to_string().contains(CAUSE), "{body}");
+    let no_store = header_texts(&parts, &http::header::CACHE_CONTROL);
+    assert_eq!(no_store, ["no-store"]);
+    let events = capture.events();
+    let causes = events.iter().filter_map(|event| event.field("cause"));
+    let logged = causes.filter(|cause| cause.contains(CAUSE)).count();
+    assert_eq!(logged, 1);
 }

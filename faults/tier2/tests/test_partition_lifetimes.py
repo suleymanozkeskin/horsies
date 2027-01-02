@@ -8,8 +8,10 @@ classes. It steps the database clock across UTC leaf boundaries and checks:
 - a due fire in a leaf whose range is not open is deferred, then fires once
   after coverage opens the range;
 - a range with an open graph run and its open child attempt is not closed or
-  dropped while the run stays open, while a range with only ended work closes
-  and drops after its retention period;
+  dropped while the run stays open, while a range with only ended work closes;
+- a step of the clock past the retention of that closed range drops nothing:
+  retention counts only time that a worker saw go by. Then the clock goes on in
+  steps that a worker sees, and the range drops after its retention period;
 - the held run completes once after the gate opens, with workers alive.
 """
 
@@ -96,7 +98,6 @@ SCHEDULE_TASKS: Final[dict[str, str]] = {
 ALIGNED_DAYS_PERIOD: Final = 6
 START_LEAD_S: Final = 240
 PRE_BOUNDARY_LEAD_S: Final = 24
-POST_BOUNDARY_LEAD_S: Final = 25
 CLOSE_SKEW_S: Final = 300
 POLL_S: Final = 0.2
 POLL_FAST_S: Final = 0.05
@@ -109,7 +110,12 @@ CLOCK_SETTLE_S: Final = 5.0
 WORKFLOW_TIMEOUT_S: Final = 60.0
 TASK_TIMEOUT_S: Final = 45.0
 FAST_SCHEDULE_INTERVAL_S: Final = 10
-# core/src/core/defaults.rs:434 LOCK_NS_PARTITION_DDL, the namespace of the
+# A step that retention counts: below RETENTION_CLOCK_TRUSTED_SECS (core/model/src/core/defaults.rs, 3600 s) by more than the
+# time between two passes of the workers (at most 30 s on default-bounds), because that time counts into the same gap.
+COUNTED_STEP_S: Final = 3_400
+# The passes of the workers that could drop the range by mistake after the long step.
+PASSES_AFTER_LONG_STEP: Final = 3
+# core/model/src/core/defaults.rs:434 LOCK_NS_PARTITION_DDL, the namespace of the
 # partition DDL advisory lock that coverage tries before creating one leaf.
 PARTITION_DDL_LOCK_NS: Final = 1_213_354_833
 TASK_FACT_TABLE: Final = 'perennial_task_runs'
@@ -315,6 +321,38 @@ def _read_ranges(db_url: str) -> tuple[RangeRow, ...]:
         )
         for row in rows
     )
+
+
+def _last_retention_pass(db_url: str) -> float | None:
+    """The time of the last pass of a worker that wrote the clock of retention; ``None`` before the first one."""
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        row = conn.execute(
+            'SELECT extract(epoch FROM seen_at)::double precision FROM perennial.perennial_retention_clock',
+        ).fetchone()
+    return float(row[0]) if row is not None else None
+
+
+def _retention_passed(db_url: str, *, closed_at: datetime, period_days: int) -> bool:
+    """Whether ``period_days`` have gone by since ``closed_at`` in the time that retention counts."""
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        row = conn.execute(
+            'SELECT %s <= perennial.perennial_retention_cutoff(make_interval(days => %s))',
+            (closed_at, period_days),
+        ).fetchone()
+    return row is not None and row[0] is True
+
+
+async def _wait_for_retention_passes(db_url: str, *, since_epoch: float, passes: int, timeout_s: float) -> None:
+    """Waits until ``passes`` passes of the workers wrote the clock of retention at or after ``since_epoch``."""
+    deadline = time.monotonic() + timeout_s
+    seen: set[float] = set()
+    while len(seen) < passes:
+        last = await asyncio.to_thread(_last_retention_pass, db_url)
+        if last is not None and last >= since_epoch:
+            seen.add(last)
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'{len(seen)} of {passes} retention passes after {since_epoch:.0f} within {timeout_s:g}s')
+        await asyncio.sleep(POLL_FAST_S)
 
 
 def _find_range(
@@ -627,8 +665,6 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
     day_zero = boundary_day - timedelta(days=1)
     day_one = boundary_day
     day_three = boundary_day + timedelta(days=2)
-    # The first day that the coverage of day three does not reach.
-    far_day = day_three + timedelta(days=LEAVES_AHEAD + 1)
     start_epoch = boundary_epoch - START_LEAD_S
 
     setup_error: str | None = None
@@ -657,6 +693,8 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
     deferred_cleared_after_fire = False
     closed_class_range_closed = False
     closed_class_range_dropped = False
+    closed_class_range_kept_after_step = False
+    counted_steps = 0
     closed_class_rows_absent = False
     open_class_close_eligible = False
     open_work_ranges_open = False
@@ -878,10 +916,47 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
             if not held_alive_after_close:
                 open_work_ranges_open = False
 
-            # Jump past the two-day retention drop horizon of the closed class while the run stays open.
-            drop_epoch = _epoch_of(day_three, 1, 0, 0)
-            await _set_pg_clock(faketime_db_url, tier2_env.shared_dir, drop_epoch)
+            # One step past the two-day retention of the closed range: no worker saw that time go by, so the range stays.
+            long_step_epoch = _epoch_of(day_three, 1, 0, 0)
+            await _set_pg_clock(faketime_db_url, tier2_env.shared_dir, long_step_epoch)
             clock_jumps += 1
+            await _wait_for_retention_passes(
+                faketime_db_url,
+                since_epoch=long_step_epoch,
+                passes=PASSES_AFTER_LONG_STEP,
+                timeout_s=MAINTENANCE_WAIT_S,
+            )
+            stepped_range = _find_range(
+                await asyncio.to_thread(_read_ranges, faketime_db_url),
+                family=1,
+                period_days=bounds.period_days_dropped_class,
+                lower_date=day_zero,
+            )
+            closed_class_range_kept_after_step = (
+                stepped_range is not None and stepped_range.state == 2 and stepped_range.dropped_at is None
+            )
+
+            # Steps that retention counts, with a pass of a worker after each, until the two days have gone by.
+            if closed_range is None or closed_range.closed_at is None:
+                raise RuntimeError('the range of the two-day class did not close, so its retention has no start')
+            counted_steps_max = 2 + bounds.period_days_dropped_class * 86_400 // COUNTED_STEP_S
+            while not await asyncio.to_thread(
+                _retention_passed,
+                faketime_db_url,
+                closed_at=closed_range.closed_at,
+                period_days=bounds.period_days_dropped_class,
+            ):
+                if counted_steps >= counted_steps_max:
+                    raise RuntimeError(f'the retention did not pass after {counted_steps} steps of {COUNTED_STEP_S}s')
+                step_epoch = await asyncio.to_thread(fetch_pg_clock_epoch, faketime_db_url) + COUNTED_STEP_S
+                await _set_pg_clock(faketime_db_url, tier2_env.shared_dir, step_epoch)
+                counted_steps += 1
+                await _wait_for_retention_passes(
+                    faketime_db_url,
+                    since_epoch=step_epoch,
+                    passes=1,
+                    timeout_s=MAINTENANCE_WAIT_S,
+                )
             dropped_range = await _wait_for_range_state(
                 faketime_db_url,
                 family=1,
@@ -962,7 +1037,13 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
             )
 
             # Hold the DDL lock of the daily leaf of the far day so coverage cannot open its range,
-            # then jump there and prove the due fire is deferred and fires once after unlock.
+            # then jump there and prove the due fire is deferred and fires once after unlock. The far day is the first
+            # one that the coverage of the present day does not reach.
+            present_day = datetime.fromtimestamp(
+                await asyncio.to_thread(fetch_pg_clock_epoch, faketime_db_url),
+                tz=timezone.utc,
+            ).date()
+            far_day = present_day + timedelta(days=LEAVES_AHEAD + 1)
             class_id_one = await asyncio.to_thread(
                 _retention_class_id,
                 faketime_db_url,
@@ -1131,6 +1212,8 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
         deferred_cleared_after_fire=deferred_cleared_after_fire,
         closed_class_range_closed=closed_class_range_closed,
         closed_class_range_dropped=closed_class_range_dropped,
+        closed_class_range_kept_after_step=closed_class_range_kept_after_step,
+        counted_steps=counted_steps,
         closed_class_rows_absent=closed_class_rows_absent,
         open_class_close_eligible=open_class_close_eligible,
         open_work_ranges_open=open_work_ranges_open,
@@ -1157,7 +1240,8 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
         invariant=(
             'Schedule fires across a boundary are unique and never lost or doubled, '
             'a due fire of a closed range retries once the range opens, a range with '
-            'open work is not closed or dropped, and a closed range drops after its period'
+            'open work is not closed or dropped, a clock step past the period drops no closed range, and the range drops '
+            'after its period in steps that a worker sees'
         ),
         clients='Python',
         precondition=precondition,

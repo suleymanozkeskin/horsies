@@ -126,7 +126,7 @@ async def isolated_collect(attempt: perennial.AsyncAttempt, value: RootAndBranch
     'live_fan_out_shared',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=100),),
 )
@@ -149,7 +149,7 @@ def fan_out_shared(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[T
     'live_fan_out_isolated',
     version=1,
     execution=perennial.Execution.ISOLATED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=100),),
 )

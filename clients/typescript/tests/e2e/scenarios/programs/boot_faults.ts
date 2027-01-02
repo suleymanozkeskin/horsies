@@ -25,6 +25,7 @@ import {
   type ChildProcessStart,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -166,7 +167,7 @@ export function program(mode: Mode): Program {
     input: h.object({ key: h.string() }),
     output: h.object({ key: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

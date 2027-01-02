@@ -109,7 +109,7 @@ MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 
 MAX_STORED_JSON_DEPTH: Final[int] = 300
-"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/src/core/codec/strict_read.rs)."""
+"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/model/src/core/codec/strict_read.rs)."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -417,7 +417,7 @@ def is_none_type(tp: object) -> bool:
 
 
 ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
-"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/model/src/core/task/error.rs). The
 stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
 
 
@@ -1134,7 +1134,7 @@ def _read_never(value: object, errors: Mapping[str, type] | None) -> Never:
 
 
 class _Sentinel:
-    pass
+    __slots__ = ()
 
 
 _NOT_HANDLED: Final[_Sentinel] = _Sentinel()
@@ -3268,7 +3268,7 @@ def decode_error_outcome(
 # SAFETY: `member` is a member of a hook input that the core wrote: a JSON object whose values are read one by one and checked.
 def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
     """The text `key` of the `part` member of a hook input. The core writes it for every end kind that reads it
-    (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
+    (`core/store/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
     value = member.get(key)
     if not isinstance(value, str):
         raise PerennialDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {_found(value)})')
@@ -3692,11 +3692,26 @@ class ValueCodecBridgeAdapter:
     def __init__(self, codec: ValueCodec) -> None:
         self._codec = codec
 
-    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; both are converted with `str` and parsed into closed types.
+    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with `role` and either `root_kind`/`root_bytes` or `root`.
     def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
-        from perennial._app import CodecContext, CodecRole
+        from perennial._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
 
         role = CodecRole(str(raw_ctx['role']))
+        root_kind = raw_ctx.get('root_kind')
+        root_bytes = raw_ctx.get('root_bytes')
+        if isinstance(root_kind, str) and isinstance(root_bytes, bytes) and len(root_bytes) == 16:
+            raw_uuid = uuid.UUID(bytes=root_bytes)
+            match root_kind:
+                case 'TASK_RUN':
+                    return CodecContext(role=role, root=TaskRunId._from_uuid(raw_uuid))
+                case 'WORKFLOW_RUN':
+                    return CodecContext(role=role, root=WorkflowRunId._from_uuid(raw_uuid))
+                case 'SCHEDULE':
+                    return CodecContext(role=role, root=CodecScheduleRoot(raw_uuid))
+                case 'HELD_CALL':
+                    return CodecContext(role=role, root=CodecHeldCallRoot(raw_uuid))
+                case _:
+                    raise PerennialDefect('ValueCodec', f'the codec root kind {root_kind!r} of the core is unknown')
         return CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.

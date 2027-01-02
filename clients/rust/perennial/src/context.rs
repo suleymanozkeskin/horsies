@@ -2534,7 +2534,7 @@ impl WorkflowContext {
         crate::recorded_calls::published(&self.inner, run, value).await
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
-    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
+    /// (`Cluster::stored_value_limit`) quarantines the run.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         durable_calls::publish(&self.inner, value, current).await;
     }

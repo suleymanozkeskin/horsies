@@ -15,16 +15,16 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::count;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
 };
-use crate::catalog::BuiltInCode;
-use crate::core::history::enqueue::{
+use perennial_core_store::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::core::lifecycle::AttemptFence;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A task with no run limit.
 pub(super) const PLAIN_TASK: &str = "plain_task";

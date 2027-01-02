@@ -35,6 +35,7 @@ import {
   Retention,
   Retry,
   PlaceReuseDelay,
+  RunDeadline,
   RunLimit,
   Schedule,
   ScheduleSet,
@@ -71,7 +72,8 @@ function tasks(...defs: ReturnType<typeof defineTask>[]): Program {
   return Definitions({ tasks: defs.map((def) => implement(def, async (_attempt, input) => ok(input))) });
 }
 
-function durableNamed(name: string, options: Record<string, unknown> = {}): ReturnType<typeof defineDurableFunction> {
+/** The options may be wrong on purpose; the deadline has its type, so that a form that a definition refuses does not pass. */
+function durableNamed(name: string, options: Record<string, unknown> & { readonly deadline?: RunDeadline } = {}): ReturnType<typeof defineDurableFunction> {
   return defineDurableFunction({
     name,
     version: 1,
@@ -79,7 +81,7 @@ function durableNamed(name: string, options: Record<string, unknown> = {}): Retu
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue: QUEUE,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(7),
     ...options,
   } as Parameters<typeof defineDurableFunction>[0]);
@@ -335,7 +337,7 @@ describe("a name or a version that the code registry cannot hold registers no bo
       output: h.int(),
       execution: "SHARED_ASYNC",
       queue: QUEUE,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -423,7 +425,7 @@ describe("a declared length reaches the check as given", () => {
     assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: PlaceReuseDelay.fromEnd(NEGATIVE) }) })), [
       ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
     ]);
-    assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);
+    assertBoth(durables(durableNamed("occ_deadline", { deadline: RunDeadline.after(NEGATIVE) })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);
     const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { startWithin: NEGATIVE })] });
 
     assertBoth(
@@ -463,7 +465,7 @@ describe("a graph node id with a lone surrogate is TEXT_NOT_UTF8 in the client",
       output: h.int(),
       execution: "SHARED_ASYNC",
       queue: QUEUE,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 

@@ -33,7 +33,7 @@ def _graph(name: str) -> perennial.GraphDecorator[Num]:
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=60),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=60)),
         retention=perennial.Retention.days(7),
         check_inputs=(Num(n=1),),
     )
@@ -99,7 +99,7 @@ async def _task_named_like_a_graph(attempt: perennial.AsyncAttempt, value: Num) 
     'st_same_name',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=60),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=60)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

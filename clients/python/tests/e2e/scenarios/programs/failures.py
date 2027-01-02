@@ -295,7 +295,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def failure_catalogue(ctx: perennial.WorkflowContext, value: CatalogueIn) -> perennial.WorkflowResult[Catalogue]:
             ends: list[str] = []
             for name in value.names:
@@ -335,7 +335,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def failure_catalogue(
             ctx: perennial.AsyncWorkflowContext, value: CatalogueIn
         ) -> perennial.WorkflowResult[Catalogue]:
@@ -379,7 +379,7 @@ def program(mode: Mode) -> Program:
         tasks=(noop, raises, wrong_type, unencodable, returns_none, times_out, too_large, drops_refusal,
                returns_refusal, drops_maybe, exhausts, blocked),
         workflows=(failure_catalogue,),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return Program(mode=mode, definitions=definitions, failure_catalogue=failure_catalogue, tasks=tasks)
 

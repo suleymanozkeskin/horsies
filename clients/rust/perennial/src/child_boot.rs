@@ -12,13 +12,13 @@
 //! The worker gets no cause, and names the exit status, for an end by a signal, by `abort` or by `_exit`, and for an
 //! end before the first `Client::create`: only there this client reads that the process is a child.
 
-use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError, TryLockError};
 
 use perennial_core::frame_protocol::ReportedBootCause;
 use perennial_core::host::ChildArgs;
 use perennial_core::process_exit::run_at_exit;
+use perennial_core::telemetry::logs::write_line;
 
 use crate::client::CheckSeverity;
 use crate::reasons::InvalidConfig;
@@ -224,10 +224,14 @@ pub(crate) fn watch(child: ChildArgs) {
             child,
             trouble: BootTrouble::NoneSeen,
         };
-        if let Err(refused) = run_at_exit(report_failed_boot) {
-            let _write_refused = writeln!(
-                std::io::stderr(),
-                "the worker gets no cause when this child does not serve: {refused}"
+        // SAFETY: `watch` runs only in child mode, in the program that the worker started
+        // again as its child (`child_command` starts `current_exe`), so `report_failed_boot`
+        // is code of that program, which unloads nothing of it. The handler writes at most one
+        // frame and calls no exit.
+        if let Err(refused) = unsafe { run_at_exit(report_failed_boot) } {
+            let _write_refused = write_line(
+                &mut std::io::stderr(),
+                format!("the worker gets no cause when this child does not serve: {refused}"),
             );
         }
     });

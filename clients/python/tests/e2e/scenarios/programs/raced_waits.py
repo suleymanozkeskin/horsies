@@ -180,7 +180,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'dur03_race', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Decided,)
+            'dur03_race', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Decided,)
         )
         def race(ctx: perennial.WorkflowContext, value: RaceIn) -> perennial.WorkflowResult[Raced]:
             step = ctx.start_step(slow, Label(label=value.label))
@@ -199,7 +199,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'dur03_race', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Decided,)
+            'dur03_race', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Decided,)
         )
         async def race(ctx: perennial.AsyncWorkflowContext, value: RaceIn) -> perennial.WorkflowResult[Raced]:
             step = await ctx.start_step(slow, Label(label=value.label))

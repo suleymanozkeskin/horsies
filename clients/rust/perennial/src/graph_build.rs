@@ -38,7 +38,7 @@ use crate::json_values::{EncodedInput, value_of_json};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{
-    Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData, StoredValueLimit,
+    Bound, CallSpecs, CallValueLimit, EndHookTargetData, RunLimitData, ScopeData,
 };
 use crate::runs::{Origin, RunRef, WorkflowRunId};
 
@@ -821,10 +821,10 @@ pub(crate) fn plain_json_of_static_input(stored: &[u8]) -> Option<Vec<u8>> {
 ///
 /// Errors: the text of why it is refused: it is over the stored value limit of a run, or over the core's stored value
 /// ceiling (`None`) where the check judges the limit. Pure.
-fn plain_stored_json(plain: &[u8], limit: StoredValueLimit) -> Result<Vec<u8>, String> {
+fn plain_stored_json(plain: &[u8], limit: CallValueLimit) -> Result<Vec<u8>, String> {
     let max_stored_bytes = match limit {
-        StoredValueLimit::Bytes(bytes) => Some(bytes),
-        StoredValueLimit::AboveUsize { .. } | StoredValueLimit::JudgedByTheCheck => None,
+        CallValueLimit::Bytes(bytes) => Some(bytes),
+        CallValueLimit::AboveUsize { .. } | CallValueLimit::JudgedByTheCheck => None,
     };
     encode_stored_bytes(None, plain, &static_input_place(), max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
@@ -1042,7 +1042,7 @@ mod tests {
     use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError};
     use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
     use crate::json_values::input_text_of;
-    use crate::registry::CallSpecs;
+    use crate::registry::{CallSpecs, TaskCallSpec, WorkflowCallSpec};
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Fetch {
@@ -1071,12 +1071,11 @@ mod tests {
     }
 
     fn specs() -> CallSpecs {
-        CallSpecs {
-            tasks: Vec::new(),
-            database_steps: Vec::new(),
-            workflows: Vec::new(),
-            stored_value_limit: StoredValueLimit::Bytes(1 << 20),
-        }
+        specs_of(Vec::new(), Vec::new())
+    }
+
+    fn specs_of(tasks: Vec<TaskCallSpec>, workflows: Vec<WorkflowCallSpec>) -> CallSpecs {
+        CallSpecs::new(tasks, Vec::new(), workflows, CallValueLimit::Bytes(1 << 20))
     }
 
     fn builder() -> GraphBuilder {
@@ -1206,15 +1205,14 @@ mod tests {
 
     #[test]
     fn a_task_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
-        let mut call_specs = specs();
-        call_specs.tasks.push(crate::registry::TaskCallSpec {
+        let work = TaskCallSpec {
             name: "work",
             run_limit: Some(limit_by_tenant()),
             timeout: std::time::Duration::from_secs(1),
             stored_options: None,
             queue_name: "default",
-        });
-        let mut g = builder_of(call_specs);
+        };
+        let mut g = builder_of(specs_of(vec![work], Vec::new()));
         let work = g.task(
             "work",
             NodeCall::<TenantWork, String, NoError>::new("work", work_of_acme()),
@@ -1228,16 +1226,13 @@ mod tests {
 
     #[test]
     fn a_child_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
-        let mut call_specs = specs();
-        call_specs
-            .workflows
-            .push(crate::registry::WorkflowCallSpec {
-                name: "work_flow",
-                version: 1,
-                deadline: None,
-                run_limit: Some(limit_by_tenant()),
-            });
-        let mut g = builder_of(call_specs);
+        let work_flow = WorkflowCallSpec {
+            name: "work_flow",
+            version: 1,
+            deadline: None,
+            run_limit: Some(limit_by_tenant()),
+        };
+        let mut g = builder_of(specs_of(Vec::new(), vec![work_flow]));
         let work = g.child(
             "work",
             crate::definitions::DurableChildCall::<TenantWork, String, NoError>::new(
@@ -1830,9 +1825,9 @@ mod tests {
     #[test]
     fn a_static_input_above_the_limit_stops_the_builder_of_a_run_and_goes_on_to_the_check() {
         let plain = serde_json::to_vec(&"x".repeat(2_000)).expect("JSON");
-        let refused = plain_stored_json(&plain, StoredValueLimit::Bytes(1_024));
+        let refused = plain_stored_json(&plain, CallValueLimit::Bytes(1_024));
         assert!(refused.is_err(), "{refused:?}");
-        let handed_on = plain_stored_json(&plain, StoredValueLimit::JudgedByTheCheck);
+        let handed_on = plain_stored_json(&plain, CallValueLimit::JudgedByTheCheck);
         assert_eq!(handed_on.map(|stored| stored.len()), Ok(plain.len() + 1));
     }
 

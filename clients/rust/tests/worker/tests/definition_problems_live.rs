@@ -1,5 +1,5 @@
 //! A live worker whose definitions the core refuses: each problem is listed once, with the core's code, subject and
-//! text, and the worker writes nothing (v0.9.0).
+//! text, and the worker writes nothing.
 
 use std::path::Path;
 
@@ -16,7 +16,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 /// Definitions with a signal of two buffer limits on two versions of one workflow, a task name declared twice and a
 /// schedule with a cron text of three fields: the worker exits with the core's three problems, each once, in the
 /// order of the catalog (spec `spec/model/catalog.toml`). The texts are the core's (`core/src/check/rules/names.rs`,
-/// `core/src/worker/scheduler/calculator.rs`). No schema is written, and the database then serves a worker of valid
+/// `core/model/src/core/schedule_times.rs`). No schema is written, and the database then serves a worker of valid
 /// definitions.
 #[tokio::test]
 #[serial]

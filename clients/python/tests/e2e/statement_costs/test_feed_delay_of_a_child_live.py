@@ -22,10 +22,10 @@ DELAY_BOUND_SECONDS: Final = 0.5
 next look keeps this bound for one step in two, so for all six in one run of 64."""
 
 DELAYS_SQL: Final = """
-    SELECT extract(epoch FROM min(f.sequenced_at) - o.recorded_at)::float8
-    FROM perennial.perennial_workflow_run_step_outcomes o
-    JOIN perennial.perennial_feed_events f ON f.sequenced_at >= o.recorded_at
-    GROUP BY o.step_seq, o.recorded_at ORDER BY o.step_seq"""
+    SELECT extract(epoch FROM min(f.sequenced_at) - s.ended_at)::float8
+    FROM perennial.perennial_workflow_run_steps s
+    JOIN perennial.perennial_feed_events f ON f.sequenced_at >= s.ended_at
+    GROUP BY s.step_seq, s.ended_at ORDER BY s.step_seq"""
 """The time from each step end to the next group that got its place in the feed: nothing else writes meanwhile.
 The database holds one durable run."""
 

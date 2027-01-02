@@ -53,7 +53,7 @@ async def _fs_task(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskRes
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _fs_child(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -66,7 +66,7 @@ async def _fs_child(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.Wo
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     other_targets=(_fs_task, _fs_child),
 )

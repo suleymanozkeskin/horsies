@@ -6,7 +6,7 @@ use perennial_core::text_forms::TaskRunIdText;
 
 use crate::ledger;
 
-/// The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/baseline/0001_schema.sql).
+/// The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/store/baseline/0001_schema.sql).
 const WAITING: i16 = 1;
 
 /// The UUID of a task run: its rows are ordered by it.

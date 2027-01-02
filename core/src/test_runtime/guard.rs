@@ -27,7 +27,9 @@ use tokio_postgres::Row;
 
 use super::clock::TEST_SCHEMA_MARKER;
 use super::connection::DirectConnection;
-use crate::db::{ConnectPlan, LockSession, LockStatement, SessionLockFailure, PERENNIAL_SCHEMA};
+use perennial_core_db::db::{
+    ConnectPlan, LockSession, LockStatement, SessionLockFailure, PERENNIAL_SCHEMA,
+};
 
 /// The statement that tries the runtime lock of a database. The key is
 /// the hash of a fixed text, so it never meets the keys of the engine.
@@ -46,7 +48,7 @@ impl LockStatement for RuntimeLockStatement {
     type Answer = LockAnswer;
 
     fn sql(&self) -> &'static str {
-        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0)) AS taken"
+        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0::bigint)) AS taken"
     }
 
     fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {
@@ -87,11 +89,25 @@ pub enum GuardRefusal {
     )]
     IsProduction,
     /// Another live runtime holds the database.
-    #[error("another live test runtime holds this database: run parallel tests on separate test databases")]
+    #[error(
+        "another live test runtime holds this database: wait until it ends, or run parallel tests on \
+         separate test databases"
+    )]
     InUse,
-    /// A statement of the guard failed; the cause names it.
-    #[error("the guard of the test database failed at {step}: {cause}")]
-    Failed { step: &'static str, cause: String },
+    /// The session of the runtime lock failed. No lock is held.
+    #[error("the lock of the test database was not taken: {0}")]
+    LockNotTaken(SessionLockFailure),
+    /// The read of the schema state failed.
+    #[error("the schema state of the test database was not read: {0}")]
+    StateNotRead(tokio_postgres::Error),
+    /// The answer of the read of the schema state does not decode: a defect.
+    #[error(
+        "the schema state of the test database does not decode: the column `{column}`: {cause}"
+    )]
+    StateMalformed {
+        column: &'static str,
+        cause: tokio_postgres::Error,
+    },
 }
 
 /// The lock of a test runtime on its database, held while the value lives.
@@ -102,26 +118,18 @@ pub(crate) struct DatabaseGuard {
 /// Takes the runtime lock of the database of `plan`.
 ///
 /// Errors: [`GuardRefusal::InUse`] when another session holds it;
-/// [`GuardRefusal::Failed`] when the connection or the statement failed (no
-/// lock is held then).
+/// [`GuardRefusal::LockNotTaken`] when the connection or the statement failed.
 pub(crate) async fn hold_database(plan: &ConnectPlan) -> Result<DatabaseGuard, GuardRefusal> {
     match LockSession::open(plan, RuntimeLockStatement).await {
         Ok((session, LockAnswer::Held)) => Ok(DatabaseGuard { _session: session }),
         Ok((_session, LockAnswer::HeldByAnother)) => Err(GuardRefusal::InUse),
-        Err(failure) => Err(failed("lock", &failure)),
-    }
-}
-
-fn failed(step: &'static str, failure: &SessionLockFailure) -> GuardRefusal {
-    GuardRefusal::Failed {
-        step,
-        cause: failure.to_string(),
+        Err(failure) => Err(GuardRefusal::LockNotTaken(failure)),
     }
 }
 
 /// The state of the schema `perennial` in the database of `connection`.
 ///
-/// Errors: [`GuardRefusal::Failed`].
+/// Errors: [`GuardRefusal::StateNotRead`], [`GuardRefusal::StateMalformed`].
 pub(crate) async fn read_schema_state(
     connection: &DirectConnection,
 ) -> Result<SchemaState, GuardRefusal> {
@@ -130,23 +138,17 @@ pub(crate) async fn read_schema_state(
         .query_one(
             "SELECT \
                EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS schema_exists, \
-               coalesce((SELECT obj_description(n.oid, 'pg_namespace') = $2 \
+               coalesce((SELECT pg_catalog.obj_description(n.oid, 'pg_namespace') = $2 \
                          FROM pg_namespace n WHERE n.nspname = $1), false) AS marked, \
                EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                        WHERE n.nspname = $1) AS has_relations",
             &[&PERENNIAL_SCHEMA, &TEST_SCHEMA_MARKER],
         )
         .await
-        .map_err(|error| GuardRefusal::Failed {
-            step: "read the schema state",
-            cause: error.to_string(),
-        })?;
-    let read = |name: &'static str| -> Result<bool, GuardRefusal> {
-        row.try_get::<_, bool>(name)
-            .map_err(|error| GuardRefusal::Failed {
-                step: "read the schema state",
-                cause: format!("the column `{name}` does not read: {error}"),
-            })
+        .map_err(GuardRefusal::StateNotRead)?;
+    let read = |column: &'static str| -> Result<bool, GuardRefusal> {
+        row.try_get::<_, bool>(column)
+            .map_err(|cause| GuardRefusal::StateMalformed { column, cause })
     };
     let (exists, marked, has_relations) = (
         read("schema_exists")?,

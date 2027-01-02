@@ -359,6 +359,14 @@ export const completedTask = {
       }
     },
     {
+      "name": "score",
+      "publish_count": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "removed"
+      }
+    },
+    {
       "name": "sealed_note",
       "publish_count": 1,
       "published_at": "2026-12-23T04:26:52Z",
@@ -1145,6 +1153,14 @@ export const quarantinedDurableRun = {
       "value": {
         "kind": "too_large_to_show",
         "bytes": 91250
+      }
+    },
+    {
+      "name": "score",
+      "publish_count": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "removed"
       }
     },
     {
@@ -2548,6 +2564,15 @@ export const feedGroup = {
     },
     {
       "kind": "HELD_CALL_REFUSED",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "TASK_PLACEMENT_CHANGED",
       "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
       "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,

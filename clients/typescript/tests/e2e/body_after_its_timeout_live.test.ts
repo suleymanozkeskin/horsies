@@ -13,6 +13,7 @@ import { describe, test } from "bun:test";
 
 import { Duration, Perennial, type TaskRunRef } from "../../perennial/src/index.ts";
 import { endedWithin, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { DEFINITIONS, HOLDS_THE_LOOP, IGNORES_ITS_CANCEL, NEIGHBOUR, NEVER_STOPS, RUNS_INLINE, STARTS_LATE, STOPS_LATE } from "../support/timed_out_bodies.ts";
 
@@ -66,6 +67,26 @@ async function attemptTexts(app: Perennial, run: TaskRunRef<string, number, neve
   assert.ok(attempts.kind === "FOUND", JSON.stringify(attempts));
 
   return attempts.value.map((attempt) => attempt.text);
+}
+
+/** Waits until the worker started the attempt of `run`. */
+async function untilRunning({ app, stderr }: Served, run: TaskRunRef<string, null, never>): Promise<void> {
+  const deadline = Date.now() + WAIT_BOUND_MS;
+
+  for (;;) {
+    const found = await app.state(run);
+
+    assert.ok(found.kind === "FOUND", JSON.stringify(found));
+
+    const state = stateCodeText(found.value.state);
+
+    if (state === "RUNNING") {
+      return;
+    }
+
+    assert.ok(Date.now() < deadline, `the run is ${state}; stderr=${stderr().slice(-1_500)}`);
+    await sleep(20);
+  }
 }
 
 /** Starts the quiet neighbour, and gives the wait for its end. */
@@ -180,12 +201,17 @@ describe("a shared async body", () => {
         const late = await app.send(STARTS_LATE, file);
 
         assert.ok(late.kind === "SENT", JSON.stringify(late));
+        await untilRunning(program, late.run);
+
+        const cancelled = await app.cancel(late.run, { scope: "STOP_IF_RUNNING", reason: "its body waits for the loop" });
+
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
 
         const lateEnd = await app.wait(late.run, MAX_WAIT);
         const holderEnd = await app.wait(holder.run, MAX_WAIT);
 
         await sleep(NEXT_LINE_MS);
-        assert.equal(lateEnd.kind === "NOT_COMPLETED" ? lateEnd.reason.code : lateEnd.kind, "TASK_TIMEOUT");
+        assert.equal(lateEnd.kind === "NOT_COMPLETED" ? lateEnd.reason.kind : lateEnd.kind, "CANCELLED");
         assert.equal(holderEnd.kind, "COMPLETED", JSON.stringify(holderEnd));
         assert.deepEqual(linesOf(file), ["the loop is held"]);
       });

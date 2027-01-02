@@ -19,6 +19,9 @@ unused_must_use = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"
+# The rule of the root workspace: this crate is outside it. Every `unsafe` block and `unsafe impl`
+# states why it is sound in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"
 
 # An empty workspace table keeps this crate out of any enclosing workspace.
 [workspace]

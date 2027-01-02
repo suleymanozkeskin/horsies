@@ -196,6 +196,22 @@ def test_the_steps_of_a_task_in_a_context_of_nobody_are_not_held(child: _Child) 
     assert child.occupant.coroutines == []
 
 
+def test_the_bridge_is_told_each_task_that_the_loop_makes(child: _Child, monkeypatch: pytest.MonkeyPatch) -> None:
+    told: list[object] = []
+    monkeypatch.setattr(_core, 'know_asyncio_task', told.append)
+
+    async def body() -> list[asyncio.Task[None]]:
+        of_the_occupant_and_of_nobody = [
+            asyncio.create_task(_part()),
+            asyncio.create_task(_part(), context=contextvars.Context()),
+        ]
+        _ = await asyncio.wait(of_the_occupant_and_of_nobody)
+        return of_the_occupant_and_of_nobody
+
+    made = child.runs(body)
+    assert told[-len(made) :] == made
+
+
 def test_the_task_factory_that_a_start_hook_set_builds_the_tasks_and_their_steps_are_held(child: _Child) -> None:
     built: list[str] = []
 

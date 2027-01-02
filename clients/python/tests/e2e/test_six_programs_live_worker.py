@@ -621,7 +621,7 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
                 assert '(server):' in p_live.stderr, p_live.stderr
 
             # Probe read-only ASGI web_ui against the live database.
-            asgi = app.ops.web_ui(allow_commands=False)
+            asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
             sent_messages: list[_AsgiMessage] = []
 
             async def _recv() -> _AsgiMessage:
@@ -637,7 +637,7 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
                     'path': '/health',
                     'raw_path': b'/health',
                     'query_string': b'',
-                    'headers': [],
+                    'headers': [(b'host', b'localhost')],
                     'root_path': '',
                 },
                 _recv,

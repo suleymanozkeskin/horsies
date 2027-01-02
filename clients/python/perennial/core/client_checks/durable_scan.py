@@ -189,6 +189,8 @@ type _Pending = tuple[ast.AST, bool]
 class _DurableBodyScanner(HandleScanner):
     """The scan of one function of a durable body (the body, or a plain function that is given its context)."""
 
+    __slots__ = ('_found', '_local_paths_of_named', '_members_in_variables', '_names_by_path', '_subject', '_wf')
+
     def __init__(
         self,
         wf: DurableFunction[Any, Any, Any],

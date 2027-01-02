@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 import perennial
-from perennial.core import cli, docs_fetcher
+from perennial.core import cli, docs_fetcher, skills_installer
 from perennial.core.docs_fetcher import DocsFetchError, DocsRef, MainBranch, ReleaseTag
-from perennial.core.skills_installer import SKILL_FOLDER_NAME, read_packaged_skill
+from perennial.core.skills_installer import (
+    MAX_SKILL_FILE_BYTES,
+    SKILL_FOLDER_NAME,
+    ChangedCopyExists,
+    DestinationIsLink,
+    PackagedSkillMissing,
+    SkillAlreadyCurrent,
+    SkillInstalled,
+    install_skill,
+    read_packaged_skill,
+)
 
 SKILL_FILE_NAMES = {'SKILL.md', 'tasks.md', 'workflows.md', 'configs.md', 'monitoring.md'}
 
@@ -51,6 +62,88 @@ def test_skills_install_refuses_a_target_that_is_a_file(tmp_path: Path) -> None:
     target = tmp_path / 'file'
     target.write_text('x', encoding='utf-8')
     assert cli.main(['skills', 'install', '--target', str(target)]) == cli.EXIT_TOOL_FAILED
+
+
+def _installed_in(target: Path) -> Path:
+    """Installs the packaged skill in `target` and gives its folder."""
+    assert isinstance(install_skill(target=target, overwrite_changed=False), perennial.Ok)
+    return target / SKILL_FOLDER_NAME
+
+
+@pytest.mark.parametrize('overwrite_changed', [False, True])
+@pytest.mark.parametrize('named', ['a folder with another copy', 'nothing'])
+def test_skills_install_replaces_no_link_at_its_destination(tmp_path: Path, named: str, overwrite_changed: bool) -> None:
+    linked = tmp_path / 'linked'
+    if named == 'a folder with another copy':
+        linked.mkdir()
+        (linked / 'SKILL.md').write_text('mine', encoding='utf-8')
+    target = tmp_path / 'target'
+    target.mkdir()
+    destination = target / SKILL_FOLDER_NAME
+    destination.symlink_to(linked, target_is_directory=True)
+
+    refused = install_skill(target=target, overwrite_changed=overwrite_changed)
+
+    assert refused == perennial.Err(DestinationIsLink(destination=destination))
+    assert destination.readlink() == linked
+    assert [path.name for path in target.iterdir()] == [SKILL_FOLDER_NAME]
+    assert [path.read_text(encoding='utf-8') for path in linked.glob('*')] == (['mine'] if linked.exists() else [])
+
+
+def test_skills_install_takes_a_link_to_a_current_copy_and_a_linked_target(tmp_path: Path) -> None:
+    current = _installed_in(tmp_path / 'first')
+    target = tmp_path / 'target'
+    target.mkdir()
+    destination = target / SKILL_FOLDER_NAME
+    destination.symlink_to(current, target_is_directory=True)
+    of_the_link = install_skill(target=target, overwrite_changed=False)
+    assert isinstance(of_the_link, perennial.Ok) and isinstance(of_the_link.value, SkillAlreadyCurrent)
+
+    real = tmp_path / 'real'
+    real.mkdir()
+    linked_target = tmp_path / 'linked-target'
+    linked_target.symlink_to(real, target_is_directory=True)
+    in_the_link = install_skill(target=linked_target, overwrite_changed=False)
+    assert isinstance(in_the_link, perennial.Ok) and isinstance(in_the_link.value, SkillInstalled)
+    assert (real / SKILL_FOLDER_NAME / 'SKILL.md').is_file()
+
+
+@pytest.mark.parametrize('kind', ['link', 'fifo', 'large file'])
+def test_an_entry_that_the_read_does_not_take_makes_a_changed_copy(tmp_path: Path, kind: str) -> None:
+    destination = _installed_in(tmp_path)
+    entry = destination / 'SKILL.md'
+    if kind == 'link':
+        same = tmp_path / 'same.md'
+        entry.rename(same)
+        entry.symlink_to(same)
+    elif kind == 'fifo':
+        entry.unlink()
+        os.mkfifo(entry)
+    else:
+        entry.write_bytes(b'x' * (MAX_SKILL_FILE_BYTES + 1))
+
+    refused = install_skill(target=tmp_path, overwrite_changed=False)
+    assert refused == perennial.Err(ChangedCopyExists(destination=destination, differing_paths=('SKILL.md',)))
+
+    assert isinstance(install_skill(target=tmp_path, overwrite_changed=True), perennial.Ok)
+    assert entry.is_file() and not entry.is_symlink()
+
+
+def test_the_packaged_skill_can_be_links_to_a_cache_and_holds_no_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cached = tmp_path / 'cached.md'
+    cached.write_bytes(b'x' * MAX_SKILL_FILE_BYTES)
+    packaged = tmp_path / 'packaged'
+    packaged.mkdir()
+    (packaged / 'SKILL.md').symlink_to(cached)
+    monkeypatch.setattr(skills_installer, '_packaged_skill_root', lambda: packaged)
+    assert read_packaged_skill() == perennial.Ok({'SKILL.md': cached.read_bytes()})
+
+    os.mkfifo(tmp_path / 'fifo')
+    (packaged / 'tasks.md').symlink_to(tmp_path / 'fifo')
+    refused = read_packaged_skill()
+    assert refused == perennial.Err(
+        PackagedSkillMissing(location='.agents/skills/perennial', reason='tasks.md: not a regular file')
+    )
 
 
 def test_get_docs_fetches_the_ref_of_the_installed_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

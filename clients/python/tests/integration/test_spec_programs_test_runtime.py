@@ -72,6 +72,8 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
         repaired = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(repaired, Sent), repaired
 
+        # An arm of its own: a first call that lost no reply leaves one, and the end of the runtime reports it.
+        rt.lose_next_reply(CallName.SEND)
         second = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(second, AlreadySent)
         assert second.run.id == repaired.run.id
@@ -161,7 +163,7 @@ async def test_program_5_operator_repair_on_test_runtime(db_url: str) -> None:
 
     should_crash = {'boom': True}
 
-    @perennial.durable_function('repairable_flow', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1))
+    @perennial.durable_function('repairable_flow', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
     async def repairable_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
         _ = ctx
         if should_crash['boom']:

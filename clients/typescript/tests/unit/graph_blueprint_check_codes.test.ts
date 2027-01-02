@@ -23,6 +23,7 @@ import {
   QuorumOf,
   Retention,
   Retry,
+  RunDeadline,
   valuesOf,
 } from "../../perennial/src/index.ts";
 import type { GraphBuilder, GraphEnd, JoinMembers, WorkNode } from "../../perennial/src/index.ts";
@@ -58,7 +59,7 @@ function codesOf(name: string, build: Build, checkInputs: readonly [CheckInput, 
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(7),
   });
 
@@ -241,8 +242,8 @@ describe("check answers for a number that the blueprint cannot hold", () => {
   });
 
   it("a child version that no workflow can have is a problem of its version and of the builder", () => {
-    const child = defineGraph({ name: "ccc_far_version", version: 70_000, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
-    const parent = defineGraph({ name: "ccc_far_parent", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+    const child = defineGraph({ name: "ccc_far_version", version: 70_000, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
+    const parent = defineGraph({ name: "ccc_far_parent", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
     const result = check(
       Definitions({
@@ -278,7 +279,7 @@ describe("check answers for a number that the blueprint cannot hold", () => {
 describe("check of a graph that starts itself", () => {
   const Pair = h.object({ left: h.int(), right: h.string() });
 
-  const loop = defineGraph({ name: "ccc_loop", version: 1, input: Pair, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+  const loop = defineGraph({ name: "ccc_loop", version: 1, input: Pair, output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
   /** The problems of the graph `loop` whose node `inner` starts `loop` on the input that `next` gives. */
   function problemsOf(next: (input: h.infer<typeof Pair>) => h.infer<typeof Pair>): readonly string[] {

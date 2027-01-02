@@ -6,6 +6,8 @@ import { createRoot } from 'react-dom/client';
 
 import { ToastProvider } from '@/components/ui/toast';
 import { installChunkRecovery } from '@/lib/chunk-recovery';
+import { uiConfig } from '@/lib/config';
+import { giveStyleNonce } from '@/lib/style-nonce';
 import { initTheme } from '@/lib/theme';
 import { router } from '@/routes/router';
 
@@ -13,6 +15,8 @@ import '@/styles/app.css';
 
 // Applied before the first paint so the shell never flashes the wrong theme.
 initTheme();
+
+giveStyleNonce(uiConfig.styleNonce);
 
 // Before the router mounts: its routes are lazily imported, so the first
 // navigation of a tab left open across a deploy is exactly what fails.

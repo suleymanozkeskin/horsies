@@ -123,7 +123,7 @@ def program() -> Program:
         return perennial.Ok(value)
 
     @perennial.durable_function(
-        'grf02_turn_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=TURNS
+        'grf02_turn_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=TURNS
     )
     async def turn_flow(ctx: perennial.AsyncWorkflowContext, value: Turn) -> perennial.WorkflowResult[Turn]:
         match await ctx.run_step(hold_turn, value):
@@ -133,7 +133,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'grf02_turn_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=TURNS,
+        'grf02_turn_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=TURNS,
         check_inputs=(Turn(node='check'),),
     )
     def turn_graph(g: perennial.GraphBuilder, value: Turn) -> perennial.GraphEnd[Turn]:
@@ -141,7 +141,7 @@ def program() -> Program:
         return g.end(output=held, completes_when=perennial.AllOf(held))
 
     @perennial.graph(
-        'grf02_siblings', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,),
+        'grf02_siblings', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,),
         check_inputs=(SiblingsIn(label='check'),),
     )
     def siblings(g: perennial.GraphBuilder, value: SiblingsIn) -> perennial.GraphEnd[Turn]:

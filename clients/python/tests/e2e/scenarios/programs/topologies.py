@@ -83,7 +83,7 @@ def _family(mode: Mode) -> Family:
             ledger.apply_effect(ledger_name, value.key, facts_of(attempt))
             return perennial.Ok(Done(key=value.key))
 
-        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def durable(ctx: perennial.WorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
             match ctx.run_step(task, value):
                 case perennial.Completed(done):
@@ -103,7 +103,7 @@ def _family(mode: Mode) -> Family:
             await ledger.apply_effect_async(ledger_name, value.key, facts_of(attempt))
             return perennial.Ok(Done(key=value.key))
 
-        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def durable(ctx: perennial.AsyncWorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
             match await ctx.run_step(task, value):
                 case perennial.Completed(done):
@@ -112,7 +112,7 @@ def _family(mode: Mode) -> Family:
                     return failure
 
     @perennial.graph(
-        f'mod05_graph_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        f'mod05_graph_{mode.value}', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Job(key='check', hold=False),),
     )
     def graph(g: perennial.GraphBuilder, value: Job) -> perennial.GraphEnd[Done]:

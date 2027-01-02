@@ -1,4 +1,4 @@
-//! The app instances and worker profiles of the Rust E2E suite (v0.9.0).
+//! The app instances and worker profiles of the Rust E2E suite.
 
 use std::time::Duration;
 

@@ -14,6 +14,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 import type { StepOutcome } from "../../../../perennial/src/sets.ts";
@@ -100,7 +101,7 @@ export function program(): Program {
     input: h.object({ name: h.string() }),
     output: crewDoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -110,7 +111,7 @@ export function program(): Program {
     input: h.object({ names: h.array(h.string()) }),
     output: h.object({ crews: h.array(crewDoneSchema) }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

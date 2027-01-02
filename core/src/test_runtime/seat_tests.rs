@@ -28,18 +28,18 @@ use super::tests::{
     ECHO,
 };
 use super::*;
-use crate::broker::registries::ExecutionMode;
-use crate::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::host::current_attempt;
-use crate::operations::wire::test_support::answered;
-use crate::operations::wire::WireCall;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::{
+use crate::client::operation_tests::wire_support::answered;
+use perennial_core_durable::host::current_attempt;
+use perennial_core_durable::host::running_body::run_work::{
     run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, CancelCause,
     RunCancelState,
 };
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode, TASK_CANCELLED_CODE};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_operations::operations::wire::WireCall;
+use perennial_core_store::test_support::TestDatabase;
 
 /// A timeout of one second and a grace of half a second.
 const ONE_SECOND: BodyLimits = BodyLimits {
@@ -69,11 +69,11 @@ where
     F: Fn() -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let (body, input) = ((self.0)(), args.to_vec());
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let body = (self.0)();
         Box::pin(async move {
             body.await;
-            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -82,9 +82,9 @@ where
 struct BlockingBody<F>(F);
 
 impl<F: Fn() + Send + Sync + 'static> BlockingTaskFn for BlockingBody<F> {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         (self.0)();
-        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+        RawTaskResult::Ok(ResultBlocks::from_vec(args))
     }
 }
 

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -23,11 +23,14 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::client::ClientCore;
+use perennial_core_model::own_frame::EntryFuture;
 
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
 use super::common::{ApiCode, ApiError};
 use super::feed_stream::StreamLimits;
+use super::page_policy::AnswerHeaders;
+use super::served_hosts::ServedHosts;
 use super::spa::{EmbeddedAssets, WebUiConfig};
 
 /// The largest response body that [`WebHandler::handle`] collects:
@@ -144,9 +147,12 @@ pub struct RequestParts {
     pub intent_header: Option<String>,
     /// The value of `Content-Type`; `None` when the request has none.
     pub content_type: Option<String>,
+    /// The value of `Host` (or `:authority`); `None` when the request has none.
+    pub host: Option<String>,
     pub body: Bytes,
     /// The mount path of the app (the host's root path); `""` or `"/"` at
-    /// the root.
+    /// the root. It begins with exactly one `/`, and it names no other origin:
+    /// any other text is answered with 400.
     pub base_path: String,
 }
 
@@ -172,6 +178,7 @@ pub enum Actions {
 /// The settings of a web handler.
 #[derive(Debug, Clone)]
 pub struct WebHandlerConfig {
+    pub hosts: ServedHosts,
     pub actions: Actions,
     pub ui: WebUiConfig,
     /// The version that `/api/meta` reports: the package version of the
@@ -196,13 +203,15 @@ pub fn path_below_mount<'a>(path: &'a str, base_path: &str) -> &'a str {
 pub struct WebHandler {
     router: Router,
     actions: Actions,
+    hosts: ServedHosts,
+    answer_headers: AnswerHeaders,
 }
 
 /// The version that `/api/meta` reports for a handler of a client.
 const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl WebHandler {
-    /// The web UI of `client`: the read routes of its database and, when
+    /// The web UI of `client` under the names `hosts`: the read routes of its database and, when
     /// `allow_commands`, the command routes. Every read and command runs
     /// through `client`: the first request connects it (and the connect is
     /// the schema gate, as for every other call of the client), and the
@@ -211,9 +220,10 @@ impl WebHandler {
     ///
     /// A client that was closed is a defect when a request reaches it, as for
     /// any call of a closed client.
-    pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
+    pub fn from_client(client: Arc<ClientCore>, hosts: ServedHosts, allow_commands: bool) -> Self {
         Self::from_client_with_options(
             client,
+            hosts,
             allow_commands,
             WebUiConfig::default(),
             BTreeMap::new(),
@@ -225,6 +235,7 @@ impl WebHandler {
     /// uses the API default.
     pub fn from_client_with_options(
         client: Arc<ClientCore>,
+        hosts: ServedHosts,
         allow_commands: bool,
         ui: WebUiConfig,
         segment_limits: BTreeMap<(String, i16), u32>,
@@ -236,6 +247,7 @@ impl WebHandler {
         Self::with_stream_limits_and_segment_limits(
             client,
             WebHandlerConfig {
+                hosts,
                 actions,
                 ui,
                 client_version: CORE_VERSION.to_owned(),
@@ -265,12 +277,9 @@ impl WebHandler {
         stream_limits: StreamLimits,
         segment_limits: BTreeMap<(String, i16), u32>,
     ) -> Self {
-        Self::from_state(Self::state_of(
-            client,
-            config,
-            stream_limits,
-            segment_limits,
-        ))
+        let hosts = config.hosts.clone();
+        let state = Self::state_of(client, config, stream_limits, segment_limits);
+        Self::from_state(state, hosts)
     }
 
     fn state_of(
@@ -292,24 +301,52 @@ impl WebHandler {
             sequencer_watch: Arc::default(),
             fleet: Arc::default(),
             due_history: Arc::default(),
+            connected_cache: Arc::default(),
         }
     }
 
     /// This handler with no count of the due work between the requests.
     #[cfg(test)]
     pub(crate) fn without_due_counts(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        let hosts = config.hosts.clone();
         let mut state = Self::state_of(client, config, StreamLimits::DESIGN, BTreeMap::new());
         state.due_history = Arc::new(super::due_history::DueHistory::not_sampled());
-        Self::from_state(state)
+        Self::from_state(state, hosts)
     }
 
     /// The handler of a built state, whose authorization policy must be
     /// [`GrantedAccess`]-like: it reads the grant of each request.
-    pub(crate) fn from_state(state: WebState) -> Self {
+    pub(crate) fn from_state(state: WebState, hosts: ServedHosts) -> Self {
         Self {
+            hosts,
+            answer_headers: AnswerHeaders::new(state.ui_config.custom_css_url.as_ref()),
             actions: state.actions,
             router: build_router(state),
         }
+    }
+
+    /// The answer to a request whose access rule could not decide, in the place of
+    /// [`Self::handle`]: 503 `ACCESS_RULE_FAILED`. It holds no fact of a run, and nothing runs.
+    /// The log gets `cause` once, and the answer never.
+    pub fn answer_to_a_failed_rule(&self, cause: String) -> EntryFuture<'_, ResponseParts> {
+        Box::pin(async move {
+            let refused = ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::AccessRuleFailed,
+                format!("the access rule of the web UI could not decide: {cause}"),
+            );
+            let mut answer = response_parts(refused.into_response()).await;
+            self.answer_headers.add_to(&mut answer.headers);
+            answer
+        })
+    }
+
+    /// The headers of an answer that the host gives itself, without [`Self::handle`]: of a body
+    /// that it does not read to its end, or of a method that is no HTTP token.
+    pub fn headers_of_own_answers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        let mut headers = Vec::new();
+        self.answer_headers.add_to(&mut headers);
+        headers
     }
 
     /// The access that a request needs: [`route_access`] with the actions
@@ -320,7 +357,9 @@ impl WebHandler {
 
     /// Serve one request with the verdicts of `grant`.
     ///
-    /// Every expected outcome is a status and a body: the refusals of the
+    /// Every expected outcome is a status and a body: a host that the web UI
+    /// does not serve (421, before all others; a page in place of JSON for a
+    /// path of the page), the refusals of the
     /// guards (403), a path that is not a valid request path (400), the
     /// schema gate (409, one code per cause, for example
     /// `DATABASE_SCHEMA_OBJECT_MISSING`), a request body over
@@ -336,7 +375,20 @@ impl WebHandler {
     /// causes that a request can make are answers instead: a stored row that
     /// does not read back (500) and a command id used for another command
     /// (409).
-    pub async fn handle(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
+    pub fn handle(
+        &self,
+        request: RequestParts,
+        grant: AccessGrant,
+    ) -> EntryFuture<'_, ResponseParts> {
+        Box::pin(async move {
+            let mut answer = self.answer(request, grant).await;
+            self.answer_headers.add_to(&mut answer.headers);
+            answer
+        })
+    }
+
+    /// The answer of [`Self::handle`] with no header that every answer has.
+    async fn answer(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(
             grant.fits(access.need),
@@ -345,6 +397,17 @@ impl WebHandler {
             request.method,
             request.path,
         );
+        if !self.hosts.serves(request.host.as_deref()) {
+            if asks_for_page(&request.method, &request.path) {
+                return response_parts(page_of_a_refused_host()).await;
+            }
+            let refused = ApiError::new(
+                StatusCode::MISDIRECTED_REQUEST,
+                ApiCode::HostNotServed,
+                "this web UI does not serve the host that the request names",
+            );
+            return response_parts(refused.into_response()).await;
+        }
         // A refused verdict is answered by the guards, which read no body.
         let refused_by_policy = grant.view == Verdict::Refused || grant.act == Verdict::Refused;
         if request.body.len() > MAX_REQUEST_BODY_BYTES && !refused_by_policy {
@@ -365,6 +428,25 @@ impl WebHandler {
         };
         response_parts(response).await
     }
+}
+
+/// Whether a person asks for the page: a GET outside the API and the metrics. Pure.
+fn asks_for_page(method: &Method, path: &str) -> bool {
+    let inner = path.trim_start_matches('/');
+    let first = inner.split('/').next().unwrap_or(inner);
+    matches!(*method, Method::GET | Method::HEAD) && first != "api" && first != "metrics"
+}
+
+/// The 421 for a person: what is wrong and which setting names the hosts. It repeats no text of
+/// the request, and it does not list the hosts that the web UI serves.
+fn page_of_a_refused_host() -> Response {
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    (
+        StatusCode::MISDIRECTED_REQUEST,
+        [(http::header::CONTENT_TYPE, html)],
+        include_str!("refused_host.html"),
+    )
+        .into_response()
 }
 
 /// The answer to a request that the user's policy refused: 403
@@ -413,7 +495,18 @@ pub async fn refusal_by_policy(need: AccessNeed, grant: AccessGrant) -> Option<R
 /// or only `can_view` while actions are disabled ([`Actions::Disabled`]:
 /// the act guard refuses without asking). Every other path is public. Pure.
 pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAccess {
-    let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let mut segments = [""; 5];
+    let mut count = 0usize;
+    for segment in trimmed.split('/') {
+        if count >= segments.len() {
+            return RouteAccess {
+                need: AccessNeed::Public,
+            };
+        }
+        segments[count] = segment;
+        count += 1;
+    }
     let action = match actions {
         Actions::Enabled => AccessNeed::ViewAndAct,
         Actions::Disabled => AccessNeed::View,
@@ -423,7 +516,7 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
         "HEAD" => "GET",
         other => other,
     };
-    let need = match (verb, segments.as_slice()) {
+    let need = match (verb, &segments[..count]) {
         ("GET", ["api", "meta"]) => AccessNeed::ViewReportAct,
         ("GET", ["metrics"]) => AccessNeed::View,
         (
@@ -459,9 +552,10 @@ fn named(segment: &str) -> bool {
 }
 
 /// The routed request of `parts`, with the grant and the mount path in its
-/// extensions. A path or a header value that is not valid request text is
+/// extensions. A path, a base path or a header value that is not valid is
 /// refused with 400.
 fn http_request(parts: RequestParts, grant: AccessGrant) -> Result<Request<Body>, ApiError> {
+    let mount = MountPath::parse(parts.base_path)?;
     let uri = match &parts.raw_query {
         Some(query) => format!("{}?{query}", parts.path),
         None => parts.path.clone(),
@@ -477,7 +571,7 @@ fn http_request(parts: RequestParts, grant: AccessGrant) -> Result<Request<Body>
         .body(Body::from(parts.body))
         .map_err(|error| ApiError::invalid(format!("the request is not valid: {error}")))?;
     let _ = request.extensions_mut().insert(grant);
-    let _ = request.extensions_mut().insert(MountPath(parts.base_path));
+    let _ = request.extensions_mut().insert(mount);
     Ok(request)
 }
 
@@ -519,5 +613,41 @@ async fn response_parts(response: axum::response::Response) -> ResponseParts {
                     .expect("a refusal body is a short JSON text"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn route_access_allocates_zero_heap_blocks() {
+        let cases = [
+            (Method::GET, "/api/meta", AccessNeed::ViewReportAct),
+            (Method::GET, "/metrics", AccessNeed::View),
+            (Method::GET, "/api/workflows/wr_abc", AccessNeed::View),
+            (
+                Method::POST,
+                "/api/workflows/wr_abc/commands/cancel",
+                AccessNeed::ViewAndAct,
+            ),
+            (Method::GET, "/assets/app.js", AccessNeed::Public),
+            (Method::GET, "/a/b/c/d/e/f", AccessNeed::Public),
+        ];
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
+        for (method, path, expected) in &cases {
+            let access = route_access(Actions::Enabled, method, path);
+            assert_eq!(access.need, *expected, "{method} {path}");
+        }
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(
+            after - before,
+            0,
+            "route_access allocated {} heap blocks across {} routes (expected 0)",
+            after - before,
+            cases.len()
+        );
     }
 }

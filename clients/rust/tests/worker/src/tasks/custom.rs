@@ -1,4 +1,4 @@
-//! Custom-queue tasks (`high`, `normal`, `low`) for `Instance::CustomQueues` (v0.9.0).
+//! Custom-queue tasks (`high`, `normal`, `low`) for `Instance::CustomQueues`.
 
 use std::time::Duration;
 

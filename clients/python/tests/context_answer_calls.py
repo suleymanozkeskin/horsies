@@ -61,7 +61,7 @@ async def sample_limited_task(attempt: perennial.AsyncAttempt, value: int) -> pe
     'sample_limited_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(SampleSignal,),
     run_limit=_LIMIT,
 )

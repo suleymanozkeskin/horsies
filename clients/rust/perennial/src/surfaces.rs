@@ -1238,7 +1238,7 @@ pub(crate) async fn health(shared: &ClientShared) -> Result<HealthReport, OpsRea
 pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer, OpsReadReason> {
     use perennial_core::operations::ops::check_live::{CheckLive, LiveCheck as Core};
     use perennial_core::operations::wire::families::feed_ops::NoArguments;
-    match shared.link.run::<CheckLive>(NoArguments {}).await {
+    match shared.link.run_app_code::<CheckLive>(NoArguments {}).await {
         Ok(Core::Passed(_, reach)) => Ok(LiveCheckAnswer::LiveCheckPassed {
             installation: reach.installation.to_string(),
             short_samples: short_samples_of(reach.short_samples),
@@ -1342,7 +1342,7 @@ pub(crate) async fn replay_test(
         .map_err(reason_of_invalid::<ReplayTestReason>)?;
     match shared
         .link
-        .run::<ReplayTest>(ReplayTestRequest {
+        .run_app_code::<ReplayTest>(ReplayTestRequest {
             max_runs: max_runs_wire,
         })
         .await
@@ -1441,91 +1441,6 @@ pub(crate) fn on_notice(
             );
         }
     });
-}
-
-/// The handler of the web UI of `shared` with the options `page`, and with the declared segment step limit of each
-/// durable function version.
-pub(crate) fn web_ui_handler(
-    shared: &ClientShared,
-    allow_commands: bool,
-    page: perennial_core::web::WebUiConfig,
-) -> perennial_core::web::WebHandler {
-    perennial_core::web::WebHandler::from_client_with_options(
-        shared.link.core_arc(),
-        allow_commands,
-        page,
-        shared.registry.segment_limits(),
-    )
-}
-
-/// The value of the header `name`, in any case.
-fn header_of(headers: &[(String, String)], name: &str) -> Option<String> {
-    let found = headers
-        .iter()
-        .find(|(header, _)| header.eq_ignore_ascii_case(name));
-    found.map(|(_, value)| value.clone())
-}
-
-/// The verdicts for a route that needs `need`. The server in front of the web UI decides who reaches it, so a view is
-/// allowed; a command is allowed when the web UI allows commands.
-fn web_ui_grant(
-    need: perennial_core::web::AccessNeed,
-    allow_commands: bool,
-) -> perennial_core::web::AccessGrant {
-    use perennial_core::web::{AccessGrant, AccessNeed, Verdict};
-    let (view, act) = match need {
-        AccessNeed::Public => (Verdict::NotAsked, Verdict::NotAsked),
-        AccessNeed::View => (Verdict::Allowed, Verdict::NotAsked),
-        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct if allow_commands => {
-            (Verdict::Allowed, Verdict::Allowed)
-        }
-        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => (Verdict::Allowed, Verdict::Refused),
-    };
-    AccessGrant { view, act }
-}
-
-/// `WebUi::handle`.
-pub(crate) async fn web_ui_handle(
-    handler: &perennial_core::web::WebHandler,
-    allow_commands: bool,
-    request: crate::client::WebUiRequest,
-) -> crate::client::WebUiResponse {
-    use perennial_core::web::{Method, RequestParts, path_below_mount};
-    let Ok(method) = Method::from_bytes(request.method.as_bytes()) else {
-        return crate::client::WebUiResponse {
-            status: 400,
-            headers: vec![(
-                "content-type".to_owned(),
-                "text/plain; charset=utf-8".to_owned(),
-            )],
-            body: format!("invalid HTTP method: {:?}", request.method).into_bytes(),
-        };
-    };
-    let (full_path, raw_query) = match request.path.split_once('?') {
-        Some((path, query)) => (path, Some(query.to_owned())),
-        None => (request.path.as_str(), None),
-    };
-    let path = path_below_mount(full_path, &request.base_path);
-    let grant = web_ui_grant(handler.route_access(&method, path).need, allow_commands);
-    let parts = RequestParts {
-        method,
-        path: path.to_owned(),
-        raw_query,
-        intent_header: header_of(&request.headers, "x-perennial-intent"),
-        content_type: header_of(&request.headers, "content-type"),
-        body: request.body.into(),
-        base_path: request.base_path,
-    };
-    let response = crate::link::with_defects(handler.handle(parts, grant)).await;
-    let headers = response.headers.iter().map(|(name, value)| {
-        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        (name.as_str().to_owned(), value)
-    });
-    crate::client::WebUiResponse {
-        status: response.status.as_u16(),
-        headers: headers.collect(),
-        body: response.body.to_vec(),
-    }
 }
 
 #[cfg(test)]

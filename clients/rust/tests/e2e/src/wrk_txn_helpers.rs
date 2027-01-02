@@ -35,13 +35,6 @@ pub struct ProcessFact {
     pub ppid: u32,
 }
 
-fn url_of_process() -> Result<String, LedgerError> {
-    match std::env::var(ledger::DATABASE_URL_VARIABLE) {
-        Ok(url) if !url.is_empty() => Ok(url),
-        Ok(_) | Err(_) => Err(LedgerError::UrlMissing),
-    }
-}
-
 fn unsigned(value: i32, subject: &str) -> Result<u32, LedgerError> {
     u32::try_from(value).map_err(|cause| LedgerError::NumberOutOfRange {
         subject: subject.to_owned(),
@@ -63,7 +56,7 @@ pub async fn install_process_table(url: &str) -> Result<(), LedgerError> {
 
 /// Record the process facts of this async body.
 pub async fn record_process_async(body: &str, key: &str) -> Result<(), LedgerError> {
-    let url = url_of_process()?;
+    let url = ledger::url_of_process()?;
     let client = ledger::connect(&url).await?;
     let pid = i32::try_from(std::process::id()).map_err(|cause| LedgerError::NumberOutOfRange {
         subject: "record a process fact".to_owned(),

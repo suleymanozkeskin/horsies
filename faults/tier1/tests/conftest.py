@@ -89,11 +89,8 @@ OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
     'reaper-ts',
     'client-ts',
     'web-python',
-    'metrics-python',
     'web-rust',
-    'metrics-rust',
     'web-ts',
-    'metrics-ts',
 )
 DIRECT_NETWORK_SERVICES: Final[tuple[str, ...]] = (
     'worker-direct',

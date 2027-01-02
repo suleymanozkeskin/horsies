@@ -39,7 +39,7 @@ export type EachPublicCodeTypeIsTheListOfTheCore = AllTrue<EachTypeIsTheListOfTh
 
 /** The rows of the core table whose arm gives one transient code, by SQLSTATE. */
 function transientRowsOfTheCore(): Map<string, string> {
-  const source = readFileSync(new URL("../../../../core/src/db/failure.rs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../../../core/db/src/db/failure.rs", import.meta.url), "utf8");
   const start = source.indexOf("pub fn classify_transient_or_deploy(");
   const table = source.slice(start, source.indexOf("\n}\n", start));
   const rows = new Map<string, string>();

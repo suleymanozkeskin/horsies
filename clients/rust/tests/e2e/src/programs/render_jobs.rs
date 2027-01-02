@@ -108,18 +108,22 @@ fn fork_helper_then_die() -> ! {
             .expect("the helper lifetime fits a c_uint")
             as libc::c_uint;
         while remaining > 0 {
+            // SAFETY: sleep is async-signal-safe, so the forked child of a process with threads may
+            // call it; it takes an integer.
             remaining = unsafe { libc::sleep(remaining) };
         }
+        // SAFETY: _exit is async-signal-safe; it ends the helper and runs no handler of the parent.
         unsafe { libc::_exit(0) };
     }
-    // SAFETY: getpid reads the process id only; kill signals this process only.
-    let pid = unsafe { libc::getpid() };
+    let pid = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     let marker = std::path::Path::new(&folder).join(helper.to_string());
     let killed_at = ledger::database_time_blocking().expect("the database time of the kill");
     std::fs::write(&marker, format!("{pid}\n{}", killed_at.to_rfc3339()))
         .expect("write the helper marker");
+    // SAFETY: kill with integer arguments; it ends this process.
     let _result = unsafe { libc::kill(pid, libc::SIGKILL) };
     loop {
+        // SAFETY: pause takes no argument; it waits for the signal that ends the process.
         let _paused = unsafe { libc::pause() };
     }
 }

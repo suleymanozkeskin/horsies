@@ -1,0 +1,37 @@
+# The layer of each module of the core. `core/tests/layer_rule.rs` reads this file.
+#
+# The layers, from the lowest to the highest. A module uses only its own layer and the layers below it.
+#
+#   model       What things are: names, codes, declarations, manifests, refusals, the codecs. No SQL.
+#   telemetry   How a process reports itself: metrics, labels, span records, logs.
+#   db          One connection, one statement, one transaction, and how each can fail.
+#   store       The stored state, and each atomic change of it.
+#   operations  One call: its request, its run, its repair, its answer or refusal.
+#   durable     The run of the code of a user body: replay, steps, waits, the host contract.
+#   worker      The process that claims work, starts children and recovers.
+#   core        What an app holds: the client, the check, the test runtime, the web handler, the public paths.
+#
+# A module that is not named here has the layer of its parent. Each top-level module is named. When a module moves, its line
+# moves with it.
+
+[modules]
+"live_check::findings" = "core"
+"check" = "core"
+"client" = "core"
+"definitions" = "core"
+"client::operation_list" = "core"
+"live_check::call" = "core"
+"live_check::replay_test" = "core"
+"ops_cli" = "core"
+"cluster_gauges::fleet" = "core"
+"test_runtime" = "core"
+"testing" = "core"
+"values" = "core"
+"web" = "core"
+"live_check" = "core"
+"cluster_gauges" = "core"
+"refusal" = "core"
+"telemetry" = "core"
+"text_forms" = "core"
+"operations" = "core"
+"host" = "core"

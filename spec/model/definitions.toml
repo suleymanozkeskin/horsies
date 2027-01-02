@@ -15,7 +15,7 @@ inputs = [
   { name = "retry", type = "Retry", default = "Retry.none(): at most one attempt" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "cancel_grace", type = "duration", default = "5 s", bound = "> 0, no maximum; an async body or ISOLATED only (CANCEL_GRACE_ON_BLOCKING_SHARED_TASK)" },
-  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
+  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most_bytes(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
   { name = "on_stop_request", type = "OnStopRequest", default = "KILL_AFTER_GRACE", bound = "ISOLATED only" },
   { name = "published", type = "list of PublishedValue", default = "none" },
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
@@ -42,7 +42,7 @@ required = ["name", "version", "execution", "deadline"]
 inputs = [
   { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
   { name = "execution", type = "Execution", bound = "SHARED or ISOLATED; no cancel grace (cleanup time belongs on the tasks)" },
-  { name = "deadline", type = "duration or none", bound = "none is a written choice; finite with a WAIT run limit" },
+  { name = "deadline", type = "RunDeadline", bound = "RunDeadline.after(> 0) or RunDeadline.NO_DEADLINE; finite with a WAIT run limit" },
   { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "signals", type = "list of Signal classes", default = "none" },
@@ -60,7 +60,7 @@ capability = ["DEF-31", "GRA-10"]
 required = ["name", "version", "execution", "deadline", "check_inputs"]
 inputs = [
   { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
-  { name = "execution", type = "Execution" }, { name = "deadline", type = "duration or none" },
+  { name = "execution", type = "Execution" }, { name = "deadline", type = "RunDeadline" },
   { name = "check_inputs", type = "non-empty list of In", bound = "1..100; perennial check validates the graphs of the check inputs" },
   { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
@@ -180,6 +180,7 @@ capability = ["CFG-2", "CFG-3"]
 inputs = [
   { name = "url", type = "text (never logged)" }, { name = "pool_size", type = "count (the most connections of the pool)", default = "15" },
   { name = "acquire_timeout", type = "duration", default = "30 s" }, { name = "recycle_after", type = "duration", default = "30 min" },
+  { name = "close_idle_after", type = "IdleClose", default = "IdleClose.after 10 min" },
   { name = "tcp_user_timeout", type = "duration", default = "30 s" }, { name = "pooler_session_url", type = "text", default = "none" },
   { name = "log_statements", type = "bool", default = "false" },
 ]
@@ -191,11 +192,12 @@ inputs = [{ name = "name", type = "text", bound = "[a-z][a-z0-9_]{0,62}" }, { na
 [config.cluster]
 capability = ["CFG-4"]
 inputs = [
-  { name = "stored_value_limit_bytes", type = "count", default = "8 MiB", bound = "1 KiB..256 MiB" },
+  { name = "stored_value_limit", type = "StoredValueLimit", default = "8 MiB", bound = "StoredValueLimit.at_most_bytes(1 KiB..255 MiB) or StoredValueLimit.LARGEST_STORABLE" },
   { name = "repeat_records", type = "duration", default = "1 day", bound = "whole days 1..1,825" },
   { name = "worker_snapshots", type = "duration", default = "7 days" }, { name = "incident_records", type = "duration", default = "30 days" },
   { name = "batches_at_once", type = "count", default = "4", bound = "0..10,000" },
-  { name = "lock_entries_for_other_apps", type = "count", default = "1,000" }, { name = "cluster_cap", type = "Cap", default = "Cap.UNLIMITED" },
+  { name = "lock_entries_for_other_apps", type = "count", default = "1,000" },
+  { name = "suspected_tasks", type = "SuspectedTasks", default = "SuspectedTasks.TEST_ALONE" }, { name = "cluster_cap", type = "Cap", default = "Cap.UNLIMITED" },
 ]
 
 [config.workflow_policy]
@@ -215,7 +217,7 @@ inputs = [
   { name = "child_process_start", type = "ChildProcessStart", default = "none" },
   { name = "claim_lease", type = "duration", default = "60 s" }, { name = "beat_interval", type = "duration", default = "30 s" },
   { name = "self_stop_after", type = "duration", default = "120 s" }, { name = "liveness_margin", type = "duration", default = "30 s" },
-  { name = "shutdown_wait_limit", type = "duration", default = "300 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
+  { name = "shutdown_wait_limit", type = "duration", default = "25 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
   # The TypeScript and the Rust children have no import of the library to share: a TypeScript child loads its own V8 heap,
   # and a Rust child is the program itself.
   { name = "child_preload", type = "ChildPreload", default = "LIBRARY", languages = ["python"] },

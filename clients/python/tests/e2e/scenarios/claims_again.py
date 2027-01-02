@@ -14,7 +14,7 @@ from tests.e2e.scenarios.helpers_a import STEP_BOUND, state_at_next_beat, task_s
 from tests.e2e.scenarios.worker_outage import WorkerOutage
 
 CLAIM_POLL_INTERVAL: Final = timedelta(seconds=5)
-"""The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of core/src/worker/config.rs)."""
+"""The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of core/worker/src/worker/config.rs)."""
 
 
 async def lose_claim_in_outage(

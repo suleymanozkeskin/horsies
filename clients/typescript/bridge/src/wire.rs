@@ -1,5 +1,6 @@
 //! Shared wire-reply and check-problem N-API records for the v9 bridge.
 
+use crate::values::js_bytes::JsBytes;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use perennial_core::catalog::CodeEnum;
@@ -35,10 +36,12 @@ impl From<WireReply> for NativeWireReply {
 }
 
 /// Build a core `WireCall` from N-API `Uint8Array` buffers.
-pub fn wire_call_of(meta: &Uint8Array, values: &Uint8Array) -> WireCall {
+/// The call of the two buffers of the package. Copies nothing: [`JsBytes`]
+/// copied them at the boundary.
+pub fn wire_call_of(meta: JsBytes, values: JsBytes) -> WireCall {
     WireCall {
-        meta: meta.to_vec(),
-        values: values.to_vec(),
+        meta: meta.into_vec(),
+        values: values.into_vec(),
     }
 }
 

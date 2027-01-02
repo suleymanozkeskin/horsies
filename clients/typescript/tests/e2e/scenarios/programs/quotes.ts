@@ -14,7 +14,9 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import {
@@ -96,7 +98,7 @@ export function program(mode: Mode): Program {
     input: h.object({ item: h.string(), plan: h.enumOf(["normal", "held", "ends_unasked"]) }),
     output: h.object({ item: h.string() }),
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     signals: [Quote],
   });
@@ -108,7 +110,7 @@ export function program(mode: Mode): Program {
     output: h.object({ item: h.string(), cents: h.int() }),
     errors: [NoOffer],
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     otherTargets: [seller],
   });
@@ -120,7 +122,7 @@ export function program(mode: Mode): Program {
     output: h.object({ item: h.string(), cents: h.int() }),
     errors: [NoOffer],
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     otherTargets: [seller],
   });
@@ -220,7 +222,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [price.body, hold.body],
     workflows: [sellerBody, buyerBody, buyerOrStartBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   const result: Program = {

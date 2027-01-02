@@ -16,7 +16,7 @@ use perennial_e2e::worker_outage::{CommitAnswer, WorkerOutage};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLEAN_EXIT: i32 = 0;
-/// The SQL function that a worker calls for the end of an attempt (`core/src/broker/terminalization.rs`).
+/// The SQL function that a worker calls for the end of an attempt (`core/store/src/broker/terminalization.rs`).
 const END_FUNCTION: &str = "perennial_end_task_run_batch";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

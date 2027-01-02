@@ -70,7 +70,7 @@ async function describe(app: Perennial, run: RunRefOf<typeof checkedJob>): Promi
 | `app.runForKey(definition, "key")` | The run that a `Once` key names, open or ended (`FOUND`), or `NO_RUN_FOR_KEY`. |
 
 States: a task run is `OPEN` with code `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`, or `ENDED` with `end`.
-A workflow run is `OPEN` (`ACTIVE`, `ENDING`), `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED` or `ENDED`.
+A workflow run is `OPEN` (`ACTIVE`, `ENDING`), `PAUSED`, `QUARANTINED` (its `code` is `QUARANTINED_WHILE_ENDING` when the run was ending), `QUARANTINED_WHILE_PAUSED` or `ENDED`.
 `end` is `COMPLETED`, `FAILED`, `CANCELLED` or `DEADLINE_PASSED`.
 
 Waits that read changes: `app.wait(run, { maxWait })` (the end), `app.waitChange(run, { after, maxWait })` (workflow state),
@@ -114,12 +114,12 @@ function runText(summary: RunSummary): string {
 - An option that you leave out is every state, end or reason; an empty list does not type-check. `NOT_COMPLETED_ENDS` holds `"FAILED"`, `"CANCELLED"` and `"DEADLINE_PASSED"`.
 - A name string matches every registered version of a workflow. A definition matches one version.
 - `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent.
-- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before` from `app.ops.databaseTime()` to pin the end of a list while you page.
+- `RunFilter.childrenOf`, `stepsOf` and `rerunsOf` list the open and the ended runs together. The other lists do not. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before` from `app.ops.databaseTime()` to pin the end of a list while you page.
 - A row names the run and its form (`form`), so you can act on it with no read for each run. Make the ref of a workflow run from the definition: `definition.ref(id)`. `DurableRunRef.ofId(id)` and `GraphRunRef.ofId(id)` make a ref with encoded values for a tool that has no definition.
 
 ## Event feed
 
-The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
+The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, refused held calls, child process incidents, task placement changes: `"TASK_PLACEMENT_CHANGED_EVENT"`). A `switch` over every kind of event needs each case.
 A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `acknowledgeTo` acknowledges every event up to it. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
 
 ```ts
@@ -171,7 +171,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `maxWait` of `acknowledgeAndRead` can be zero: the read then gives what is there now.
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
-- `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (`lowestPosition` says where to resume). `FEED_READER_NOT_REGISTERED`: register first.
+- `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (read on from `lowestPosition`). `FEED_READER_NOT_REGISTERED`: register first.
 - `app.ops.onNotice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `app.serve()`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
   It is a defect with no `worker`, after `serve()` started, or past the 32nd handler.
 
@@ -179,6 +179,11 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `app.queues.state("name")` gives `FOUND` with `{ state, waiting, claimed }`. `app.queues.pause("name", { reason })` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
+- Exit codes of a child process, in the log of the worker: 71 the worker is gone, 72 a broken frame of the worker, 73 wrong arguments, 75 the start failed, 78 another protocol version, 80 the core stopped and 84 the engine panicked (both after a body began), 83 the lease of its runs ended, 85 a thread seat was lost, 86 a defect of Perennial before any body began (it blames no run), 173 a start hook failed.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there, blocks its event loop or does not stop runs alone until 100 attempts in a row end without a crash.
+  `app.tasks.state("name")` gives `FOUND` with `SHARES_PROCESS`, `ON_TEST` (`runsLeft`, `since`) or `RUNS_ALONE` (`cause`, `since`, `runsWithoutCrash`).
+  After a repair call `app.tasks.shareAgain("name", { reason })`. `app.tasks.runAlone("name", { reason })` lets each new attempt run alone until then.
+  The live check names such a task as `TASK_RUNS_ALONE`. A worker without isolated processes runs one such attempt at a time.
 - `app.limits.state("name")` gives the live and initial `maxOpen`. `app.limits.setMaxOpen("name", { maxOpen, reason })` sets the live bound (1 to 10,000) and gives `MAX_OPEN_CHANGED`.
   `app.limits.listRuns("name", { role: "WAITS_FOR_PLACE", pageSize })` lists runs that hold or wait for a place.
 - `app.schedules.state("name")`, `pause`, `resume`, `fire`, `fires(name, { pageSize })`. See `configs.md`.
@@ -186,7 +191,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 ## Workers and health
 
 - `app.ops.health()` gives `FOUND` with a report: one entry per worker (`WORKER_FACTS` with its snapshot, or `WORKER_WITHOUT_SNAPSHOT`) and a list of named checks
-  (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or `FAILING`, with a detail.
+  (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, `UNSERVED_ROUTES`, ...), each `PASSING` or `FAILING`, with a detail. `FEED_SEQUENCER_LAG` fails when an event group has waited for 10 seconds or longer: the sequencer stopped, or it is too slow.
   `refusedHeldCalls` counts the held calls that were refused at their apply in the last 24 hours, or a shorter time when there were more than 10,000 refusals (`window`), by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
@@ -244,19 +249,33 @@ async function repairIfQuarantined(app: Perennial, run: DurableRunRef<unknown, u
 
 ## Web UI
 
-`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body, basePath: "/ops" })` gives `{ status, headers, body }`; leave out `basePath` at the root of an origin. Options of `webUi`: `traceLink` (from `TraceLink.parse("https://traces.example.com/{trace_id}")`: `OK`, or `ERR` with `TEXT_FORM_MALFORMED`) and `styleSheetUrl`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
+`app.ops.webUi({ access, allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body, basePath: "/ops" })` gives `{ status, headers, body }`; leave out `basePath` at the root of an origin. Options of `webUi`: `traceLink` (from `TraceLink.parse("https://traces.example.com/{trace_id}")`: `OK`, or `ERR` with `TEXT_FORM_MALFORMED`) and `styleSheetUrl`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
 Call it from the request handler of your HTTP server. `allowCommands: false` is read only.
 It needs an app from `Perennial.create`: the app of a test runtime has no web UI (a call is a defect).
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. A page gives `has_more` and `next_cursor`: pass `next_cursor` as `after`, and read on until `has_more` is `false`. A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, so it can hold fewer entries than `size`, or none, and still have a next page. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- `styleSheetUrl` is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` at `webUi(...)`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
+- `GET /metrics` of the web UI gives the fleet metrics (queue depth, live workers) for Prometheus. It needs the level `"VIEW"`: the rule must let the scraper in.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
-- Put authentication in front of the handler: the handler has none. Give `allowCommands: true` only behind it.
+- `GET /api/health` answers 200 when each check is `PASSING` and 503 when one is `FAILING`, with the checks in the body: give it to an uptime checker, which needs the level `"VIEW"`. A 503 with no `checks` has another cause: the read failed, or the access rule could not decide.
+- `access` is required. `WebAccess.checkedBy(rule)`: `rule` is async and gives `ok("NO_ACCESS")`, `ok("VIEW")` or `ok("VIEW_AND_COMMAND")`, or `err({ cause })` when it cannot decide (the caller gets 503, only the log gets the cause), for each read and command, from `request.headers` (lower-case names). `WebAccess.openToEveryCaller({ hosts })`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
+- An error that the rule throws makes `handle` reject. Catch it in your server and answer 500.
+- A rule must read a credential (a cookie, a token). A rule that gives `"VIEW"` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
+- A command needs `allowCommands: true` and the level `"VIEW_AND_COMMAND"`.
 
 ## Telemetry
 
 `telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Perennial.create(..., { telemetry })`.
 Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `metrics: { port: 9464, host: "0.0.0.0" }`. The endpoint has no authentication. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
+The endpoint of each worker (`/metrics`) has the worker metrics, for example `perennial_task_attempts_total`, `perennial_tasks_not_shared` (tasks on test and tasks that run alone, by the label `placement`; take the maximum over the workers), `perennial_recovery_runs_waiting_for_partition` and `perennial_schedule_fires_deferred_total`. The fleet metrics are at `/metrics` of the web UI.
+Alert rules for both are in `deploy/prometheus/perennial-alerts.yaml` of the repository. Remove `PerennialFleetSeriesAbsent` when you run no web UI. Each rule: https://suleymanozkeskin.github.io/perennial/observability/dashboards-and-alerts/ .
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
+
+The metrics endpoint serves the metrics of Perennial only. A counter that a body changes stays in the memory of its child process: nothing exports it, and it is gone when the child ends. Three ways work:
+
+1. Count ends. `perennial_task_attempts_total` has the labels `task`, `outcome` and `error_code`: declare an error code for each case that you want to count.
+2. Count from the events: `onNotice` (best effort), or a reader of the feed (no event is missed).
+3. Push from the child: set up a metrics client that sends its numbers out in `childProcessStart`. Each child is a source of its own, so give each one its own instance name. Bind no port there: a worker has more than one child. A child that ends can lose its last numbers. A body on a thread seat runs in a thread with modules of its own: it does not see what the hook set up.
 
 ## Run it on the test runtime
 
@@ -264,7 +283,7 @@ Logs are text by default. A worker and its child processes write the records of 
 ```ts
 import assert from "node:assert/strict";
 
-import { Definitions, TestRuntime, defineDurableFunction, ignore } from "perennial-engine";
+import { Definitions, RunDeadline, TestRuntime, WebAccess, defineDurableFunction, ignore } from "perennial-engine";
 import type { WorkflowResult } from "perennial-engine";
 
 const CODE = { broken: true };
@@ -275,7 +294,7 @@ const brokenFlow = defineDurableFunction({
   input: Job,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 const brokenFlowBody = implement(brokenFlow, async (_ctx, input): Promise<WorkflowResult<number>> => {
@@ -369,8 +388,8 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.ok(standalone.kind === "OK", "app refused");
 
     try {
-      const webUi = standalone.value.ops.webUi({ allowCommands: false });
-      const meta = await webUi.handle({ method: "GET", path: "/api/meta", headers: new Map(), body: new Uint8Array(0) });
+      const webUi = standalone.value.ops.webUi({ access: WebAccess.openToEveryCaller({ hosts: ["localhost"] }), allowCommands: false });
+      const meta = await webUi.handle({ method: "GET", path: "/api/meta", headers: new Map([["host", "localhost"]]), body: new Uint8Array(0) });
 
       assert.equal(meta.status, 200);
     } finally {

@@ -24,25 +24,28 @@ use std::time::Duration;
 
 use super::found::Found;
 use super::parse::{bounded, bounded_duration, DurationUnit};
-use crate::broker::registries::{ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement};
-use crate::check::declared::{
+use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
+use perennial_core_model::check_words::declared::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
     DeclaredOutputLimit, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
-use crate::check::defaults::effective_cancel_grace;
-use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
-use crate::core::config::queue::DEFAULT_QUEUE_NAME;
-use crate::core::task::declared_options::{
+use perennial_core_model::check_words::defaults::effective_cancel_grace;
+use perennial_core_model::core::config::queue::DEFAULT_QUEUE_NAME;
+use perennial_core_model::core::declarations::{TaskDeclaration, TaskOptionsSpec, TaskPlacement};
+use perennial_core_model::core::task::declared_options::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, RetryCodeScope,
 };
-use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
-use crate::core::task::options::{
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::execution::{
+    MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS,
+};
+use perennial_core_model::core::task::options::{
     MAX_JITTER_PERCENT, MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
     RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
 };
-use crate::core::task::{OutputLimit, TaskOutputLimit};
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use perennial_core_model::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use perennial_core_model::core::task::{OutputLimit, TaskOutputLimit};
 
 /// The bound of a timeout in microseconds: 1 second to the most milliseconds
 /// of a `u32` (about 49.7 days).
@@ -141,7 +144,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         }
         DeclaredTaskPlacement::DatabaseStep => {
             let declared = database_step_options(task, timeout?, retry?);
-            let options = TaskOptionsSpec::of_declared_database_step(declared);
+            let options = TaskOptionsSpec::of_declared_database_step(&declared);
             (TaskPlacement::DatabaseStep, options)
         }
     };
@@ -167,7 +170,6 @@ fn database_step_options(
     retry: DeclaredRetry,
 ) -> DeclaredDatabaseStepOptions {
     DeclaredDatabaseStepOptions {
-        task_name: task.name.clone(),
         timeout_micros,
         retry,
         retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
@@ -394,7 +396,7 @@ fn retry_wait(
     owner: &str,
     site: &DefinitionSite,
     field: &str,
-    micros: &crate::check::declared::DeclaredNumber,
+    micros: &perennial_core_model::check_words::declared::DeclaredNumber,
 ) -> Option<Duration> {
     bounded_duration(
         found,

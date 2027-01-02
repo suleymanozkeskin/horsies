@@ -6,7 +6,7 @@ name: Group Verify
 # tested ref, the fault-harness unit tests, and on request the fault rows of
 # faults/tier1 and faults/tier2. Started by hand only (ci/README.md):
 #
-#   gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+#   gh workflow run group-verify.yml --ref 0.9.1 -f ref=integration/group-N
 #
 # Scope `changed` (the default) runs the jobs that read a changed path and the
 # revert checks of a changed file or a changed entry; scope `full` runs every
@@ -45,12 +45,16 @@ on:
           - changed
           - full
       since:
-        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/program/durable-execution
+        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/0.9.1
+        type: string
+        default: ''
+      evidence:
+        description: The proofs of the guarantees page to run (evidence.yml), "all" or names joined by "," for a trial; empty runs none
         type: string
         default: ''
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}${{ inputs.evidence != '' && '-evidence' || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -203,7 +207,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -286,6 +290,7 @@ jobs:
             cargo clippy --workspace --all-targets -- -D warnings
             cargo clippy --workspace --all-targets --features perennial-core/web -- -D warnings
             cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
+            cargo clippy -p perennial-python -p perennial-typescript -p perennial-engine -- -D warnings
             cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
           '
 
@@ -297,7 +302,7 @@ jobs:
       - name: Check the core without the web feature
         id: core-no-web
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-no-web cargo check -p perennial-core --all-targets
+        run: group-verify-step.sh core-no-web cargo check $(python3 -I .github/scripts/core_crates.py packages) --all-targets
 
       - name: Check the client with each feature
         id: client-features
@@ -364,7 +369,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -434,7 +439,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: group-verify-step.sh core cargo test -p perennial-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
+        run: group-verify-step.sh core cargo test $(python3 -I .github/scripts/core_crates.py tests) --lib --tests -- --test-threads 4
 
       - name: Test the extension module crate
         id: python-bridge
@@ -454,7 +459,7 @@ jobs:
       - name: Test the TypeScript bridge crate
         id: typescript-bridge
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --lib
+        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --features test-probes --lib
 
       - name: Disk use
         if: always()
@@ -485,7 +490,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -580,7 +585,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -742,7 +747,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -993,7 +998,7 @@ jobs:
       PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -1081,7 +1086,7 @@ jobs:
       PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -1791,6 +1796,21 @@ jobs:
         env:
           FAULT_TIER: ${{ matrix.tier }}
         run: docker compose -f "faults/${FAULT_TIER}/compose.yaml" down -v --remove-orphans
+
+  # The evidence of the guarantees page for the tested commit. It judges itself: `summary` does not read it, and a run
+  # without the input `evidence` skips it.
+  evidence:
+    needs: resolve
+    if: ${{ inputs.evidence != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/evidence.yml
+    with:
+      commit: ${{ needs.resolve.outputs.sha }}
+      proofs: ${{ inputs.evidence }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
   # One table of every job, every revert check and every fault row, in the run
   # summary and in the artifact group-verify-summary. The job fails when the

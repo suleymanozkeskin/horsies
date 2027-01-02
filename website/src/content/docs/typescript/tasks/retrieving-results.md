@@ -309,7 +309,7 @@ Switch over every kind, or test for the success: `if (answer.kind !== "COMPLETED
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. End the switch with `satisfies never`, so that a missing case is a type error.
 
-A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.
+A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A value whose key was destroyed is another case: no build can read it, and a read gives `VALUE_ERASED`. A rerun or a start that needs such a value as its input gives `RUN_VALUE_UNREADABLE` too, and there no build helps. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.
 
 ## State
 
@@ -330,7 +330,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 `app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
-An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMost(bytes)`, or none with `OutputLimit.UNLIMITED`.
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMostBytes(bytes)`, or none with `OutputLimit.UNLIMITED`.
 
 - The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and Perennial records the cut once with the code `OUTPUT_AFTER_LIMIT`.
 - The limit is for each attempt. A retry starts its own output from chunk 1.

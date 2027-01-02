@@ -44,7 +44,7 @@ def _graph_of(name: str, execution: perennial.Execution, task: perennial.Task[Nu
         name,
         version=1,
         execution=execution,
-        deadline=timedelta(minutes=30),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
         retention=perennial.Retention.days(7),
         check_inputs=(Num(n=1),),
     )
@@ -63,7 +63,7 @@ _graph_isolated = _graph_of('ecs_graph_isolated', perennial.Execution.ISOLATED, 
     'ecs_parent_of_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

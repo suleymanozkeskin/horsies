@@ -604,7 +604,7 @@ _REPAIRED_BY_READING_THE_STATE: Final[frozenset[str]] = frozenset(
         'cancel_task_run', 'cancel_workflow_run', 'pause_workflow_run', 'resume_workflow_run', 'unblock_workflow_run',
         'fail_workflow_run', 'request_workflow_end', 'move_workflow_to_version', 'create_schedule', 'change_schedule',
         'remove_schedule', 'pause_schedule', 'resume_schedule', 'fire_schedule', 'pause_queue', 'resume_queue',
-        'set_max_open', 'drain_worker',
+        'set_max_open', 'drain_worker', 'run_task_alone', 'share_task_again',
     }
 )
 """The commands (`LostReplyRepair::ReadsTheState`): the same call again acts on the state that it finds. A repeat of its
@@ -621,7 +621,7 @@ def _lost_reply_code_of(operation: str) -> str:
 
 
 _CODES_OF_AN_ATTEMPT: Final[frozenset[str]] = frozenset({'COMMAND_ON_OWN_RUN', 'ATTEMPT_LOST_CLAIM'})
-"""The core gives them only to a command that a body sends (`NoWait` in `core/src/operations/commands/run_commands`)."""
+"""The core gives them only to a command that a body sends (`NoWait` in `core/operations/src/operations/commands/run_commands`)."""
 
 
 def refusal_codes_of(operation: str, call: str) -> frozenset[str]:

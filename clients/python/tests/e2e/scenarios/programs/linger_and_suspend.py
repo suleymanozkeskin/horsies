@@ -8,7 +8,7 @@ The worker has two seats of the mode, so a step runs beside its lingering wake-u
 apps are `app_short_linger_<mode>` and `app_long_linger_<mode>`.
 
 The workers keep the default liveness of Perennial. A statement of a worker may wait one `beat_interval` for a lock (30 s,
-core/src/db/deadline.rs), and a silent worker is declared dead only after the death span of 185 s (core/src/worker/liveness.rs:
+core/db/src/db/deadline.rs), and a silent worker is declared dead only after the death span of 185 s (core/worker/src/worker/liveness.rs:
 self_stop_after 120 s + beat_interval 30 s + child kill wait 5 s + liveness_margin 30 s). Both are far above the holds and
 the bounds of the scenario.
 """
@@ -109,7 +109,7 @@ def _blocking_program(execution: perennial.Execution) -> Program:
         ledger.apply_effect('quick_step', value.key, facts_of(attempt))
         return perennial.Ok(Stepped(key=value.key))
 
-    @perennial.durable_function('mod04_run_held_step', version=1, execution=execution, deadline=None)
+    @perennial.durable_function('mod04_run_held_step', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
     def run_held_step(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         match ctx.run_step(held_step, StepIn(key=value.run)):
             case perennial.Completed():
@@ -117,7 +117,7 @@ def _blocking_program(execution: perennial.Execution) -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('mod04_run_quick_steps', version=1, execution=execution, deadline=None)
+    @perennial.durable_function('mod04_run_quick_steps', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
     def run_quick_steps(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         for number in range(1, QUICK_STEPS + 1):
             match ctx.run_step(quick_step, StepIn(key=quick_key(value.run, number))):
@@ -150,7 +150,7 @@ def _async_program(execution: perennial.Execution) -> Program:
         await ledger.apply_effect_async('quick_step', value.key, facts_of(attempt))
         return perennial.Ok(Stepped(key=value.key))
 
-    @perennial.durable_function('mod04_run_held_step', version=1, execution=execution, deadline=None)
+    @perennial.durable_function('mod04_run_held_step', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
     async def run_held_step(ctx: perennial.AsyncWorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         match await ctx.run_step(held_step, StepIn(key=value.run)):
             case perennial.Completed():
@@ -158,7 +158,7 @@ def _async_program(execution: perennial.Execution) -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('mod04_run_quick_steps', version=1, execution=execution, deadline=None)
+    @perennial.durable_function('mod04_run_quick_steps', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
     async def run_quick_steps(ctx: perennial.AsyncWorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         for number in range(1, QUICK_STEPS + 1):
             match await ctx.run_step(quick_step, StepIn(key=quick_key(value.run, number))):

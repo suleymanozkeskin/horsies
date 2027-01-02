@@ -218,3 +218,50 @@ def test_an_earlier_copy_that_cannot_go_back_stays_beside_the_output_and_the_mes
         f'error: the new copy was not moved to {root / "docs"}, and the old copy could not go back: '
         f'the disk refused the move. The old copy is at {beside / "old"}. Move it to {root / "docs"} by hand.'
     )
+
+
+_PAGES: Final = docs_fetcher.DOCS_REPO_PATH
+
+
+@pytest.mark.parametrize(
+    ('link', 'target'),
+    [
+        pytest.param(f'{_PAGES}/typescript/key.md', 'secret/key', id='a-page'),
+        pytest.param(f'{_PAGES}/typescript/keys', 'secret', id='a-folder-of-the-docs'),
+        pytest.param(_PAGES, 'secret', id='the-docs-folder'),
+        pytest.param('website/src', 'secret', id='a-folder-above-the-docs'),
+        pytest.param(docs_fetcher.LLMS_REPO_PATH, 'secret/key', id='llms-txt'),
+    ],
+)
+def test_a_download_that_holds_a_symbolic_link_is_refused_and_nothing_is_copied(
+    link: str,
+    target: str,
+    git: StandInForGit,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def checkout_with_a_link(args: list[str], cwd: Path) -> None:
+        git.ran.append(args[0])
+        if args[0] == 'clone':
+            Path(args[-1]).mkdir()
+        if args[0] == 'checkout':
+            if link.startswith(f'{_PAGES}/') or link == docs_fetcher.LLMS_REPO_PATH:
+                _make(cwd, [{'file': f'{_PAGES}/index.md', 'text': PAGE}])
+            _make(cwd, [{'link': link, 'to': str(tmp_path / target)}])
+
+    _make(
+        tmp_path,
+        [
+            {'file': 'secret/key', 'text': 'a private key'},
+            {'file': 'secret/content/docs/typescript/key.md', 'text': 'a private key'},
+        ],
+    )
+    before = _entries(tmp_path)
+    monkeypatch.setattr(docs_fetcher, '_run_git', checkout_with_a_link)
+    monkeypatch.setattr(docs_fetcher.urllib.request, 'urlopen', _no_network)
+
+    assert cli.main(['get-docs', '--output', str(tmp_path / 'docs')]) == cli.EXIT_TOOL_FAILED
+
+    assert f'the downloaded docs hold a symbolic link, {link}. ' in capsys.readouterr().err
+    assert _entries(tmp_path) == before

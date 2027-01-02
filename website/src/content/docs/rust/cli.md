@@ -39,9 +39,10 @@ exit code, also for `check`.
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
 
-Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
-flag is refused before any command runs. The static check is the same pure function as `perennial::check(&definitions)`;
-the live check is the same as `app.ops().check_live().await`.
+Any other command line prints the usage on standard error and exits 64. Both `worker` and `check` accept `-h` or
+`--help`, and `check` also accepts `--live`; any positional argument or unknown flag is refused before any command
+runs. The static check is the same pure function as `perennial::check(&definitions)`; the live check is the same as
+`app.ops().check_live().await`.
 
 The three lines of a problem name what is wrong, where to change it, and the suggested fix:
 
@@ -53,7 +54,7 @@ The three lines of a problem name what is wrong, where to change it, and the sug
 
 A problem with no place in the code gives `--> no source:` and its cause, for example
 `no source: a setting of the database server`. `check --live` prints `installation id: <id>` and the
-`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints the findings of the static check, if there are some, then one line on
 standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes
@@ -65,15 +66,18 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The worker stopped, or the check found nothing. | `worker`, `check` |
 | 1 | The config was refused (`ConfigInvalid`). | `worker` |
 | 2 | The config has no `Worker` (`WorkerConfigMissing`). | `worker` |
-| 3 | The deployment refused the command (`DeploymentProblem`): for example a database with no schema, or a stored schema that serves only newer builds, at start or while the worker runs. | `worker`, `check --live` |
-| 4 | A transient fault stopped the command, for example an unreachable database (`DatabaseUnreachable`). | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DeploymentProblem`), and the same command again is refused too. For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), until a worker installs it. | `worker`, `check --live` |
+| 4 | A transient cause stopped the command (`TransientError`), for example an unreachable database, a deadlock or a serialization conflict. The code in the printed line tells which. The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself by its liveness watchdog. | `worker` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or `create_and_run` got a refused `Client::create`. | `check` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DeploymentProblemMayClear`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong. | all |
-| 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr). | `check` |
+| 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr), or a defect ended the worker (`WorkerDefect`, `WORKER_DEFECT: <cause>` on stderr). The same command again can succeed. | `check`, `worker` |
 
 A Rust program has no module to import, so it never gives 6, the number of the other clients for a failed import.
+
+A defect of the worker is a panic in a Rust program, for example at repeated defects of a child process slot. `worker` catches a panic of `serve` and ends with 70 (`WorkerDefect`), as the other clients do, after the line `WORKER_DEFECT: <cause>` on stderr. A build whose panics abort ends with the signal `SIGABRT`. Start the worker again after 70, as after 4, 5 and 9; when it ends the same way again, a restart does not repair it: read the log. In systemd, `Restart=on-failure` does this.
 
 When `Client::create` refuses the definitions or the config, `create_and_run` prints each problem on standard error:
 `check` exits 8, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
@@ -83,6 +87,8 @@ A `worker` exits when it receives a stop signal or a drain request from `app.ops
 `WorkerStopped` or `ServeReason` of `app.serve().await`. A worker with no group for a task mode, or a definition that a
 served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code, the subject, the detail and the location of each problem.
 See [App Config](/perennial/rust/configuration/app-config/) and [Worker Setup](/perennial/rust/workers/worker-setup/).
+
+A `SIGTERM` that comes before the program has begun to serve ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. As the first process of a container it does not end then: Linux drops a signal that the first process has no handler for. Start the program below an init process, for example with `docker run --init`. This window lasts as long as the code of your program before it serves; with a small test app on a Linux server it was about 0.05 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
 
 ## Check Without the Command Line
 

@@ -72,7 +72,7 @@ def program(mode: Mode) -> Program:
         await ledger.record_start_async('ver05_price', value.sku, facts_of(attempt))
         return perennial.Ok(PRICE)
 
-    @perennial.durable_function('ver05_quote', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ver05_quote', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def quote(ctx: perennial.AsyncWorkflowContext, value: Item) -> perennial.WorkflowResult[Quote]:
         match await ctx.run_step(price, value):
             case perennial.Completed(found):

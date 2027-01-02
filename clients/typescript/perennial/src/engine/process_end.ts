@@ -9,7 +9,7 @@
 // the bridge, which has the rule for both ends of a worker process).
 
 /** The signals that stop a worker. */
-const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+export const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 
 /** The longest time for what the module left open and no cleanup announced. In a child it is the time for a cleanup too: it
  * is the flush bound of `serveChild`, and the bridge ends a child that is still there one second after it. */
@@ -42,10 +42,27 @@ export function limitsOfWorker(shutdownWaitLimitMs: number, cleanupMayRun: boole
   };
 }
 
+/** The exit status of a command that got `SIGTERM` before `app.serve()`: the one that a shell shows for an end by that
+ * signal. */
+const STOPPED_BEFORE_SERVE_EXIT_STATUS = 143;
+
+/** Ends the process, unless somebody else listens too: `app.serve()`, which drains, or the module of the user. */
+function endWhenNobodyElseListens(): void {
+  if (process.listenerCount("SIGTERM") === 1) {
+    process.exit(STOPPED_BEFORE_SERVE_EXIT_STATUS);
+  }
+}
+
+/** From now on `SIGTERM` ends the process at once while nobody else listens to it. The default action of the signal is no
+ * substitute: the kernel drops a signal with no listener when the process is the first one of a container. */
+export function endAtSigtermUntilServe(): void {
+  process.on("SIGTERM", endWhenNobodyElseListens);
+}
+
 /** Whether the module listens to a signal that stops a worker. Ask before `app.serve()`, because the signal takes a
  * listener of `process.once` away, and after it, for a listener that came later. While it serves, its own listeners count. */
 export function moduleListensToStopSignals(): boolean {
-  return STOP_SIGNALS.some((signal) => process.listenerCount(signal) > 0);
+  return STOP_SIGNALS.some((signal) => process.listeners(signal).some((listener) => listener !== endWhenNobodyElseListens));
 }
 
 /** Waits until `stream` has given every byte written before to the system. */

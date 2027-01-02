@@ -18,8 +18,10 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskResult,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -380,7 +382,7 @@ export function program(mode: Mode): Program {
     input: h.object({ names: h.array(h.string()) }),
     output: h.object({ ends: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -474,7 +476,7 @@ export function program(mode: Mode): Program {
       blockedBody,
     ],
     workflows: [catalogueBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   const tasks: Record<string, TaskDefinition<any, any, any>> = {

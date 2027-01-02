@@ -17,6 +17,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Worker,
 } from "../../../../perennial/src/index.ts";
@@ -82,7 +83,7 @@ export function program(): Program {
     input: periodIn,
     output: periodOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: MONTH,
   });
 

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
-    "build": "bun scripts/changelog.mjs --check && bun scripts/metric-reference.mjs --check && bun scripts/outbox-ddl.mjs --check && bun scripts/llms-txt.mjs && astro build && bun scripts/check-links.mjs",
+    "build": "bun scripts/changelog.mjs --check && bun scripts/metric-reference.mjs --check && bun scripts/outbox-ddl.mjs --check && bun scripts/llms-txt.mjs --check && astro build && bun scripts/check-links.mjs",
     "preview": "astro preview",
     "astro": "astro",
     "glass:check": "bun scripts/check-glass-contrast.mjs",

@@ -6,6 +6,7 @@
 //! `Not…` (no try can have written) or `Maybe…` (one may have). A call that only works or fails gives `Ok(value)` or
 //! `Err(reason)`: `Client::create`, `serve`, `perennial::check`. The blocking client is [`crate::blocking::Client`].
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,11 +18,11 @@ use crate::registry::{CallSpecs, Registry};
 use crate::code_sets::*;
 use crate::definitions::{
     Cap, DefinitionRef, Definitions, Once, PerennialError, PublishedValue, Schedule, SignalCall,
-    StartCall, TaskCall, Value,
+    StartCall, StoredValueLimit, TaskCall, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,
-    CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
+    CloseOutcome, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
     FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldBatchSend, HeldBatchStart,
     HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
     HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart,
@@ -41,8 +42,8 @@ use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
-    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
-    WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
+    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, TaskState, Timestamp,
+    TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -71,14 +72,22 @@ impl std::fmt::Debug for SecretUrl {
     }
 }
 
+/// When a pool closes a connection that no call takes: never, or after a wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdleClose {
+    Never,
+    After(Duration),
+}
+
 /// The Perennial database; Perennial never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
-/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
+/// 30 minutes; `close_idle_after` 10 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     pub(crate) url: SecretUrl,
     pub(crate) pool_size: Option<u32>,
     pub(crate) acquire_timeout: Option<Duration>,
     pub(crate) recycle_after: Option<Duration>,
+    pub(crate) close_idle_after: Option<IdleClose>,
     pub(crate) tcp_user_timeout: Option<Duration>,
     pub(crate) pooler_session_url: Option<SecretUrl>,
     pub(crate) log_statements: bool,
@@ -91,6 +100,7 @@ impl Database {
             pool_size: None,
             acquire_timeout: None,
             recycle_after: None,
+            close_idle_after: None,
             tcp_user_timeout: None,
             pooler_session_url: None,
             log_statements: false,
@@ -106,6 +116,11 @@ impl Database {
     }
     pub fn recycle_after(mut self, age: Duration) -> Database {
         self.recycle_after = Some(age);
+        self
+    }
+    /// When the pool closes a connection that no call takes.
+    pub fn close_idle_after(mut self, idle_close: IdleClose) -> Database {
+        self.close_idle_after = Some(idle_close);
         self
     }
     pub fn tcp_user_timeout(mut self, timeout: Duration) -> Database {
@@ -180,18 +195,31 @@ impl std::fmt::Debug for RelayWake {
     }
 }
 
-/// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
+/// What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+/// the known cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SuspectedTasks {
+    /// The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts
+    /// in sequence end without a crash, or until `tasks().share_again`.
+    TestAlone,
+    /// Only the retry of a suspected run runs alone. A new run of the same task shares a process.
+    KeepShared,
+}
+
+/// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit`
+/// `StoredValueLimit::AtMostBytes(8_388_608)` (8 MiB);
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
-/// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
-/// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
+/// `lock_entries_for_other_apps` 1,000; `suspected_tasks` `SuspectedTasks::TestAlone`; `cluster_cap` `Cap::Unlimited`. Bounds: the record
+/// lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
 pub struct Cluster {
-    pub(crate) stored_value_limit_bytes: u64,
+    pub(crate) stored_value_limit: StoredValueLimit,
     pub(crate) repeat_records: Duration,
     pub(crate) worker_snapshots: Duration,
     pub(crate) incident_records: Duration,
     pub(crate) batches_at_once: u32,
     pub(crate) lock_entries_for_other_apps: u32,
+    pub(crate) suspected_tasks: SuspectedTasks,
     pub(crate) cluster_cap: Cap,
 }
 
@@ -199,17 +227,22 @@ impl Cluster {
     pub fn new() -> Cluster {
         const DAY: Duration = Duration::from_secs(24 * 60 * 60);
         Cluster {
-            stored_value_limit_bytes: 8_388_608,
+            stored_value_limit: StoredValueLimit::AtMostBytes(
+                perennial_core::client::CLIENT_DEFAULTS
+                    .cluster
+                    .stored_value_limit_bytes,
+            ),
             repeat_records: DAY,
             worker_snapshots: 7 * DAY,
             incident_records: 30 * DAY,
             batches_at_once: 4,
             lock_entries_for_other_apps: 1_000,
+            suspected_tasks: SuspectedTasks::TestAlone,
             cluster_cap: Cap::Unlimited,
         }
     }
-    pub fn stored_value_limit_bytes(mut self, bytes: u64) -> Cluster {
-        self.stored_value_limit_bytes = bytes;
+    pub fn stored_value_limit(mut self, limit: StoredValueLimit) -> Cluster {
+        self.stored_value_limit = limit;
         self
     }
     pub fn repeat_records(mut self, keep: Duration) -> Cluster {
@@ -230,6 +263,10 @@ impl Cluster {
     }
     pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster {
         self.lock_entries_for_other_apps = count;
+        self
+    }
+    pub fn suspected_tasks(mut self, tasks: SuspectedTasks) -> Cluster {
+        self.suspected_tasks = tasks;
         self
     }
     pub fn cluster_cap(mut self, cap: Cap) -> Cluster {
@@ -431,7 +468,7 @@ impl std::fmt::Debug for ChildProcessStart {
 }
 
 /// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
-/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
+/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 25 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
 #[derive(Debug, Clone)]
@@ -465,7 +502,7 @@ impl Worker {
             beat_interval: Duration::from_secs(30),
             self_stop_after: Duration::from_secs(120),
             liveness_margin: Duration::from_secs(30),
-            shutdown_wait_limit: Duration::from_secs(300),
+            shutdown_wait_limit: Duration::from_secs(25),
             parent_cpu: ParentCpu::Shared,
         }
     }
@@ -878,12 +915,16 @@ pub enum CheckProblemCode {
     ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
+    StatementTimeoutOff,
+    PooledSessionLacksPlannerSettings,
+    DatabaseServerIdentityNotVerified,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
     TaskRunsWithoutLiveWorker,
+    TaskRunsAlone,
     ScheduleStoredInputDoesNotFit,
     /// Live check: this build has no graph builder for a version that still has runs whose graph is not built.
     GraphBuilderRemovedWithUnbuiltRuns,
@@ -1154,14 +1195,99 @@ pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
 // Caller transactions
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A failed statement on the caller's connection, as its driver adapter reports it (a lost connection: SQLSTATE 08).
-#[derive(Debug, Clone)]
+/// A statement that failed on the caller's connection, as its driver adapter reports it. `cause` says what is known of
+/// the server, and Perennial decides by it whether the call can run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerStatementError {
-    pub sqlstate: String,
+    pub cause: DriverFailureCause,
+    /// The text of the server or of the driver.
     pub message: String,
 }
 
+/// What the driver knows of a statement that failed on the caller's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverFailureCause {
+    /// The database refused the statement. The transaction can only roll back.
+    RefusedByDatabase {
+        /// The SQLSTATE that the database gave.
+        sqlstate: SqlState,
+    },
+    /// The connection is lost: nothing of its transaction commits. The call answers the cause
+    /// `DATABASE_CONNECTION_LOST`.
+    ConnectionLost,
+    /// The driver failed with no answer of the database, and its connection is not known to be lost: a parameter that it
+    /// cannot encode, a cell that it cannot read. The transaction can still be open. The call answers the cause
+    /// `CALLER_DRIVER_FAILED`.
+    DriverFailed,
+}
+
+/// A SQLSTATE of PostgreSQL: five ASCII digits or uppercase letters, such as `23505`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SqlState(perennial_core::client::SqlStateCode);
+
+impl SqlState {
+    /// The SQLSTATE that `text` is.
+    pub fn parse(text: &str) -> Result<SqlState, SqlStateRefused> {
+        use perennial_core::client::SqlStateCodeRefused;
+        match perennial_core::client::SqlStateCode::parse(text) {
+            Ok(code) => Ok(SqlState(code)),
+            Err(SqlStateCodeRefused::WrongLength { given_bytes }) => {
+                Err(SqlStateRefused::WrongLength { given_bytes })
+            }
+            Err(SqlStateCodeRefused::InvalidByte { position }) => {
+                Err(SqlStateRefused::InvalidByte { position })
+            }
+        }
+    }
+
+    /// The five characters.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn code(self) -> perennial_core::client::SqlStateCode {
+        self.0
+    }
+}
+
+impl std::fmt::Display for SqlState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a text is no [`SqlState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlStateRefused {
+    /// The text is not five bytes long.
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an uppercase letter.
+    InvalidByte { position: usize },
+}
+
+impl std::fmt::Display for SqlStateRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SqlStateRefused::WrongLength { given_bytes } => {
+                write!(f, "a SQLSTATE has 5 bytes; the text has {given_bytes}")
+            }
+            SqlStateRefused::InvalidByte { position } => write!(
+                f,
+                "byte {position} of a SQLSTATE must be an ASCII digit or an uppercase letter"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SqlStateRefused {}
+
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(
@@ -1984,6 +2110,28 @@ impl Queues {
     }
 }
 
+/// Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone.
+#[derive(Debug, Clone)]
+pub struct Tasks {
+    shared: Arc<ClientShared>,
+}
+
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub async fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        crate::commands::task_state(&self.shared, name).await
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub async fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_run_alone(&self.shared, name, reason).await
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub async fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_share_again(&self.shared, name, reason).await
+    }
+}
+
 /// Which key of a run limit `limits().list_runs` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitKey<'a> {
@@ -2068,6 +2216,72 @@ impl Feed {
     }
 }
 
+/// What one caller of the web UI may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebAccessLevel {
+    /// The answer is 403, and it tells nothing about the database.
+    NoAccess,
+    /// The caller reads the runs and their values, and gives no command.
+    View,
+    /// The caller also gives commands, when the web UI was made with `allow_commands` true.
+    ViewAndCommand,
+}
+
+/// The rule of [`WebAccess::checked_by`] could not decide, for example because a session store is down. The caller gets 503
+/// `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRuleFailed {
+    pub cause: String,
+}
+
+/// One request of the web UI, for the rule of [`WebAccess::checked_by`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAccessRequest {
+    pub method: String,
+    /// The path below the mount, such as `/api/tasks`, percent-encoded and with no query.
+    pub path: String,
+    /// Each name is in lower case. The values of a name that the request gives more than once are joined.
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Who reaches the web UI: [`WebAccess::checked_by`] or [`WebAccess::open_to_every_caller`]. The page itself holds no
+/// fact of a run, so each caller gets it; the rule decides about every read and every command.
+#[derive(Clone)]
+pub struct WebAccess {
+    pub(crate) callers: crate::web_access::Callers,
+}
+
+impl std::fmt::Debug for WebAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.callers.fmt(f)
+    }
+}
+
+impl WebAccess {
+    /// `rule` answers for each read and each command: a level, or [`AccessRuleFailed`] when it cannot decide. The caller of
+    /// a failed rule gets 503 and no fact of a run. A panic of the rule is a defect: it goes to the server, and the caller
+    /// gets nothing. A rule that gives `View` must read a credential that another site
+    /// cannot send (a cookie, a token); a rule that reads none must check the header `host`, as `open_to_every_caller`
+    /// does.
+    pub fn checked_by<F, Answer>(rule: F) -> WebAccess
+    where
+        F: Fn(WebAccessRequest) -> Answer + Send + Sync + 'static,
+        Answer: Future<Output = Result<WebAccessLevel, AccessRuleFailed>> + Send + 'static,
+    {
+        let callers = crate::web_access::Callers::checked_by(rule);
+        WebAccess { callers }
+    }
+    /// Each caller that reaches the server reads every run, and gives commands with `allow_commands` true: for a server
+    /// that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is
+    /// served, such as `localhost`, with no port; a request to another host gets 421. An empty list, or a text that is no
+    /// host name, is a defect of `web_ui` (a panic with `PerennialDefect`).
+    pub fn open_to_every_caller(hosts: impl IntoIterator<Item = impl Into<String>>) -> WebAccess {
+        let hosts = hosts.into_iter().map(Into::into).collect();
+        let callers = crate::web_access::Callers::Every { hosts };
+        WebAccess { callers }
+    }
+}
+
 /// One HTTP request for a [`WebUi`]: `WebUiRequest::get(path)`, with its public fields for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebUiRequest {
@@ -2102,11 +2316,12 @@ pub struct WebUiResponse {
     pub body: Vec<u8>,
 }
 
-/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. The server in front of it
-/// does the login.
+/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. Its [`WebAccess`] says who
+/// reaches it.
 #[must_use]
 pub struct WebUi {
     shared: Arc<ClientShared>,
+    access: WebAccess,
     allow_commands: bool,
     page: perennial_core::web::WebUiConfig,
     handler: perennial_core::web::WebHandler,
@@ -2115,6 +2330,7 @@ pub struct WebUi {
 impl std::fmt::Debug for WebUi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebUi")
+            .field("access", &self.access)
             .field("allow_commands", &self.allow_commands)
             .field("page", &self.page)
             .finish_non_exhaustive()
@@ -2124,12 +2340,15 @@ impl std::fmt::Debug for WebUi {
 impl WebUi {
     fn of(
         shared: Arc<ClientShared>,
+        access: WebAccess,
         allow_commands: bool,
         page: perennial_core::web::WebUiConfig,
     ) -> WebUi {
-        let handler = crate::surfaces::web_ui_handler(&shared, allow_commands, page.clone());
+        let handler =
+            crate::web_access::handler(&shared, &access.callers, allow_commands, page.clone());
         WebUi {
             shared,
+            access,
             allow_commands,
             page,
             handler,
@@ -2143,19 +2362,33 @@ impl WebUi {
             trace_link,
             ..self.page
         };
-        WebUi::of(self.shared, self.allow_commands, page)
+        WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
-    /// Adds the style sheet at `url` to the page, after its own.
+    /// Adds the style sheet at `url` to the page, after its own. `url` is a path of the own site or an `http` or
+    /// `https` URL. A URL that the content policy of the page cannot allow (a user name, an IPv6 address, another scheme)
+    /// is a defect (a panic with `PerennialDefect`).
     pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
+        let style_sheet = match perennial_core::web::StyleSheetUrl::parse(&url.into()) {
+            Ok(style_sheet) => style_sheet,
+            Err(refused) => {
+                crate::link::defect("WebUi::style_sheet_url".to_owned(), refused.to_string())
+            }
+        };
         let page = perennial_core::web::WebUiConfig {
-            custom_css_url: Some(url.into()),
+            custom_css_url: Some(style_sheet),
             ..self.page
         };
-        WebUi::of(self.shared, self.allow_commands, page)
+        WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
     /// Handles one HTTP request.
     pub async fn handle(&self, request: WebUiRequest) -> WebUiResponse {
-        crate::surfaces::web_ui_handle(&self.handler, self.allow_commands, request).await
+        crate::web_access::handle(
+            &self.handler,
+            &self.access.callers,
+            self.allow_commands,
+            request,
+        )
+        .await
     }
 }
 
@@ -2218,10 +2451,12 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         crate::surfaces::on_notice(&self.shared, handler);
     }
-    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+    /// The monitoring web UI. `access` says who reaches it. `allow_commands` false: read only, whatever `access` grants. Its
+    /// other options are builders of [`WebUi`].
+    pub fn web_ui(&self, access: WebAccess, allow_commands: bool) -> WebUi {
         WebUi::of(
             Arc::clone(&self.shared),
+            access,
             allow_commands,
             perennial_core::web::WebUiConfig::default(),
         )
@@ -2243,6 +2478,7 @@ pub struct Client {
     pub(crate) shared: Arc<ClientShared>,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -2317,9 +2553,18 @@ impl Client {
     /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
+    /// When the only caller drops the future, the close rests: the next close of a client that shares the connections
+    /// goes on with it, and the drop of the last such client closes the connections with no wait for the writes.
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub async fn close(self) {
-        let _ = crate::link::with_defects(self.shared.link.core().close()).await;
+    pub async fn close(self) -> CloseOutcome {
+        match crate::link::with_defects(self.shared.link.core().close()).await {
+            perennial_core::client::CloseOutcome::NeverConnected => CloseOutcome::NeverConnected,
+            perennial_core::client::CloseOutcome::AlreadyClosed => CloseOutcome::AlreadyClosed,
+            perennial_core::client::CloseOutcome::Closed => CloseOutcome::Closed,
+            perennial_core::client::CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+                CloseOutcome::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
     /// one try). It shares the connections.
@@ -2329,29 +2574,27 @@ impl Client {
     /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
-    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
-    /// `PerennialDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
-    pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        let bound = match perennial_core::client::GiveUpAfter::new(bound) {
-            Ok(bound) => bound,
-            Err(refused) => crate::link::defect(
-                "Client::with_give_up_after".to_owned(),
-                format!("the bound {bound:?} is no give_up_after: {refused}"),
-            ),
-        };
-        Client::over(Arc::new(ClientShared {
+    /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
+    /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
+    pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
+        let bound =
+            crate::config_data::give_up_after_of(bound).map_err(crate::checks::refused_config)?;
+        Ok(Client::over(Arc::new(ClientShared {
             link: self.shared.link.with_give_up_after(bound),
             registry: Arc::clone(&self.shared.registry),
             specs: Arc::clone(&self.shared.specs),
             host: Arc::clone(&self.shared.host),
             logs: self.shared.logs,
-        }))
+        })))
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -2799,6 +3042,9 @@ impl Client {
                 shared: Arc::clone(&shared),
             },
             queues: Queues {
+                shared: Arc::clone(&shared),
+            },
+            tasks: Tasks {
                 shared: Arc::clone(&shared),
             },
             limits: Limits {

@@ -15,8 +15,22 @@ export const IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS = 2;
 
 export const IDLE_IN_TRANSACTION_SESSION_TIMEOUT = `${String(IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS)}s`;
 
-/** Creates `name` with the harness idle-in-transaction timeout: the ALTER DATABASE setting of that database only. */
+/** The longest name of a PostgreSQL database, in bytes (NAMEDATALEN - 1). */
+const LONGEST_DATABASE_NAME = 63;
+
+/**
+ * Creates `name` with the harness idle-in-transaction timeout: the ALTER DATABASE setting of that database only.
+ *
+ * PostgreSQL cuts a name that is too long and connects to the cut name. PgBouncer refuses such a name, so a worker behind the
+ * pool never starts. A name that is too long fails here.
+ */
 export async function createTestDatabase(admin: Client, name: string): Promise<void> {
+  if (Buffer.byteLength(name) > LONGEST_DATABASE_NAME) {
+    throw new Error(
+      `the test database name ${name} has more than ${String(LONGEST_DATABASE_NAME)} bytes: set a shorter PERENNIAL_TEST_DATABASE_PREFIX`,
+    );
+  }
+
   await admin.query(`CREATE DATABASE "${name}"`);
   await admin.query(
     `ALTER DATABASE "${name}" SET idle_in_transaction_session_timeout = '${IDLE_IN_TRANSACTION_SESSION_TIMEOUT}'`,

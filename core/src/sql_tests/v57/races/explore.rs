@@ -2,8 +2,8 @@
 //! a session of its own, and walks the orders of their statements.
 //!
 //! - Each statement that a session's path sends through a
-//!   [`crate::db::PooledConnection`] stops at the session's step gate
-//!   ([`crate::db::step_gate`]). The explorer releases one statement at a
+//!   [`perennial_core_db::db::PooledConnection`] stops at the session's step gate
+//!   ([`perennial_core_db::db::step_gate`]). The explorer releases one statement at a
 //!   time, then waits until every session is at a gate, has ended, or waits
 //!   for a lock (an ungranted lock in `pg_locks`).
 //! - When no session is at a gate and every running session waits for a
@@ -47,7 +47,7 @@
 use futures::future::BoxFuture;
 use tokio_postgres::Client;
 
-use crate::db::step_gate::SessionIndex;
+use perennial_core_db::db::step_gate::SessionIndex;
 
 mod database;
 mod order;

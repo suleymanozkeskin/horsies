@@ -1,5 +1,5 @@
 // A member of a refusal record that the core always writes is a defect when it is missing. The key spellings and the shapes are
-// the ones of `core/src/operations/wire/refusal_record.rs`. Needs the addon for the id constructors: set PERENNIAL_NATIVE_ADDON_PATH.
+// the ones of `core/operations/src/operations/wire/refusal_record.rs`. Needs the addon for the id constructors: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

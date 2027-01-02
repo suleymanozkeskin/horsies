@@ -92,7 +92,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Done(key=value.key))
 
     @perennial.durable_function(
-        'wrk02_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'wrk02_run', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     )
     async def run(ctx: perennial.AsyncWorkflowContext, value: RunIn) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(hold, value):

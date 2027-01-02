@@ -62,7 +62,7 @@ const COPIED_IMAGE_DIGESTS: ReadonlyMap<string, string> = new Map([
 
 /**
  * The copy of an image that `.github/workflows/copy-images.yml` makes, such as
- * `ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:...`. Pure. An image with no listed digest is a defect of the
+ * `ghcr.io/suleymanozkeskin/perennial/bun:1.4.4-alpine@sha256:...`. Pure. An image with no listed digest is a defect of the
  * lists: it throws.
  */
 function copiedImage(image: string): string {
@@ -72,7 +72,7 @@ function copiedImage(image: string): string {
     throw new Error(`the image ${image} has no copy: add it to .github/image-copies.json and to COPIED_IMAGE_DIGESTS`);
   }
 
-  return `ghcr.io/suleymanozkeskin/horsies/${image}@${digest}`;
+  return `ghcr.io/suleymanozkeskin/perennial/${image}@${digest}`;
 }
 
 /** The copy of the Node image of a variant, such as `alpine3.23`. Pure. */

@@ -63,13 +63,13 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
         retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(perennial.BuiltInCode.TASK_TIMEOUT,)),
         retention=Retention.days(30),
         cancel_grace=2 * SECOND,
-        output_limit=perennial.OutputLimit.at_most(1_000_000),
+        output_limit=perennial.OutputLimit.at_most_bytes(1_000_000),
     )
     async def named_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @perennial.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+    @perennial.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
     async def plain_flow(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(value)
@@ -111,7 +111,7 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
         retry=Retry.none(),
         retention=Retention.days(7),
         cancel_grace=5 * SECOND,
-        output_limit=perennial.OutputLimit.at_most(1_073_741_824),
+        output_limit=perennial.OutputLimit.at_most_bytes(1_073_741_824),
     )
     async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -425,13 +425,15 @@ def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core()
         cli_mod.EXIT_IMPORT_ERROR,
         cli_mod.EXIT_FINDINGS,
         cli_mod.EXIT_PROBLEMS,
+        cli_mod.EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR,
         cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_CHECK_CRASHED,
-    ] == [0, 3, 4, 6, 7, 8, 64, 70]
+    ] == [0, 3, 4, 6, 7, 8, 9, 64, 70]
     worker_numbers = {number: code for code, number in WORKER_EXIT_CODE_NUMBERS.items()}
     # A number that both commands give means the same; findings and problems have numbers that no worker gives.
     assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM] is WorkerExitCode.DEPLOYMENT_PROBLEM
-    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.DATABASE_UNREACHABLE
+    assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR] is WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR
+    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.TRANSIENT_ERROR
     assert worker_numbers[cli_mod.EXIT_IMPORT_ERROR] is WorkerExitCode.MODULE_IMPORT_FAILED
     assert not {cli_mod.EXIT_FINDINGS, cli_mod.EXIT_PROBLEMS} & worker_numbers.keys()
     assert cli_mod.EXIT_CHECK_CRASHED == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
@@ -446,7 +448,16 @@ def test_a_list_of_problems_and_findings_ends_by_its_worst_entry() -> None:
     assert _core.check_exit_code_of_listed(0, 3) == 7
     assert _core.check_exit_code_of_listed(1, 0) == 8
     assert _core.check_exit_code_of_listed(2, 5) == 8
-    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 4
-    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 3
-    with pytest.raises(ValueError, match='unknown cause'):
-        _core.check_exit_code_of_not_run('OTHER')
+
+
+def test_a_refused_live_check_ends_by_whether_its_cause_can_pass() -> None:
+    def exit_of(code: str) -> int:
+        report = _core.render_live_check_report('DEPLOY_REFUSAL', None, None, [], [], code, 'refused')
+        exit_code = report['exit_code']
+        assert isinstance(exit_code, int)
+        return exit_code
+
+    assert exit_of('DATABASE_SCHEMA_OBJECT_MISSING') == 3
+    assert exit_of('DATABASE_SERVER_DISK_FULL') == 9
+    with pytest.raises(ValueError, match='unknown deployment code'):
+        exit_of('OTHER')

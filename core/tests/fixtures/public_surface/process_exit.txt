@@ -1,5 +1,6 @@
 const EXIT_DRAIN_BOUND
 enum ExitDrain
 enum ProcessExit
+fn exit_after_within
 fn run_at_exit
 struct ExitHandlerRefused

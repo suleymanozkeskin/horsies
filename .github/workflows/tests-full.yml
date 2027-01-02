@@ -2,9 +2,26 @@ name: Full Test Suite
 
 on:
   workflow_dispatch:
+    inputs:
+      # A fast rehearsal answers in the time of its longest job: it holds so few
+      # jobs that they start at once. It is no proof of a release. It leaves out
+      # the jobs that say `!inputs.fast` here and the jobs of tests.yml without
+      # the scope `rehearsal`: PostgreSQL 16 and 17, the other programs of the
+      # clients, the poolers, the sanitizers, and what each landing checks.
+      fast:
+        description: The fast rehearsal, on PostgreSQL 18 alone, in place of every job
+        required: false
+        default: false
+        type: boolean
   # Callable so the release workflow gates publishing on this exact suite at
   # the exact commit being published, instead of maintaining its own copy.
+  # A caller gets every job: the call takes no input.
   workflow_call:
+
+# A newer fast rehearsal of a branch ends the older one. Nothing ends a full run.
+concurrency:
+  group: full-suite-${{ github.workflow }}-${{ github.ref }}-${{ inputs.fast && 'fast' || github.run_id }}
+  cancel-in-progress: ${{ inputs.fast == true }}
 
 permissions: {}
 
@@ -66,9 +83,11 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       report_every_job: true
-      postgres_majors: '["16", "17", "18"]'
+      postgres_majors: ${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}
+      scope: ${{ inputs.fast && 'rehearsal' || 'full' }}
 
   integration:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     permissions:
@@ -80,7 +99,7 @@ jobs:
         postgres: ['16', '17', '18']
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -122,6 +141,7 @@ jobs:
         run: .github/scripts/python-integration.sh
 
   e2e:
+    if: ${{ !inputs.fast }}
     name: e2e (${{ matrix.part }} of 2)
     needs: wheel
     runs-on: ubuntu-latest
@@ -133,7 +153,7 @@ jobs:
         part: [1, 2]
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -195,10 +215,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['16', '17', '18']
+        postgres: ${{ fromJSON(inputs.fast && '["18"]' || '["16", "17", "18"]') }}
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -254,7 +274,7 @@ jobs:
         part: [1, 2, 3, 4, 5]
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -314,6 +334,7 @@ jobs:
   # and must end alike. Each client has a job of its own. The Python one also runs
   # the tests of the generator.
   python-generated:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -321,7 +342,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -370,6 +391,7 @@ jobs:
 
   # The Python environment has the checker, which judges the cases of each client.
   typescript-generated:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -377,7 +399,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -445,9 +467,11 @@ jobs:
           PERENNIAL_GEN_OUT: ${{ runner.temp }}/generated-typescript
         run: |
           ulimit -c 0
-          bun test ./tests/e2e/generated --timeout 120000
+          bun test ./tests/e2e/generated --timeout 120000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/generated-typescript.xml"
+          python3 -I ../../.github/scripts/every_test_file_passed.py "$RUNNER_TEMP/generated-typescript.xml" ./tests/e2e/generated
 
   rust-generated:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -459,7 +483,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -582,7 +606,7 @@ jobs:
         part: [1, 2]
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -648,6 +672,7 @@ jobs:
 
   # The live scenarios of the TypeScript client.
   typescript-scenarios:
+    if: ${{ !inputs.fast }}
     name: typescript-scenarios (${{ matrix.part }} of 3)
     needs: typescript-addon
     runs-on: ubuntu-latest
@@ -663,7 +688,7 @@ jobs:
         part: [1, 2, 3]
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -723,6 +748,7 @@ jobs:
   # The tests of the Rust crates that no other job runs: the span tests, the docs
   # reader and the showcase.
   rust-other-tests:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -733,7 +759,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -801,6 +827,7 @@ jobs:
   # A reader of one client on a database that a worker of another client installed:
   # the named refusal, in every pair of the three clients.
   cross-language:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -812,7 +839,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -896,6 +923,7 @@ jobs:
   # pooler. Without its URL they skip or fail, so they run only here. The Rust ones
   # run in `rust-pgbouncer`.
   pooler-live:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -952,6 +980,24 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
         run: uv run --no-sync pytest tests/e2e/test_second_set_live.py -k transaction_pooler -v --tb=short
 
+      # The scenarios themselves do not know the pool: tests/e2e/scenarios/topology.py sends each app through it, and the
+      # fixture fails when the pool carried no transaction. They cover signals, reruns, caller transactions, database steps
+      # and the cancel of a running body.
+      - name: Run Python scenarios through the pool
+        if: ${{ !cancelled() }}
+        working-directory: clients/python
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+        run: >-
+          uv run --no-sync pytest -v --tb=short
+          tests/e2e/scenarios/test_sig_06_signal_at_suspend.py
+          tests/e2e/scenarios/test_tok_01_rerun_tokens.py
+          tests/e2e/scenarios/test_transactions.py
+          tests/e2e/scenarios/test_dur_02_ledger.py
+          tests/e2e/scenarios/test_ctl_04_reviews.py
+          -k "sig_06 or tok_01 or txn_01 or database_step or ctl_04"
+
       - name: Run the TypeScript file
         if: ${{ !cancelled() }}
         working-directory: clients/typescript
@@ -961,6 +1007,21 @@ jobs:
           PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
         run: bun test ./tests/e2e/pooler_smoke_live.test.ts --timeout 180000
 
+      # As for Python: tests/e2e/scenarios/topology.ts sends each app through the pool.
+      - name: Run TypeScript scenarios through the pool
+        if: ${{ !cancelled() }}
+        working-directory: clients/typescript
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+          PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+        run: >-
+          bun test --timeout 300000
+          ./tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts
+          ./tests/e2e/scenarios/test_txn_01_order_intake.test.ts
+          ./tests/e2e/scenarios/test_dur_02_ledger.test.ts
+          ./tests/e2e/scenarios/test_ctl_04_reviews.test.ts
+
       - name: Stop PgBouncer fixture stack
         if: always()
         run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
@@ -969,6 +1030,7 @@ jobs:
   # Collector validates its config, promtool checks and tests the alert rules.
   # The images are pinned by digest. Nothing is started and no database is used.
   deploy-files:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1002,6 +1064,155 @@ jobs:
             --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
             "$PROMETHEUS_IMAGE" test rules /etc/prometheus/rules/perennial-alerts.test.yaml
 
+  # The one type of the core with unsafe code of its own for a future (`compiled_once`):
+  # its tests under Miri, which finds a wrong use of memory that a passing test hides.
+  # Miri needs a nightly compiler, which nothing else uses.
+  unsafe-future-under-miri:
+    if: ${{ !inputs.fast }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MIRI_TOOLCHAIN: nightly-2026-12-28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain with Miri
+        run: |
+          rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
+          cargo "+$MIRI_TOOLCHAIN" miri setup
+
+      # A filter that finds no test passes, so the step asks for at least one.
+      - name: Run the tests of the type under Miri
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo "+$MIRI_TOOLCHAIN" miri test --locked -p perennial-core-model --lib compiled_once:: | tee miri.txt
+          grep -E '^test result: ok\. [1-9][0-9]* passed' miri.txt
+
+  # Two parts of the model crate run other code on each processor: the scan of the strings of a JSON text (`plain_bytes.rs`), and
+  # the SHA-256 of the stored digests (the crate `sha2`). Each other job of this workflow that runs tests of the core runs on
+  # x86_64, so this one runs the unit tests of the crate on aarch64. They compare digests with the published and the stored ones.
+  model-tests-on-aarch64:
+    if: ${{ !inputs.fast }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # These three tests stand for the two parts: without one of them the job proves too little.
+      - name: Run the unit tests of the model crate
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p perennial-core-model --lib | tee model.txt
+          grep -F 'core::codec::plain_bytes::tests::each_byte_value_ends_the_plain_bytes_by_the_rule_at_each_place ... ok' model.txt
+          grep -F 'core::schedule_digest::tests::the_digest_of_each_vector_pattern_is_its_stored_digest ... ok' model.txt
+          grep -F 'core::sha2_vectors_tests::each_published_vector_has_its_digest_in_pieces_of_each_length ... ok' model.txt
+
+  # The native module of the Python client in a debug build of CPython (`--with-pydebug`). That interpreter ends the
+  # process at a reference count below zero, at a call without the GIL, at an exception that a call left behind, and
+  # it fills freed memory. Miri cannot run CPython. The module of the wheel has the stable ABI, so it loads there too.
+  python-debug-build:
+    if: ${{ !inputs.fast }}
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # As in `integration`: not the default port.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      # The version of uv pins the build of Python. A release build has no `sys.gettotalrefcount`.
+      - name: Install the debug build of Python, the dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project --python 3.13+debug
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+          uv run --no-sync python -c 'import sys; print(sys.version, sys.gettotalrefcount())'
+
+      # The unit tests of the encoder and the decoder, and every test of the module itself.
+      # `--capture=sys`: the interpreter writes the check that failed to the standard error of the process, and then ends it.
+      - name: Run the unit and the extension module tests
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/extension/ -v --tb=short --capture=sys
+
+  # The Rust tests of the native module of the Python client under AddressSanitizer, which ends the test program at a read
+  # or a write outside of a value, or of a freed one. It needs a nightly compiler, the one of `unsafe-future-under-miri`.
+  python-bridge-under-address-sanitizer:
+    if: ${{ !inputs.fast }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SANITIZER_TOOLCHAIN: nightly-2026-12-28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain
+        run: rustup toolchain install "$SANITIZER_TOOLCHAIN" --profile minimal
+
+      # As in `rust-serverless-tests`: the tests link the shared library of Python.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # `--target` keeps the sanitizer out of the build scripts and the macros. `PYTHONMALLOC=malloc`: Python takes its
+      # memory from the allocator that the sanitizer watches. CPython frees part of its memory only with the process, so
+      # the search for leaks is off. A filter that finds no test passes, so the step asks for at least one.
+      - name: Run the Rust tests of the native module under AddressSanitizer
+        shell: bash
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=0
+          PYTHONMALLOC: malloc
+        run: |
+          set -o pipefail
+          cargo "+$SANITIZER_TOOLCHAIN" test --locked -p perennial-python --lib --target x86_64-unknown-linux-gnu | tee sanitizer.txt
+          grep -E '^test result: ok\. [1-9][0-9]* passed' sanitizer.txt
+
   # The Rust tests that need a server, on the PostgreSQL majors after 16: the core
   # from outside its library, the Rust client and the test crates of the client.
   # The job `rust` of tests.yml, which `tests` calls, runs the same tests on
@@ -1010,6 +1221,7 @@ jobs:
   # The end-to-end crates: rust-e2e of tests.yml. The PgBouncer lane:
   # rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
+    if: ${{ !inputs.fast }}
     name: rust-tests (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -1028,7 +1240,7 @@ jobs:
         postgres: ['17', '18']
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -1066,7 +1278,7 @@ jobs:
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
-      # PERENNIAL_TEST_DATABASE_URL (core/src/test_support/database.rs).
+      # PERENNIAL_TEST_DATABASE_URL (core/db/src/db_test_support/databases.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 
@@ -1089,7 +1301,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: cargo test -p perennial-outside-client --test life
+        run: cargo test -p perennial-outside-client --features web --test life
 
       - name: Test the client with both database drivers
         if: ${{ !cancelled() }}
@@ -1110,6 +1322,20 @@ jobs:
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+
+      # The last step, because it changes the server: from here on each commit
+      # waits for a standby that does not exist. The tests set their own sessions
+      # to a local commit where they must read. cargo-test.sh is red when the
+      # filter matches no test.
+      - name: Test a commit that waits for an absent standby
+        if: ${{ !cancelled() && matrix.postgres == '18' }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET synchronous_standby_names = 'absent'" -c "SELECT pg_reload_conf()"
+          .github/scripts/cargo-test.sh -p perennial-core --features web,metrics-endpoint,sync-standby-fixture-tests \
+            --test core_integration -- for_a_standby_is_unknown
 
   # The Rust tests that need no server and that tests.yml does not run: the
   # client with no default features, its derive crate, the extension module crate
@@ -1183,6 +1409,7 @@ jobs:
   # session database (PERENNIAL_TEST_DATABASE_URL_TRANSACTION,
   # clients/rust/tests/support/src/database.rs).
   rust-pgbouncer:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1228,10 +1455,13 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
           PERENNIAL_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/perennial
           PERENNIAL_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/perennial
+          PERENNIAL_TEST_DATABASE_URL_CONNECT_QUERY: postgresql://postgres:testpassword@localhost:16436/perennial
         run: |
-          .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --lib -- \
+          .github/scripts/cargo-test.sh -p perennial-core-store -p perennial-core-worker -p perennial-core-durable --features pgbouncer-fixture-tests --lib -- \
             broker::pgbouncer_contract_tests:: \
-            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
+            broker::claims::tests::claims_under_dead_rows::behind_a_pooler \
+            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler \
+            durable::store_call_tests::pgbouncer_contract::
           .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --test core_integration -- db_statement_layer::
 
       - name: Test the worker crate through the transaction pool
@@ -1258,6 +1488,7 @@ jobs:
   # proves that the flag is on. The crate builds the client and the core in
   # its own graph; the tests of the client do not run under the flag.
   rust-arbitrary-precision:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -1288,4 +1519,7 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: .github/scripts/cargo-test.sh -p perennial-core --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec core::config
+
+      - name: Test the read of a limit key with the flag on
+        run: .github/scripts/cargo-test.sh -p perennial-core-operations --lib --features arbitrary-precision -- queues_limits

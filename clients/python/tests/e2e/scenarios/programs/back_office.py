@@ -151,7 +151,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Done(label=value.ended_run))
 
     @perennial.graph(
-        'sch01_daily_rollup', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sch01_daily_rollup', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
         queue=ROLLUP_QUEUE,
     )
@@ -161,7 +161,7 @@ def program(mode: Mode) -> Program:
         roll = g.task('roll', rollup_node, Label(label=value.label))
         return g.end(output=roll, completes_when=perennial.AllOf(roll))
 
-    @perennial.durable_function('sch01_sync_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sch01_sync_accounts', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sync_accounts(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(sync_step, Label(label=value.label)):
             case perennial.Completed(done):
@@ -169,7 +169,7 @@ def program(mode: Mode) -> Program:
             case perennial.NotCompleted() as failed:
                 return failed
 
-    @perennial.durable_function('sch01_quota_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sch01_quota_report', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def quota_report(
         ctx: perennial.AsyncWorkflowContext, value: perennial.RunEndHookInput[QuotaIn, Done, Any]
     ) -> perennial.WorkflowResult[Done, Any]:
@@ -180,7 +180,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @perennial.durable_function(
-        'sch01_quota_check', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=QUOTA,
+        'sch01_quota_check', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=QUOTA,
         end_hooks=(perennial.EndHook.workflow(quota_report),),
     )
     async def quota_check(ctx: perennial.AsyncWorkflowContext, value: QuotaIn) -> perennial.WorkflowResult[Done]:

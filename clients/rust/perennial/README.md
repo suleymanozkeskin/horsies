@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://suleymanozkeskin.github.io/perennial/galloping-horsie.svg" alt="Perennial Logo" width="200" style="border-radius: 20px" />
+  <img src="https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/hero.png" alt="Perennial" />
 </p>
 
 # Perennial
@@ -10,11 +10,11 @@
 
 ---
 
-The crate runs on `perennial-core`, the engine of three clients: the Python package `perennial`, this crate and the npm package `perennial` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker settings, monitoring reads and the command line runner.
+The crate runs on `perennial-core`, the engine of three clients: the Python package `perennial-engine`, this crate and the npm package `perennial-engine` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker settings, monitoring reads and the command line runner.
 
 - Task bodies never run in the worker process. The worker starts the app's own binary again as a child process. A worker has up to three groups of child processes: async seats (`Execution::Shared` with `Task`), thread seats (`Execution::Shared` with `BlockingTask`) and isolated child processes (`Execution::Isolated`).
 - One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `perennial::cli::run`, or calls `serve` itself.
-- The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `perennial`. It does not read the tables of a release before 0.9.0, and it does not change them.
+- The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `perennial`. It does not read the tables of a release before 0.10.0, and it does not change them.
 - Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
 `perennial-engine`, `perennial-derive`, `perennial-core`, `perennial-core-derive`, the Python package and the npm package carry one version number.
@@ -27,7 +27,7 @@ cargo add serde --features derive
 cargo add tokio --features rt-multi-thread,macros
 ```
 
-Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
 
 A task is a type with `#[perennial::task]` on `impl Task`. `Definitions` lists it. `Config` and `Client::create` make the app:
 
@@ -132,7 +132,7 @@ cargo run -- check    # checks the definitions without a database
 cargo run -- check --live   # then checks the database and the deployment
 ```
 
-`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). A worker that stopped itself after it lost its liveness gives 5 (`SelfStoppedByLiveness`). `check` exits 0 for no finding, 7 for findings only and 8 for a problem. `check --live` exits 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A wrong command line exits 64.
+`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`), 4 (`TransientError`) or 9 (`DeploymentProblemMayClear`: the cause can pass, so start the worker again). A worker that stopped itself after it lost its liveness gives 5 (`SelfStoppedByLiveness`). `check` exits 0 for no finding, 7 for findings only and 8 for a problem. `check --live` exits 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A wrong command line exits 64.
 
 ## Cargo Features
 
@@ -154,6 +154,7 @@ Minimum Rust version: 1.95.
 - [Worker Setup](https://suleymanozkeskin.github.io/perennial/rust/workers/worker-setup/)
 - [Schedule Config](https://suleymanozkeskin.github.io/perennial/rust/scheduling/schedule-config/)
 - [Web UI Mount](https://suleymanozkeskin.github.io/perennial/rust/monitoring/web-ui-mount/)
+- [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/) from 0.9.0: a new database
 - [Migrating to 0.9.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-9-0/) from 0.8.2
 - [Switching to 0.8.0](https://suleymanozkeskin.github.io/perennial/rust/migrations/switching-to-0-8-0/) from `0.1.0-alpha`
 

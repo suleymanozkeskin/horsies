@@ -27,9 +27,9 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CHILD_BOOT_ATTEMPTS: u32 = 3;
 /// The counted failed boots after which a worker with no other slot that can serve stops.
 const EVERY_BOOT_FAILS: u32 = 100;
-/// The public worker exit code `DEPLOYMENT_PROBLEM`: the `e2e-worker` binary maps a refused serve with
+/// The public worker exit code `DEPLOYMENT_PROBLEM_MAY_CLEAR`, because the cause of a failed boot can pass: the `e2e-worker` binary maps a refused serve with
 /// `WorkerExitCode::of_serve_reason`.
-const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = WorkerExitCode::DeploymentProblem.number() as i32;
+const MAY_CLEAR_EXIT_CODE: i32 = WorkerExitCode::DeploymentProblemMayClear.number() as i32;
 
 struct Pair {
     tag: String,
@@ -274,7 +274,7 @@ async fn scenario(mode: Mode) {
         );
         // guarantee: L13
         assert_eq!(
-            code, DEPLOYMENT_PROBLEM_EXIT_CODE,
+            code, MAY_CLEAR_EXIT_CODE,
             "{tag}: exit code {code}: {lines:?}"
         );
         check_nothing_claimed(&app, &url, &pair).await;
@@ -315,8 +315,11 @@ async fn scenario(mode: Mode) {
         EVERY_BOOT_FAILS,
     );
     let (code, _seconds) = wait_for_exit(&mut scenario, worker).await;
-    assert_ne!(code, 0, "loopall: the worker stopped with exit code 0");
     let lines = log_lines(&mut scenario, worker);
+    assert_eq!(
+        code, MAY_CLEAR_EXIT_CODE,
+        "loopall: exit code {code}: {lines:?}"
+    );
     assert!(
         lines
             .iter()
@@ -429,11 +432,8 @@ async fn scenario_hook_exit(mode: Mode) {
     );
     let (code, _seconds) = wait_for_exit(&mut scenario, worker).await;
     let lines = log_lines(&mut scenario, worker);
-    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `CHILD_START_HOOK_FAILED`.
-    assert_eq!(
-        code, DEPLOYMENT_PROBLEM_EXIT_CODE,
-        "exit code {code}: {lines:?}"
-    );
+    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM_MAY_CLEAR`; the refusal names `CHILD_START_HOOK_FAILED`.
+    assert_eq!(code, MAY_CLEAR_EXIT_CODE, "exit code {code}: {lines:?}");
     assert!(
         lines
             .iter()
@@ -488,8 +488,8 @@ scenario_per_mode!(
 scenario_per_mode!(
     scenario_hook_exit,
     [
-        Isolated => mod_06_bug_worker_whose_start_hook_fails_exits_deployment_problem_isolated,
-        SharedAsync => mod_06_bug_worker_whose_start_hook_fails_exits_deployment_problem_shared_async,
+        Isolated => mod_06_bug_worker_whose_start_hook_fails_exits_may_clear_isolated,
+        SharedAsync => mod_06_bug_worker_whose_start_hook_fails_exits_may_clear_shared_async,
     ]
 );
 

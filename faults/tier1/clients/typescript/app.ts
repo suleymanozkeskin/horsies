@@ -638,15 +638,15 @@ export function buildApp(
 
   if (workerProfile !== undefined) {
     const reaper = workerProfile === "fault-reaper";
-    const drainTimeout = isDefaultBounds ? Duration.seconds(300) : Duration.seconds(10);
+    const drainTimeout = isDefaultBounds ? Duration.seconds(25) : Duration.seconds(10);
     worker = {
       name: workerProfile,
       isolated: { count: reaper ? 2 : 4 },
       sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: drainTimeout },
       ...(isDefaultBounds ? {} : { claimLease: Duration.milliseconds(4_000) }),
       beatInterval: isDefaultBounds ? Duration.milliseconds(30_000) : Duration.milliseconds(1_000),
-      selfStopAfter: isDefaultBounds ? Duration.milliseconds(150_000) : Duration.milliseconds(25_000),
-      livenessMargin: isDefaultBounds ? Duration.milliseconds(10_000) : Duration.milliseconds(1_000),
+      selfStopAfter: isDefaultBounds ? Duration.milliseconds(120_000) : Duration.milliseconds(25_000),
+      livenessMargin: isDefaultBounds ? Duration.milliseconds(30_000) : Duration.milliseconds(1_000),
       shutdownWaitLimit: drainTimeout,
     };
   }

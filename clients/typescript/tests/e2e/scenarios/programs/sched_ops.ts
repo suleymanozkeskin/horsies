@@ -9,6 +9,7 @@ import {
   AllOf,
   Duration,
   Retry,
+  RunDeadline,
   Schedule,
   ScheduleSet,
   SchedulePattern,
@@ -119,7 +120,7 @@ export function program(mode: Mode): Program {
     input: LabelSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -129,7 +130,7 @@ export function program(mode: Mode): Program {
     input: LabelSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

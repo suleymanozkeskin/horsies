@@ -10,6 +10,7 @@ import {
   EndRequest,
   Perennial,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   h,
@@ -27,7 +28,7 @@ const waits = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: Queue("erased_reason_q", { priority: 50 }),
 });
 

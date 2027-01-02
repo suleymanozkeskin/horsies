@@ -69,10 +69,11 @@ pub fn send_and_wait(database_url: &str) -> Result<(), String> {
 
 ## On a Runtime Thread
 
-A blocking call on a thread where a tokio runtime is current (`tokio::runtime::Handle::try_current()` succeeds) would
-stall that runtime. The call is a defect: it panics with `PerennialDefect` (subject `blocking <call>`) and runs nothing.
-Use the async client there. The thread of a `#[perennial::task]` body for a `BlockingTask` drives no async task. A send or
-a workflow start from that body goes through `attempt.app()`.
+A blocking call on a thread that a tokio runtime drives (an async task, or code inside `block_on`) would stall that
+runtime. The call is a defect: it panics with `PerennialDefect` (subject `blocking <call>`) and runs nothing. Use the
+async client there. A `spawn_blocking` thread is not driven as an async task thread, so the call works there even
+though `tokio::runtime::Handle::try_current()` succeeds. The thread of a `#[perennial::task]` body for a `BlockingTask`
+drives no async task. A send or a workflow start from that body goes through `attempt.app()`.
 
 ## Blocking Tasks
 

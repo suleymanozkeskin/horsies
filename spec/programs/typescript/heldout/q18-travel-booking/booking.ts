@@ -17,6 +17,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "perennial-engine";
 import type { Attempt, Once as OnceKey, Pending, Reason, TaskResult, WorkflowResult, RunRefOf } from "perennial-engine";
 import type { KeyedStartOutcome, StepEndReason, StepOutcome, WorkflowRunEndReason } from "perennial-engine/sets";
@@ -233,7 +234,7 @@ export const bookTravel = defineDurableFunction({
   name: "book_travel",
   version: 1,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: bookingQueue,
   retention: Retention.days(30),
   published: [bookedSeatPublished],

@@ -12,13 +12,14 @@ tags: [configuration, database, url, pool, pgbouncer]
 
 ```python
 from datetime import timedelta
-from perennial import Database
+from perennial import Database, IdleClose
 
 database = Database(
     url="postgresql://perennial:secret@db.example.com:5432/perennial",
     pool_size=15,
     acquire_timeout=timedelta(seconds=30),
     recycle_after=timedelta(minutes=30),
+    close_idle_after=IdleClose.after(timedelta(minutes=10)),
     tcp_user_timeout=timedelta(seconds=30),
     pooler_session_url=None,
 )
@@ -27,10 +28,11 @@ database = Database(
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `url` | required | The PostgreSQL URL of the Perennial database. It starts with `postgresql://` or `postgres://`. Perennial never logs it. |
-| `pool_size` | 15 | The most connections of the pool for the calls of your own code: 1 or more. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
+| `pool_size` | 15 | The most connections of the pool for the calls of your own code: 1 or more. Do not multiply it by the child processes of a worker: a child opens no connection of this pool for a task or a workflow. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
 | `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquire_timeout` when that is longer. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
-| `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
+| `close_idle_after` | `IdleClose.after(timedelta(minutes=10))` | How long a connection may wait in the pool with no call before the pool closes it. The close frees the memory that the session holds on the server. A child process of a worker keeps the `min_size` connections of its pool open. `IdleClose.NEVER` closes no idle connection. |
+| `tcp_user_timeout` | 30 s | On Linux: how long unacknowledged data may stay on a TCP connection before the operating system closes it. It ends a connection to a database that vanished. On another operating system, and on a Unix socket, it has no effect. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
 | `log_statements` | `False` | Each SQL statement as one INFO record on the logger `perennial.sql`, with its name and its SQL text, never its bound values. |
 
@@ -48,6 +50,10 @@ from perennial import Database
 database = Database(url=os.environ["DATABASE_URL"])
 ```
 
+## TLS
+
+The parameters `sslmode`, `sslrootcert` and `channel_binding` of the URL decide what a connection checks. The rules are the same in each client: see [Database TLS and Rights](/perennial/configuration/database-tls-and-rights/).
+
 ## Behind a Transaction Pooler
 
 A transaction pooler (PgBouncer in transaction mode, or a managed pooled endpoint) gives a connection per transaction. Some work needs one session for a longer time: `LISTEN`, the schema installation and partition maintenance. Give such a deployment two URLs:
@@ -62,7 +68,7 @@ Database(
 - `url` is the pooled URL for the ordinary statements.
 - `pooler_session_url` is the direct URL of the same database.
 - The two URLs must differ: `POOLER_SESSION_URL_EQUALS_DATABASE_URL`.
-- A session URL that does not keep session state, or that names another database than the main URL, is refused at the start (`SESSION_URL_KEEPS_NO_SESSION_STATE`). The worker checks the URL before it installs the schema, so a refused start writes nothing. An app that runs no worker checks the URL at its first call, with one short extra connection, and its calls answer the same code. When the session URL cannot be reached at that time, the app logs a warning and goes on: its calls work, and its waits poll. The check has three steps of at most 2 seconds each: the `LISTEN`, the `NOTIFY` and the wait for the notice. So a session URL that gives no answer at all, for example behind a firewall that drops packets, delays that first call by at most three times 2 seconds.
+- A session URL that does not keep session state, or that names another database than the main URL, is refused at the start (`SESSION_URL_KEEPS_NO_SESSION_STATE`). The worker checks the URL before it installs the schema, so a refused start writes nothing. An app that runs no worker checks the URL at its first call, with one short extra connection, and its calls answer the same code. When a separate session URL cannot be reached at that time, the app logs a warning and goes on: its calls work, and its waits poll. An app with one URL answers a `TransientError` when the check cannot finish, and its next call checks again. The check has three steps of at most 2 seconds each: the `LISTEN`, the `NOTIFY` and the wait for the notice. So a session URL that gives no answer at all, for example behind a firewall that drops packets, delays that first call by at most three times 2 seconds.
 
 See [PgBouncer](/perennial/troubleshooting/pgbouncer/) for the pooler settings.
 
@@ -84,10 +90,7 @@ A schema that serves only newer builds refuses a worker of an older build with `
 
 ### Rights of the Database Role
 
-- The first worker creates the schema `perennial`. Its role needs the right `CREATE` on the database. Or an administrator creates an empty schema `perennial` in which this role can create objects. The worker then installs into that schema.
-- A worker creates, attaches, detaches and drops partitions while it runs. PostgreSQL gives these rights to the owner of a table. So connect all workers with the role that installed the schema.
-- A statement that the server refuses for a missing right gives a `DeployError` with the code `DATABASE_PERMISSION_DENIED`.
-- An error with the statement name `create_and_attach_period_leaf` or `create_and_attach_class_partition` comes from the creation of a partition. The rest of the error names the cause that the server gave, for example a missing right.
+The role of the URL needs the right `CREATE` on the database, and all workers connect with the role that installed the schema. See [Rights of the Database Role](/perennial/configuration/database-tls-and-rights/#rights-of-the-database-role).
 
 ## Next Steps
 

@@ -58,13 +58,13 @@ def program() -> Program:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'flt08_quick', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE
+        'flt08_quick', version=1, execution=perennial.Execution.ISOLATED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def quick(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'flt08_collector', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
+        'flt08_collector', version=1, execution=perennial.Execution.ISOLATED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Nudge,),
     )
     async def collector(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -77,7 +77,7 @@ def program() -> Program:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.graph(
-        'flt08_one_node', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
+        'flt08_one_node', version=1, execution=perennial.Execution.ISOLATED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def one_node(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:

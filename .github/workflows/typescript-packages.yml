@@ -8,6 +8,12 @@ name: TypeScript Packages
 # workflow packed and checked.
 on:
   workflow_dispatch:
+    inputs:
+      worker_on_musl:
+        description: Also run the live suites of the TypeScript and the Python client on Alpine, with the musl builds (worker-on-musl.yml)
+        required: false
+        default: false
+        type: boolean
   workflow_call:
     outputs:
       version:
@@ -250,6 +256,18 @@ jobs:
           path: ${{ env.ADDON_DIR }}/${{ env.ADDON_FILE }}
           if-no-files-found: error
 
+  # Real workers on Alpine, with the musl addons of this run. The release does not start it: no musl package is published.
+  # It goes on when the addon of another platform failed: GitHub cancels a macOS job that gets no runner. A missing musl addon
+  # makes its own job red at the download.
+  worker-on-musl:
+    if: ${{ !cancelled() && inputs.worker_on_musl && needs.platforms.result == 'success' }}
+    needs: [platforms, build-addons]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/worker-on-musl.yml
+    with:
+      build_matrix: ${{ needs.platforms.outputs.build_matrix }}
+
   # Builds perennial-engine (tsc of TypeScript 7 with perennial/tsconfig.build.json),
   # packs it, one platform package per row and the lint package, and checks
   # each tarball: the files it holds, its manifest, no file that names the
@@ -358,7 +376,7 @@ jobs:
           docker run --detach --name perennial-postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
-            ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+            ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           for attempt in $(seq 1 30); do
             if docker exec perennial-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
               echo "PostgreSQL accepts connections (attempt $attempt)"

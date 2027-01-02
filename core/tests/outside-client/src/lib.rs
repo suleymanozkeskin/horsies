@@ -23,8 +23,9 @@ use std::sync::Arc;
 use perennial_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredStoredValueLimit, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 use perennial_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
@@ -109,9 +110,8 @@ pub enum OutsideAppRefused {
 struct Echo;
 
 impl AsyncTaskFn for Echo {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
-        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(output)) })
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
     }
 }
 
@@ -403,12 +403,13 @@ fn db_send_step_task() -> DeclaredTask {
 /// The cluster settings of the app.
 fn app_cluster_settings() -> DeclaredClusterSettings {
     DeclaredClusterSettings {
-        stored_value_limit: STORED_VALUE_LIMIT.into(),
+        stored_value_limit: DeclaredStoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT.into()),
         cluster_cap: DeclaredClusterCap::Unlimited,
         worker_snapshot_days: 7.into(),
         incident_record_days: 30.into(),
         request_record_days: 7.into(),
         batches_at_once: 4.into(),
+        suspected_tasks: perennial_core::definitions::SuspectedTasks::TestAlone,
         lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
         site: perennial_core::check::DefinitionSite::NotCaptured,
     }
@@ -517,6 +518,7 @@ pub fn child_app(served_app: ServedApp) -> Result<ChildApp, OutsideAppRefused> {
         host: ChildHostFacts {
             hostname: "outside-client-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: perennial_core::host::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),

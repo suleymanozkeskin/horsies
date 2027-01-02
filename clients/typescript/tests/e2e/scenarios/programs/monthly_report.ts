@@ -10,6 +10,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -197,7 +198,7 @@ export function program(mode: Mode, build: number): Program {
       input: h.object({ month: h.int() }),
       output: h.object({ month: h.string(), sections: h.int() }),
       execution,
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       signals: [Approve],
     });
 
@@ -240,7 +241,7 @@ export function program(mode: Mode, build: number): Program {
     input: h.object({ month: h.string() }),
     output: h.object({ month: h.string(), sections: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     signals: [Approve],
   });
 

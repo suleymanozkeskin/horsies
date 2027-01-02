@@ -41,6 +41,215 @@ tests:
               summary: "The oldest waiting task of queue reports (ISOLATED) waits 6m 40s."
               description: "A task of this queue and execution class is due and not claimed for more than 5 minutes. Check the workers that serve the class, their seats in use, and PerennialUnservedClass."
 
+  - name: PerennialOldestWaitingWakeUpTooOld fires per queue and class after 5 minutes, once for two fleet collectors
+    interval: 1m
+    input_series:
+      - series: 'perennial_workflow_wake_ups_oldest_waiting_age_seconds{job="perennial-fleet", instance="fleet-1:9465", queue="orders", execution="SHARED_ASYNC"}'
+        values: '400x10'
+      - series: 'perennial_workflow_wake_ups_oldest_waiting_age_seconds{job="perennial-fleet", instance="fleet-2:9465", queue="orders", execution="SHARED_ASYNC"}'
+        values: '380x10'
+      - series: 'perennial_workflow_wake_ups_oldest_waiting_age_seconds{job="perennial-fleet", instance="fleet-1:9465", queue="default", execution="SHARED_ASYNC"}'
+        values: '10x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PerennialOldestWaitingWakeUpTooOld
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PerennialOldestWaitingWakeUpTooOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              queue: orders
+              execution: SHARED_ASYNC
+            exp_annotations:
+              summary: "The oldest waiting wake-up of queue orders (SHARED_ASYNC) waits 6m 40s."
+              description: "A workflow run of this queue and execution class is due to go on, and no worker claimed its wake-up for more than 5 minutes. The workers that serve the class are full or gone. Check their seats in use first, then PerennialUnservedClass."
+
+  - name: PerennialClaimLatencyHigh fires for a queue whose claims wait 60 s to 120 s, and not for a fast queue or for a few slow claims
+    interval: 1m
+    input_series:
+      # slow: 10 claims a minute, each between 60 s and 120 s.
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="slow", execution="ISOLATED", le="60"}'
+        values: '0x30'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="slow", execution="ISOLATED", le="120"}'
+        values: '0+10x30'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="slow", execution="ISOLATED", le="+Inf"}'
+        values: '0+10x30'
+      - series: 'perennial_task_queue_duration_seconds_count{job="perennial-worker", instance="worker-1:9464", queue="slow", execution="ISOLATED"}'
+        values: '0+10x30'
+      # fast: 10 claims a minute, each within 60 s.
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="fast", execution="ISOLATED", le="60"}'
+        values: '0+10x30'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="fast", execution="ISOLATED", le="120"}'
+        values: '0+10x30'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="fast", execution="ISOLATED", le="+Inf"}'
+        values: '0+10x30'
+      - series: 'perennial_task_queue_duration_seconds_count{job="perennial-worker", instance="worker-1:9464", queue="fast", execution="ISOLATED"}'
+        values: '0+10x30'
+      # rare: each claim is slow, one every 2 minutes: fewer than 10 in 10 minutes.
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="rare", execution="ISOLATED", le="60"}'
+        values: '0x30'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="rare", execution="ISOLATED", le="120"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15'
+      - series: 'perennial_task_queue_duration_seconds_bucket{job="perennial-worker", instance="worker-1:9464", queue="rare", execution="ISOLATED", le="+Inf"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15'
+      - series: 'perennial_task_queue_duration_seconds_count{job="perennial-worker", instance="worker-1:9464", queue="rare", execution="ISOLATED"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PerennialClaimLatencyHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PerennialClaimLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              queue: slow
+              execution: ISOLATED
+            exp_annotations:
+              summary: "1 of 100 tasks of queue slow (ISOLATED) waits longer than 1m 59s for its claim."
+              description: "The tasks are claimed, but late: more of them become due than the seats of this queue and class can take. Check the seats in use and the run time of the tasks first, then a cap of the queue. A queue that is meant to wait, for example behind a cap, needs a threshold of its own."
+
+  - name: PerennialWorkerDeclaredDead fires on the first dead worker that a surviving worker counts, for 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'perennial_recovery_rows_total{job="perennial-worker", instance="worker-1:9464", action="worker_declared_dead"}'
+        values: '0x5 1x20'
+      - series: 'perennial_recovery_rows_total{job="perennial-worker", instance="worker-2:9464", action="worker_declared_dead"}'
+        values: '0x26'
+      # Another action of recovery is no dead worker.
+      - series: 'perennial_recovery_rows_total{job="perennial-worker", instance="worker-2:9464", action="claim_lease_expired"}'
+        values: '0+1x26'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PerennialWorkerDeclaredDead
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PerennialWorkerDeclaredDead
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A worker was declared dead in the last 10 minutes: it sent no beat and did not stop cleanly."
+              description: "Its process ended without a stop, its host is gone, or it does not reach the database. The other workers take over its work. Look first for the end of that process: its exit code (5 is a stop of its own after a database outage), an out-of-memory kill, or a lost host. The log line 'reaper declared worker' names the worker."
+      - eval_time: 18m
+        alertname: PerennialWorkerDeclaredDead
+        exp_alerts: []
+
+  - name: PerennialFleetSeriesAbsent fires when no scrape reaches the fleet route for 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'perennial_worker_beats_failed_total{job="perennial-worker", instance="worker-1:9464"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PerennialFleetSeriesAbsent
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PerennialFleetSeriesAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "No fleet metrics: Prometheus gets no answer from the /metrics route of the web UI."
+              description: "The alerts on the backlog, on unserved classes and on live workers cannot fire. The web process does not run, the scrape job is missing, or the access rule of the web UI refuses the scraper. Check first whether the scrape target is up in Prometheus, then the status that the route gives to the scraper."
+
+  - name: PerennialFleetSeriesAbsent stays quiet while the database does not answer and each query fails
+    interval: 1m
+    input_series:
+      - series: 'perennial_fleet_query_failed{job="perennial-fleet", instance="fleet-1:9465", query="workers"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PerennialFleetSeriesAbsent
+        exp_alerts: []
+
+  - name: PerennialPinnedRangesHigh fires once for two workers after 30 minutes at half of the limit of the health check
+    interval: 1m
+    input_series:
+      - series: 'perennial_retention_pinned_ranges{job="perennial-worker", instance="worker-1:9464"}'
+        values: '32x40'
+      - series: 'perennial_retention_pinned_ranges{job="perennial-worker", instance="worker-2:9464"}'
+        values: '32x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: PerennialPinnedRangesHigh
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: PerennialPinnedRangesHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "32 id ranges stay past their retention period, because a run in them is still open."
+              description: "The purge cannot remove these ranges, so the tables grow and hot statements take more locks. The health check PINNED_RANGES fails at 64. Look first for the oldest open workflow run: end it, or give long runs a retention class of their own. perennial_retention_pinned_oldest_open_age_seconds has its age."
+
+  - name: PerennialPinnedRangesHigh stays quiet below 32
+    interval: 1m
+    input_series:
+      - series: 'perennial_retention_pinned_ranges{job="perennial-worker", instance="worker-1:9464"}'
+        values: '31x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: PerennialPinnedRangesHigh
+        exp_alerts: []
+
+  - name: PerennialBeginsRefused fires for a refusal that goes on, and stays quiet for a single one
+    interval: 1m
+    input_series:
+      # A missing privilege: a refusal each minute.
+      - series: 'perennial_task_begins_refused_total{job="perennial-worker", instance="worker-1:9464", sqlstate="42501"}'
+        values: '0+1x30'
+      - series: 'perennial_workflow_wake_up_begins_refused_total{job="perennial-worker", instance="worker-1:9464", sqlstate="42501"}'
+        values: '0x30'
+      # One deadlock.
+      - series: 'perennial_task_begins_refused_total{job="perennial-worker", instance="worker-1:9464", sqlstate="40P01"}'
+        values: '0x5 1x25'
+      - series: 'perennial_workflow_wake_up_begins_refused_total{job="perennial-worker", instance="worker-1:9464", sqlstate="40P01"}'
+        values: '0x31'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PerennialBeginsRefused
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PerennialBeginsRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              sqlstate: "42501"
+            exp_annotations:
+              summary: "The database refuses the begin of claimed work with SQLSTATE 42501."
+              description: "Workers claim tasks or wake-ups, cannot begin them, and try again without an end. The cause is in the database and not in one run. Look up the SQLSTATE first: 42501 is a missing privilege of the role of the worker, 42P01 and 42703 a missing table or column after a deploy, 25006 a read-only server, 53100 a full disk."
+
+  - name: PerennialChildrenCrashLoop fires for a crash each minute, and stays quiet for one crash and for planned replacements
+    interval: 1m
+    input_series:
+      - series: 'perennial_worker_children_replaced_total{job="perennial-worker", instance="worker-1:9464", execution="SHARED_ASYNC", reason="child_died"}'
+        values: '0+1x30'
+      # One crash of another worker.
+      - series: 'perennial_worker_children_replaced_total{job="perennial-worker", instance="worker-2:9464", execution="SHARED_ASYNC", reason="child_died"}'
+        values: '0x5 1x25'
+      # Planned replacements.
+      - series: 'perennial_worker_children_replaced_total{job="perennial-worker", instance="worker-1:9464", execution="ISOLATED", reason="task_count"}'
+        values: '0+1x30'
+      - series: 'perennial_worker_children_replaced_total{job="perennial-worker", instance="worker-1:9464", execution="ISOLATED", reason="memory_limit"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PerennialChildrenCrashLoop
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PerennialChildrenCrashLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "worker-1:9464"
+              execution: SHARED_ASYNC
+              reason: child_died
+            exp_annotations:
+              summary: "The SHARED_ASYNC child processes of worker worker-1:9464 end again and again (child_died)."
+              description: "The worker replaces them each time, and the runs in them are lost or tried again. Look first in the log of the worker for the exit code or the signal of the child: a crash in a native library, an out-of-memory kill, or a task that blocks the event loop (loop_blocked). PerennialTaskRunsAlone names the task when the worker found it."
+
   - name: PerennialTaskFailureRatioHigh fires for a task with more than 10% of at least 10 attempts failed
     interval: 1m
     input_series:
@@ -305,7 +514,7 @@ tests:
               summary: "A workflow run was quarantined in the last 10 minutes (reason JOURNAL_MISMATCH)."
               description: "A quarantined run waits for an operator. The history of the run names the reason."
 
-  - name: PerennialFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while the sequencer moves
+  - name: PerennialFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while no group waits
     interval: 1m
     input_series:
       - series: 'perennial_feed_sequencer_stalled_for_seconds{job="perennial-worker", instance="worker-1:9464"}'
@@ -323,7 +532,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: "The oldest pending feed group has waited 2m 31s to be sequenced."
-              description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+              description: "No worker moves the pending feed groups into the feed, or the sequencer moves them more slowly than they are written, so the readers of the feed fall behind. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
 
   - name: PerennialWorkerBeatsFailing fires for a worker with a failed beat and stays quiet for the others
     interval: 1m
@@ -394,6 +603,29 @@ tests:
               summary: "The scheduler refused a fire time of schedule nightly (cause RUN_LIMIT_FULL)."
               description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
+  - name: PerennialScheduleFireDeferred fires when a fire time waits for 10 minutes and stays quiet for a short failure
+    interval: 1m
+    input_series:
+      - series: 'perennial_schedule_fires_deferred_total{job="perennial-worker", instance="worker-1:9464", schedule="nightly", cause="DAY_STORAGE_NOT_MADE"}'
+        values: '1+60x20'
+      # hourly: deferred for one minute, then it fired.
+      - series: 'perennial_schedule_fires_deferred_total{job="perennial-worker", instance="worker-1:9464", schedule="hourly", cause="DAY_STORAGE_NOT_MADE"}'
+        values: '1 60x19'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PerennialScheduleFireDeferred
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PerennialScheduleFireDeferred
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              schedule: nightly
+              cause: DAY_STORAGE_NOT_MADE
+            exp_annotations:
+              summary: "A fire time of schedule nightly waits for more than 10 minutes (cause DAY_STORAGE_NOT_MADE)."
+              description: "The schedule fires nothing newer until this fire time fires. The log of the worker has the cause: repair it, and the next tick fires."
+
   - name: PerennialHeldCallRefused fires at the first refusal of an unexpected code and stays quiet for a normal race
     interval: 1m
     input_series:
@@ -403,6 +635,8 @@ tests:
         values: '0 5 9 12 15 20'
       - series: 'perennial_held_calls_refused_total{job="perennial-worker", instance="worker-1:9464", call="START", code="TASK_NOT_REGISTERED"}'
         values: '0x5'
+      - series: 'perennial_held_calls_refused_total{job="perennial-worker", instance="worker-1:9464", call="SIGNAL_OR_START", code="KEY_RUN_ENDED_INSIDE_WINDOW"}'
+        values: '0 0 1 1 1 1'
     alert_rule_test:
       - eval_time: 1m
         alertname: PerennialHeldCallRefused
@@ -416,7 +650,14 @@ tests:
               code: TASK_NOT_REGISTERED
             exp_annotations:
               summary: "A held SEND was refused at its apply (code TASK_NOT_REGISTERED)."
-              description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a run that ended) gives no alert."
+              description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a signal to a run that has ended) gives no alert."
+          - exp_labels:
+              severity: warning
+              call: SIGNAL_OR_START
+              code: KEY_RUN_ENDED_INSIDE_WINDOW
+            exp_annotations:
+              summary: "A held SIGNAL_OR_START was refused at its apply (code KEY_RUN_ENDED_INSIDE_WINDOW)."
+              description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a signal to a run that has ended) gives no alert."
 
   - name: PerennialReaperPassFailing fires for the step that failed and stays quiet for a step that did not
     interval: 1m
@@ -435,6 +676,52 @@ tests:
             exp_annotations:
               summary: "A reaper pass stopped at a failure in lease_expiry."
               description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
+
+  - name: PerennialRunsWaitForPartition fires once for two workers that count the same runs and stays quiet for a partition that maintenance made again
+    interval: 1m
+    input_series:
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-1:9464", step="task_deadlines"}'
+        values: '0 3 3 3 3 3'
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-2:9464", step="task_deadlines"}'
+        values: '0 3 3 3 3 3'
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-1:9464", step="wake_up_deadlines"}'
+        values: '0 2 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PerennialRunsWaitForPartition
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PerennialRunsWaitForPartition
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              step: task_deadlines
+            exp_annotations:
+              summary: "3 runs whose timer passed wait for a missing partition (task_deadlines)."
+              description: "A partition of these runs is missing in the database, and partition maintenance did not make it again. They do not end before it is there. The log of the worker names the partition: restore it."
+
+  - name: PerennialTaskRunsAlone fires once for two workers that name the same task and stays quiet for a task on test
+    interval: 1m
+    input_series:
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-1:9464", task="resize_image", placement="runs_alone"}'
+        values: '0 1 1 1 1 1 1 1 1'
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-2:9464", task="resize_image", placement="runs_alone"}'
+        values: '0 1 1 1 1 1 1 1 1'
+      - series: 'perennial_tasks_not_shared{job="perennial-worker", instance="worker-1:9464", task="send_mail", placement="on_test"}'
+        values: '0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PerennialTaskRunsAlone
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PerennialTaskRunsAlone
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              task: resize_image
+            exp_annotations:
+              summary: "The task resize_image crashed its child process and runs alone. Its runs can wait longer."
+              description: "Repair the task and call app.tasks.share_again, or declare it isolated. app.tasks.state names the cause and the run. It names an operator when a command set the task alone."
 
   - name: PerennialSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
     interval: 1m

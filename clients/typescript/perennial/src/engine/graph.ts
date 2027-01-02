@@ -400,14 +400,28 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
   }
 }
 
+/** Refuses a stand-in of a node inside a nested value of a node input. The walk of the input shows it each object. */
+function rejectBindingObject(value: object): void {
+  if (BINDING_SYM in value) {
+    throw new GraphBuildMistake(
+      "NODE_VALUE_USED_OUTSIDE_INPUT",
+      "a node value or outcome is only a stand-in; it can be passed as a whole member of the input of a node, not inside a nested value",
+    );
+  }
+}
+
 /** The stored text of `value` under `schema`. A value that does not fit is a defect of the graph code: the types allow no
- * such value. `depth`: the objects that the stored input puts around the value. */
+ * such value. `depth`: the objects that the stored input puts around the value. One walk checks the value, writes its text
+ * and refuses a stand-in inside it. */
 function staticText(schema: SchemaInternal<unknown>, value: unknown, path: string, depth: number): string {
-  rejectNestedBindings(value);
   // A graph input has no size bound here: the core judges the size of the definition.
-  const text = atOnce(schemaTextInPieces(schema, value, new WalkWork(undefined), Number.MAX_SAFE_INTEGER, path, depth));
+  const text = atOnce(
+    schemaTextInPieces(schema, value, new WalkWork(undefined, rejectBindingObject), Number.MAX_SAFE_INTEGER, path, depth),
+  );
 
   if (!text.ok) {
+    // The walk stops at the first member that does not fit: a stand-in after it is still the cause to name.
+    rejectNestedBindings(value);
     throw new PerennialDefect("GraphBuilder", `a node input does not fit its schema: ${text.error.message}`);
   }
 
@@ -445,7 +459,7 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
     const bindings: BindingDataJson[] = [];
 
     for (const [position, key] of Object.keys(record).entries()) {
-      if (record[key] !== undefined && !Object.hasOwn(fields, key)) {
+      if (!Object.hasOwn(fields, key) && record[key] !== undefined) {
         throw new PerennialDefect("GraphBuilder", `a node input has a member that its schema does not name: [entry ${String(position)}]`);
       }
     }
@@ -501,14 +515,22 @@ function rejectNestedBindings(val: unknown): void {
     }
 
     if (Array.isArray(item)) {
-      // SAFETY: `Array.isArray` gives an array; its items are walked as unknown values.
-      pending.push(...(item as unknown[]));
+      for (let i = 0; i < item.length; i += 1) {
+        pending.push(item[i]);
+      }
     } else if (item instanceof Map) {
-      // SAFETY: `instanceof Map` gives a Map; its values are walked as unknown values.
-      pending.push(...(item as Map<unknown, unknown>).values());
+      for (const value of item.values()) {
+        pending.push(value);
+      }
     } else if (item !== null && typeof item === "object" && isPlainObject(item)) {
       // SAFETY: a plain object has string keys; its members are walked as unknown values.
-      pending.push(...Object.values(item as Record<string, unknown>));
+      const record = item as Record<string, unknown>;
+
+      for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+          pending.push(record[key]);
+        }
+      }
     }
   }
 }

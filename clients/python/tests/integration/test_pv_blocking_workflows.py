@@ -19,7 +19,7 @@ from tests.flow_support import Num, ok_task, open_runtime, run_idle
     'pv_blocking_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=3),
+    deadline=perennial.RunDeadline.after(timedelta(hours=3)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

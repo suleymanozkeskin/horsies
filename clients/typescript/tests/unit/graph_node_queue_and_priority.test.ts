@@ -3,13 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, PerennialDefect, implement, ok, Queue } from "../../perennial/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, PerennialDefect, implement, ok, Queue, RunDeadline } from "../../perennial/src/index.ts";
 import type { GraphBuilder, GraphEnd } from "../../perennial/src/index.ts";
 import { buildGraphBlueprintJson } from "../../perennial/src/engine/graph.ts";
 
 const step = defineTask({ name: "node_step", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
 
-const child = defineDurableFunction({ name: "node_child", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+const child = defineDurableFunction({ name: "node_child", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
 const OTHER = Queue("node_other", { priority: 9 });
 
@@ -56,7 +56,7 @@ const NOT_CARRIED = [1.5, Number.NaN, -32_769, 32_768, 40_000];
 
 /** The answer of `check` for one graph on the queue `node_graph` with one node, which has `options`. */
 function checkOfNode(options: { readonly queue?: Queue; readonly priority?: number }): ReturnType<typeof check> {
-  const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", queue: OF_THE_GRAPH, deadline: Duration.minutes(5) });
+  const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", queue: OF_THE_GRAPH, deadline: RunDeadline.after(Duration.minutes(5)) });
 
   const body = implement(graph, {
     checkInputs: [1],

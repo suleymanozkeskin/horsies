@@ -33,7 +33,7 @@ from typing import Final, NoReturn, assert_never, final
 import perennial._core as _core
 from perennial.core.exception_text import exception_end_text
 from perennial.core.settings import forget_app_locator
-from perennial.core.worker import child_launch, child_main, load_app_object
+from perennial.core.worker import app_of, child_launch, child_main, load_app_object
 from perennial.core.worker.arguments import BadArguments
 from perennial.core.worker.child_entry import LOCATOR_KIND, MODULE_KIND, SCRIPT_KIND
 
@@ -274,7 +274,8 @@ def _import_what_children_share(entry: ChildEntryWords, mode: PreloadMode) -> st
             return None
         case PreloadMode.APP, LocatorEntry(locator=locator):
             try:
-                load_app_object(locator)
+                # A child that a refusal concerns reports it itself, so its worker names it.
+                _ = app_of(load_app_object(locator))
             except (Exception, SystemExit) as error:  # code of the user: any exception means that the app cannot be shared
                 return f'app import failed: {exception_end_text(error)}'
             return None
@@ -292,10 +293,22 @@ def _own_process_name() -> str:
         return comm.read().rstrip('\n')
 
 
+def _prctl(option: int, value: ctypes.c_ulong | ctypes.c_char_p) -> int:
+    """`prctl(option, value, 0, 0, 0)` on Linux: the result of the C function, -1 with `errno` set when it failed.
+
+    The C function is variadic, and the C library can read all four `unsigned long` arguments after the option for every
+    option (musl does). So each call passes all four, each one as wide as an `unsigned long`: ctypes passes a Python int
+    as a C `int`, whose upper bits a read of an `unsigned long` does not define.
+    """
+    unused = ctypes.c_ulong(0)
+    result: int = ctypes.CDLL(None, use_errno=True).prctl(ctypes.c_int(option), value, unused, unused, unused)
+    return result
+
+
 def _set_process_name(name: str) -> None:
     """Sets the name of this process on Linux. A name that the kernel refuses changes nothing else."""
     if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
+        _named = _prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
 
 
 def _bind_to_worker(worker_pid: int) -> None:
@@ -303,6 +316,9 @@ def _bind_to_worker(worker_pid: int) -> None:
 
     A fork clears the parent-death signal that `exec` children get from the spawner. The check after the `prctl` call
     closes the race with a worker that ended before it. Ends the process when the worker does not become the parent.
+    A death signal that the kernel refuses ends nothing, and this step writes no line: the child host of the child sets the
+    signal again when it starts and writes the one WARN line of the refusal. The check of the parent and the end of the
+    socket to the worker are then the guards of the child, as on a platform with no such signal.
 
     The pause is a `select` with no descriptor. `time.sleep` gives the kernel an end time on the monotonic clock, and a
     library that shifts the clock of the process (libfaketime) makes the kernel refuse it with EINVAL.
@@ -314,7 +330,7 @@ def _bind_to_worker(worker_pid: int) -> None:
             os._exit(numbers.reparent_failed_exit_code)
         select.select([], [], [], _REPARENT_POLL_SECONDS)
     if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        _reported_by_the_child_host = _prctl(_PR_SET_PDEATHSIG, ctypes.c_ulong(signal.SIGKILL))
     if os.getppid() != worker_pid:
         os._exit(numbers.parent_gone_exit_code)
 
@@ -338,7 +354,8 @@ def _run_child(
     preload_sock: socket.socket, entry: ChildEntryWords, child_fd: int, pid_writer: int, worker_pid: int, child_name: str
 ) -> NoReturn:
     """The forked child, from its first step. Never returns or raises: nothing of the child may reach the code of the
-    preload process that called the fork, whose exit code 0 would hide the failure from the worker."""
+    preload process that called the fork, whose exit code 0 would hide the failure from the worker. A failure before the
+    program of the child runs is a failed boot, and the worker gets its cause."""
     try:
         os.close(pid_writer)
         preload_sock.close()
@@ -346,11 +363,12 @@ def _run_child(
         _set_process_name(child_name)
         _bind_to_worker(worker_pid)
         _run_entry(entry, child_fd, worker_pid)
-    except BaseException:  # the end of the process: an interpreter that `exec` started prints the error and ends with 1
+    except BaseException as error:  # the end of the process
         traceback.print_exc()
+        child_main.report_boot_failure(child_fd, error, 'APP_LOAD_FAILED')
     finally:
         sys.stderr.flush()
-        os._exit(1)
+        os._exit(_core.protocol_numbers().boot_failed_exit_code)
 
 
 def _run_middle(

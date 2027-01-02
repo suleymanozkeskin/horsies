@@ -1,7 +1,7 @@
 ---
 title: Concurrency
 section: shared
-summary: The four limits on how much work runs at once in Perennial 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
+summary: The four limits on how much work runs at once in Perennial (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
 related: [worker-architecture, execution-modes, ../concepts/queue-modes, ../quick-start/running-a-worker]
 tags: [workers, concurrency, queues, cap, run limit, seats, priority]
 ---
@@ -44,6 +44,9 @@ Start from what you want to bound:
 | Pause a queue | `app.queues.pause(name, reason=)` | `app.queues.pause(name, { reason })` | `app.queues().pause(name, reason)` |
 | Resume a queue | `app.queues.resume(name, reason=)` | `app.queues.resume(name, { reason })` | `app.queues().resume(name, reason)` |
 | Read a queue | `app.queues.state(name)` | `app.queues.state(name)` | `app.queues().state(name)` |
+| Read where the attempts of a task run | `app.tasks.state(name)` | `app.tasks.state(name)` | `app.tasks().state(name)` |
+| Run each new attempt of a task alone | `app.tasks.run_alone(name, reason=)` | `app.tasks.runAlone(name, { reason })` | `app.tasks().run_alone(name, reason)` |
+| Let the task share a process again | `app.tasks.share_again(name, reason=)` | `app.tasks.shareAgain(name, { reason })` | `app.tasks().share_again(name, reason)` |
 | Set the live bound | `app.limits.set_max_open(name, max_open=, reason=)` | `app.limits.setMaxOpen(name, { maxOpen, reason })` | `app.limits().set_max_open(name, max_open, reason)` |
 | Read a run limit | `app.limits.state(name)` | `app.limits.state(name)` | `app.limits().state(name)` |
 
@@ -63,6 +66,14 @@ A queue is a name, a priority and a cap. A definition names its queue with `queu
 - `Cap.UNLIMITED` is the default cap. `Cap.at_most(limit)` takes 1 to 2,147,483,647.
 - A claim takes the due runs in the order of queue priority, then run priority, then due time, then run id.
 - A worker serves the queues of the definitions that it holds.
+- An attempt or a wake-up takes its place in the queue cap and in the cluster cap when a worker claims it. The place is free again when the work ends or goes back to the queue.
+
+The work of a worker that died keeps its places in both caps for a time:
+
+| Work of the dead worker | Its places are free again | With the default times |
+|-------------------------|---------------------------|------------------------|
+| Claimed, not begun | When its claim has expired and a [reaper](/perennial/workers/heartbeats-recovery/#the-reaper) has given it back | About two times `claim_lease` at most, 120 s |
+| Running | When a reaper has ended the attempt or released the wake-up | At most 310 s after the last beat of the worker |
 
 ## Run Limits
 

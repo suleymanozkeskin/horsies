@@ -145,7 +145,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         'order_flow',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=10),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
         retention=Retention.forever(),
         signals=(_Approved,),
         other_targets=(compute, record_row),
@@ -160,7 +160,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         'fan_graph',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=10),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
         retention=Retention.days(14),
         check_inputs=(_JobInput(tenant_id='t1', value=10),),
     )
@@ -407,7 +407,7 @@ def test_check_flags_retry_policy_violations() -> None:
         'zero_deadline_wf',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(0),
+        deadline=perennial.RunDeadline.after(timedelta(0)),
         retention=_RET_7D,
     )
     async def wf_zero(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
@@ -440,7 +440,7 @@ def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
         'wf_hooks',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET_7D,
         end_hooks=(EndHook.task(bad_hook_in), EndHook.task(unlisted_hook)),
     )
@@ -492,7 +492,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         'wf_lim_hook',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET_7D,
         end_hooks=(EndHook.task(lim_creating),),
     )
@@ -526,7 +526,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         'wf_keyed_hook',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET_7D,
         end_hooks=(EndHook.task(lim_keyed_hook),),
     )
@@ -557,23 +557,23 @@ def test_check_durable_body_static_ast_rules(
     """Durable AST checker flags clock reads, randomness, env reads, and bare `except BaseException`."""
     match kind:
         case 'clock':
-            @perennial.durable_function('d_clock', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_clock', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 _ = (ctx, time.time())
                 return Ok(x)
         case 'random':
-            @perennial.durable_function('d_rand', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_rand', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 _ = (ctx, random.random())
                 return Ok(x)
         case 'env':
-            @perennial.durable_function('d_env', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_env', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 # kein-slop: ignore[no-inline-environment-read] -- this body is the input of the durable body check: it is scanned, never run
                 _ = (ctx, os.environ.get('FOO'))
                 return Ok(x)
         case 'swallow_suspend':
-            @perennial.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 try:
                     _ = ctx
@@ -596,17 +596,17 @@ def test_check_flags_workflow_form_mismatch_and_duplicate_version() -> None:
         _ = attempt
         return Ok(x)
 
-    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
     async def wf_v1(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(x)
 
-    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D)
     async def wf_v1_dup(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(x)
 
-    @perennial.graph('mixed_wf', version=2, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D, check_inputs=(1,))
+    @perennial.graph('mixed_wf', version=2, **_WF_SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET_7D, check_inputs=(1,))
     def wf_v2(g: GraphBuilder, x: int) -> GraphEnd[int]:
         n = g.task('n', wf_step, x)
         return g.end(output=n, completes_when=AllOf(n))
@@ -626,7 +626,7 @@ def test_check_core_answers_a_graph_that_nests_itself_without_waits_for() -> Non
         'nests_itself',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET_7D,
         check_inputs=(1,),
     )
@@ -654,7 +654,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         'wf_db_hook',
         version=1,
         **_WF_SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET_7D,
         # SAFETY: the types refuse a database step as an end hook target; the test passes it to pin that the core check answers `END_HOOK_TARGET_NOT_QUEUED_TASK`
         end_hooks=(EndHook.task(cast('Any', db_target)),),

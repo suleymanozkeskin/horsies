@@ -93,3 +93,8 @@ export function stoppedWorkerLine(stopped: WorkerStopped): string {
 
   return `worker stopped (${stopped.cause}) at ${inUtc}+00:00\n`;
 }
+
+/** The line about a function of the locator that returned `returned`, which is no result of `Perennial.create`. Pure. */
+export function noCreateResultText(returned: string): string {
+  return `the function of the module returned ${returned}; it must return the result of Perennial.create`;
+}

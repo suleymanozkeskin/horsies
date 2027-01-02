@@ -16,7 +16,7 @@ The docs site is at https://suleymanozkeskin.github.io/perennial/. Run `perennia
 | `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
 | `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
-| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. |
+| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `<dir>/perennial`. |
 | `perennial get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.perennial-docs`). `--ref main` downloads the main branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
@@ -29,7 +29,38 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6 for each command.
+
+The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
+
+```python
+import os
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=Worker(
+            "docs-worker",
+            shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+        ),
+    )
+```
+
+```bash
+perennial check app:build_app
+perennial worker app:build_app
+```
+
+- Use this form when the configuration can be refused. The module does not raise, so `check` and `worker` print each problem with its place and its fix. `check` and `installation reset` then exit with 8, and `worker` exits with 1.
+- Each child process of the worker calls the function too. One process calls it once.
+- A function that returns another value, or a coroutine, is refused: 64 for `check` and `installation reset`, 1 for `worker`. An exception of the function is an exception of the import.
 
 ## `perennial worker`
 
@@ -45,6 +76,8 @@ The command gives the locator to each child process of the worker on its command
 
 A stop is `SIGINT`, `SIGTERM` or a drain request (`app.ops.drain_worker`). The worker stops claiming, waits for the running work within its drain limits, and prints one line to stdout.
 
+A `SIGTERM` that comes before the command has imported the app ends the process at once with the exit code 143, also when it is the first process of a container. Nothing was claimed or written. This window lasts as long as the import of your app; with a small test app on a Linux server it was about 0.5 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
+
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 ```
@@ -54,12 +87,13 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | Exit code | Name | Meaning |
 |-----------|------|---------|
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
-| 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. `worker refused (<CODE>): <detail>` or the reason is on stderr. |
+| 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. The problems, `worker refused (<CODE>): <detail>` or the reason are on stderr. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
-| 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
+| 4 | `TRANSIENT_ERROR` | Any transient cause stopped the start or the serve, for example an unreachable database, a deadlock or a serialization conflict. The code in the line tells which. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | The deployment refused the worker for a cause that can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. `worker refused (<CODE>): <detail>` is on stderr. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker. The same command again can succeed. The traceback and `WORKER_DEFECT: <type>: <text>` are on stderr. |
 
@@ -69,7 +103,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `perennial worker` under a supervisor that starts it again after the exit codes 4 and 5. The codes 1, 2, 3, 6 and 64 need a change of the program or the deployment first. See the Worker Architecture page of the docs.
+Run `perennial worker` under a supervisor that starts it again after the exit codes 4, 5, 9 and 70, and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the program or the deployment. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s. See the Worker Architecture page of the docs.
 
 ### Exit Codes of a Child Process
 
@@ -80,7 +114,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
-| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
+| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
@@ -151,7 +185,7 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 
 The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. It has three other forms: no other transaction is open, the transaction is not visible for a database role that is no member of `pg_read_all_stats`, and the read failed, with its cause.
 
-A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3, or 9 when its cause can pass with no change of the deployment.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -161,6 +195,7 @@ A live check that cannot read the database prints one line on stderr and no `ins
 | 6 | The import of the app failed. |
 | 7 | Findings only. |
 | 8 | At least one problem. |
+| 9 | The database refused the live check for a cause that can pass: `DATABASE_SERVER_DISK_FULL`. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 | 70 | An exception stopped the check. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. |
 
@@ -201,7 +236,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`perennial check` and `perennial installation reset` run to the end.
+`SIGTERM` ends `perennial check` and `perennial installation reset` at once, with the exit code 143.
 
 ## Module Entry
 

@@ -167,9 +167,9 @@ impl TestRuntime {
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
     ///
-    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened,
-    /// or that another armed fault replaced before it happened, is a defect after a body that worked: the panic names
-    /// each fault. After a body that failed, the faults are one line on standard error.
+    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened
+    /// is a defect after a body that worked: the panic names each fault. An armed crash point that another armed crash
+    /// point replaced did not happen. After a body that failed, the faults are one line on standard error.
     ///
     /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
     /// keeps (a clone of `app()`) past the end of the body is a defect at the close.
@@ -300,7 +300,8 @@ impl TestRuntime {
     pub fn crash_at(&self, point: CrashPoint) {
         self.runtime.crash_at(crash_point_to_core(point));
     }
-    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
+    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`. Each
+    /// arm stands for one call: armed twice, the next two calls of this name lose a reply.
     /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
     /// (a panic with `PerennialDefect`).
     pub fn lose_next_reply(&self, call: CallName) {
@@ -516,6 +517,17 @@ fn stand_in_end_of(ended: Result<StandInResult, Box<dyn std::any::Any + Send>>) 
 /// The result of a stand-in body, as the core's result form. The mapping is the one of the registered bodies: a
 /// declared error keeps its code and its data, a returned failed outcome ends with `FAILED_OUTCOME_RETURNED`.
 fn stand_in_result_of<T: serde::Serialize, E: PerennialError>(
+    result: Result<T, AttemptStop<E>>,
+) -> StandInResult {
+    // A panic of the encode, which runs the `Serialize` of the types of the app, is not a panic of the stand-in.
+    match crate::panics::caught_encode(|| stand_in_encoded(result)) {
+        Ok(ended) => ended,
+        Err(text) => stand_in_failure(BuiltInCode::ResultEncodeRaised.text(), text, None),
+    }
+}
+
+/// The encode of what a stand-in body returned, as the core's result form.
+fn stand_in_encoded<T: serde::Serialize, E: PerennialError>(
     result: Result<T, AttemptStop<E>>,
 ) -> StandInResult {
     match result {
@@ -811,7 +823,10 @@ mod tests {
             async |rt| {
                 rt.lose_reply_until_give_up(CallName::Send);
                 let started = std::time::Instant::now();
-                let shorter = rt.app().with_give_up_after(Duration::from_millis(100));
+                let shorter = rt
+                    .app()
+                    .with_give_up_after(Duration::from_millis(100))
+                    .expect("a whole bound");
                 let answer = shorter.send(Echo::call(7)).await;
                 drop(shorter);
                 assert!(

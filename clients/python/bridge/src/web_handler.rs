@@ -18,13 +18,14 @@ use std::sync::Arc;
 
 use perennial_core::catalog::InvalidCallCode;
 use perennial_core::web::{
-    AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
-    WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
+    AccessGrant as CoreGrant, AccessNeed, Bytes, HeaderName, HeaderValue, Method, RequestParts,
+    ResponseParts, RouteAccess as CoreRouteAccess, ServedHosts, StyleSheetUrl, TraceLink,
+    TraceLinkRefusal, TraceLinkTemplate, Verdict, WebHandler as CoreWebHandler, WebUiConfig,
+    MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyList};
 
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
@@ -119,7 +120,7 @@ pub struct WebRequest {
 impl WebRequest {
     #[new]
     #[pyo3(signature = (
-        *, method, path, raw_query, intent_header, content_type, body, base_path, grant
+        *, method, path, raw_query, intent_header, content_type, host, body, base_path, grant
     ))]
     fn new(
         method: &str,
@@ -127,6 +128,7 @@ impl WebRequest {
         raw_query: Option<String>,
         intent_header: Option<String>,
         content_type: Option<String>,
+        host: Option<String>,
         body: &Bound<'_, PyBytes>,
         base_path: String,
         grant: &Bound<'_, AccessGrant>,
@@ -138,6 +140,7 @@ impl WebRequest {
                 raw_query,
                 intent_header,
                 content_type,
+                host,
                 body: Bytes::copy_from_slice(body.as_bytes()),
                 base_path,
             },
@@ -155,20 +158,20 @@ pub struct WebResponse {
     body: Bytes,
 }
 
+/// Each header as the two texts that the ASGI adapter sends.
+fn header_texts(headers: &[(HeaderName, HeaderValue)]) -> Vec<(String, String)> {
+    let texts = headers.iter().map(|(name, value)| {
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        (name.as_str().to_owned(), value)
+    });
+    texts.collect()
+}
+
 impl WebResponse {
     fn of(parts: ResponseParts) -> Self {
         Self {
             status: parts.status.as_u16(),
-            headers: parts
-                .headers
-                .iter()
-                .map(|(name, value)| {
-                    (
-                        name.as_str().to_owned(),
-                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                    )
-                })
-                .collect(),
+            headers: header_texts(&parts.headers),
             body: parts.body,
         }
     }
@@ -182,8 +185,13 @@ impl WebResponse {
     }
 
     #[getter]
-    fn headers(&self) -> Vec<(String, String)> {
-        self.headers.clone()
+    fn headers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(
+            py,
+            self.headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
     }
 
     #[getter]
@@ -228,23 +236,37 @@ pub struct WebHandler {
 
 #[pymethods]
 impl WebHandler {
+    /// `hosts`: the host names that the web UI serves; `None` serves every host. A `ValueError`
+    /// names an empty list or the text that is no host name.
     #[new]
     #[pyo3(signature = (
-        client, *, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
+        client, *, hosts, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
     ))]
     fn new(
         client: &Bound<'_, CoreClient>,
+        hosts: Option<Vec<String>>,
         allow_commands: bool,
         trace_link: Option<&str>,
         style_sheet_url: Option<String>,
         segment_limits: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
+        let hosts = match hosts {
+            None => ServedHosts::Every,
+            Some(names) => ServedHosts::only(&names)
+                .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
+        };
         let limits = match segment_limits {
             None => BTreeMap::new(),
             Some(value) => parse_segment_limits(value)?,
         };
         let page = WebUiConfig {
-            custom_css_url: style_sheet_url,
+            custom_css_url: match style_sheet_url {
+                None => None,
+                Some(url) => Some(
+                    StyleSheetUrl::parse(&url)
+                        .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
+                ),
+            },
             trace_link: match trace_link {
                 None => TraceLink::Text,
                 Some(text) => TraceLink::Template(template_of(text)?),
@@ -253,6 +275,7 @@ impl WebHandler {
         Ok(Self {
             inner: Arc::new(CoreWebHandler::from_client_with_options(
                 client.get().client(),
+                hosts,
                 allow_commands,
                 page,
                 limits,
@@ -265,9 +288,28 @@ impl WebHandler {
         MAX_REQUEST_BODY_BYTES
     }
 
+    /// The headers of an answer that the ASGI adapter gives itself.
+    fn headers_of_own_answers(&self) -> Vec<(String, String)> {
+        header_texts(&self.inner.headers_of_own_answers())
+    }
+
     fn route_access(&self, method: &str, path: &str) -> PyResult<RouteAccess> {
         let parsed = parse_method(method)?;
         Ok(RouteAccess::of(self.inner.route_access(&parsed, path)))
+    }
+
+    /// The answer to a request whose access rule could not decide. The log gets `cause`.
+    fn answer_to_a_failed_rule_async<'py>(
+        &self,
+        py: Python<'py>,
+        cause: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let handler = Arc::clone(&self.inner);
+        let name = "WebHandler.answer_to_a_failed_rule_async";
+        call_async(py, core, name, CallKind::Read, async move {
+            WebResponse::of(handler.answer_to_a_failed_rule(cause).await)
+        })
     }
 
     fn handle_async<'py>(
@@ -298,5 +340,30 @@ mod tests {
             assert_eq!(parse_verdict("view", verdict_text(v)), Ok(v));
         }
         assert!(parse_verdict("act", "allowed").is_err());
+    }
+
+    #[test]
+    fn web_response_headers_avoids_vec_clone() {
+        Python::initialize();
+        Python::attach(|py| {
+            let resp = WebResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_owned(), "text/html".to_owned()),
+                    ("cache-control".to_owned(), "no-store".to_owned()),
+                    ("x-frame-options".to_owned(), "DENY".to_owned()),
+                ],
+                body: Bytes::from_static(b"ok"),
+            };
+            let (hdrs, stats) = crate::efficiency_counts::measure_allocs(|| {
+                resp.headers(py).expect("headers list")
+            });
+            assert_eq!(hdrs.len(), 3);
+            assert_eq!(
+                stats.allocs, 0,
+                "WebResponse::headers made {} Rust heap allocations cloning Vec<(String, String)>",
+                stats.allocs
+            );
+        });
     }
 }

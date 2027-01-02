@@ -75,7 +75,7 @@ def program() -> Program:
     invoice_line = _effect_task('txn01_invoice_line', 'invoice')
 
     @perennial.durable_function(
-        'txn01_fulfil', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(Paid,),
+        'txn01_fulfil', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Paid,),
     )
     async def fulfil(ctx: perennial.AsyncWorkflowContext, value: OrderRef) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.wait(Paid.arrival(match_key=value.order_id), until=PAID_WINDOW):
@@ -90,7 +90,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'txn01_invoice', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+        'txn01_invoice', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(OrderRef(order_id='check'),),
     )
     def invoice(g: perennial.GraphBuilder, value: OrderRef) -> perennial.GraphEnd[Done]:

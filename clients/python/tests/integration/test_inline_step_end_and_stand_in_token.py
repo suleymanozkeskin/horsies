@@ -46,7 +46,7 @@ async def _charge(attempt: perennial.AsyncAttempt, value: str) -> perennial.Task
     'inline_end_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(_returns_refused_send,),
 )
@@ -70,7 +70,7 @@ def _hold(attempt: perennial.Attempt, value: str) -> perennial.TaskResult[str]:
     'stand_in_hold_flow',
     version=1,
     execution=perennial.Execution.ISOLATED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(_hold,),
 )
@@ -93,7 +93,7 @@ async def _async_hold(attempt: perennial.AsyncAttempt, value: str) -> perennial.
     'stand_in_async_hold_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(_async_hold,),
 )

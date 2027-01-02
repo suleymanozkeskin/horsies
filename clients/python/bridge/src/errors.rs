@@ -54,13 +54,6 @@ create_exception!(
 );
 create_exception!(
     perennial._core,
-    TooManyPendingCalls,
-    CoreError,
-    "The event loop already has the most core calls in flight that it may have. \
-     args: (subject, bound)."
-);
-create_exception!(
-    perennial._core,
     PanicRuleFixed,
     CoreDefect,
     "The panic rule of this process was set to another rule before, or fixed when the core \
@@ -122,7 +115,6 @@ pub fn add_errors(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CoreStopped", py.get_type::<CoreStopped>())?;
     module.add("RuntimeStartFailed", py.get_type::<RuntimeStartFailed>())?;
     module.add("CoreCallTimedOut", py.get_type::<CoreCallTimedOut>())?;
-    module.add("TooManyPendingCalls", py.get_type::<TooManyPendingCalls>())?;
     module.add("PanicRuleFixed", py.get_type::<PanicRuleFixed>())?;
     module.add("NotMainThread", py.get_type::<NotMainThread>())?;
     module.add(

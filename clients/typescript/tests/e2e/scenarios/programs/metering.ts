@@ -21,6 +21,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -125,7 +126,7 @@ export function program(mode: Mode): Program {
     output: h.object({ customer: h.string(), total: h.int() }),
     errors: [SessionAbandoned],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Usage, Close],
   });
@@ -136,7 +137,7 @@ export function program(mode: Mode): Program {
     input: h.object({ customer: h.string() }),
     output: h.object({ customer: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Usage],
   });

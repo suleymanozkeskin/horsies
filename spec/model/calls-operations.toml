@@ -82,7 +82,7 @@ lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["schedule_pause"]
 rule = "The fire times that passed during the pause follow the schedule's catch_up: at the resume, the newest catch_up of them fire (once each, oldest first); the older ones are skipped and counted. Later fire times follow the pattern."
-decision = "The core differs: compute_due_slots (core/src/worker/scheduler/calculator.rs) and resume_schedule (broker/schedules.rs) skip every fire time before resumed_at; the core needs this change."
+decision = "The core differs: compute_due_slots (core/model/src/core/schedule_times.rs) and resume_schedule (broker/schedules.rs) skip every fire time before resumed_at; the core needs this change."
 
 [[call]]
 id = "schedules.fire"
@@ -165,6 +165,43 @@ outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = 
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["queue_command"]
+
+[[call]]
+id = "tasks.state"
+capability = ["TSK-1"]
+surfaces = ["tasks"]
+name = "state"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["task_state_read"]
+
+[[call]]
+id = "tasks.run_alone"
+capability = ["TSK-2"]
+surfaces = ["tasks"]
+name = "run_alone"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first call: AlreadyInTargetState. After a first call that wrote nothing: Applied."
+codes = ["task_command"]
+
+[[call]]
+id = "tasks.share_again"
+capability = ["TSK-3"]
+surfaces = ["tasks"]
+name = "share_again"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first call: AlreadyInTargetState. After a first call that wrote nothing: Applied."
+codes = ["task_command"]
 
 [[call]]
 id = "limits.set_max_open"
@@ -345,5 +382,5 @@ surfaces = ["ops"]
 name = "web_ui"
 family = "value"
 blocking = true
-inputs = [{ name = "allow_commands", type = "bool" }, { name = "trace_link", type = "TraceLink", default = "the page shows the trace id as text" }, { name = "style_sheet_url", type = "text", default = "no style sheet of the app" }]
+inputs = [{ name = "access", type = "WebAccess" }, { name = "allow_commands", type = "bool" }, { name = "trace_link", type = "TraceLink", default = "the page shows the trace id as text" }, { name = "style_sheet_url", type = "text", default = "no style sheet of the app" }]
 returns = "the monitoring web UI: an ASGI app (Python), a request handler (Rust and TypeScript)"

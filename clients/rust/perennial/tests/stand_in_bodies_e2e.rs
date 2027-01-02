@@ -341,7 +341,7 @@ async fn a_stand_in_of_a_task_runs_in_place_of_its_body_in_an_inline_step() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stand_in_whose_output_panics_at_its_encode_ends_its_attempt_as_an_unhandled_exception() {
+async fn a_stand_in_whose_output_panics_at_its_encode_ends_its_attempt_as_a_raised_encode() {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions(),
@@ -355,10 +355,17 @@ async fn a_stand_in_whose_output_panics_at_its_encode_ends_its_attempt_as_an_unh
                 .run_until_idle(50)
                 .await
                 .expect("the panic of an encode is an end of its attempt, not of the engine");
+            // The encode of the output is not the stand-in: it has the code and the text of the Python and TypeScript
+            // clients.
             for run in [&run, &blocking_run] {
                 let end = format!("{:?}", runtime.app().wait(run, Duration::ZERO).await);
-                assert!(end.contains("UnhandledException"), "{end}");
-                assert!(end.contains("the receipt has a negative number"), "{end}");
+                assert!(end.contains("ResultEncodeRaised"), "{end}");
+                assert!(
+                    end.contains(
+                        "the encode of the returned value raised the receipt has a negative number"
+                    ),
+                    "{end}"
+                );
             }
             Ok(())
         },

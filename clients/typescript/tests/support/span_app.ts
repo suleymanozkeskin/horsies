@@ -18,6 +18,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "perennial-engine";
 
 const NumberValue = h.object({ n: h.int() });
@@ -111,7 +112,7 @@ const chainGraph = defineGraph({
   input: NumberValue,
   output: NumberValue,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
 });
 
@@ -121,7 +122,7 @@ const graphUnderDurable = defineDurableFunction({
   input: NumberValue,
   output: NumberValue,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   otherTargets: [chainGraph],
 });

@@ -15,9 +15,10 @@ use opentelemetry::trace::{
 };
 use perennial::{
     AllOf, Attempt, AttemptStop, CallerConnection, CallerStatementError, Client, Config, Database,
-    Definitions, DurableFunction, DurableFunctionSpec, Execution, FeedPosition, FeedStart, Graph,
-    GraphBuilder, GraphEnd, GraphSpec, NoError, Once, OutputPosition, PerennialDefect, Retention,
-    Retry, RunStop, Signal, Task, TaskRunId, TaskSpec, WorkflowContext, WorkflowRunId,
+    Definitions, DriverFailureCause, DurableFunction, DurableFunctionSpec, Execution, FeedPosition,
+    FeedStart, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, Once, OutputPosition,
+    PerennialDefect, Retention, Retry, RunStop, Signal, SqlState, Task, TaskRunId, TaskSpec,
+    WorkflowContext, WorkflowRunId,
 };
 
 const NUDGE: Signal<String, std::convert::Infallible> = Signal::new("nudge", 10);
@@ -88,6 +89,7 @@ fn client() -> Client {
     )
     .expect("a client that never connects")
     .with_give_up_after(Duration::ZERO)
+    .expect("a whole bound")
 }
 
 /// The debug text of the answer of `call`, or the text of the panic that ended it.
@@ -152,7 +154,9 @@ impl NoConnection {
             "a refused call ran another statement"
         );
         CallerStatementError {
-            sqlstate: "22012".to_owned(),
+            cause: DriverFailureCause::RefusedByDatabase {
+                sqlstate: SqlState::parse("22012").expect("a SQLSTATE"),
+            },
             message: "division by zero".to_owned(),
         }
     }

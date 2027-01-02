@@ -30,6 +30,7 @@ from perennial._app import (
     check,
 )
 from perennial._blocking import Perennial
+from perennial._catalog.catalog import DEPLOY_CODES_THAT_MAY_CLEAR
 from perennial._definitions import Definitions
 from perennial._outcomes import Err, LiveCheckReport, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from perennial._reasons import DeployError, PerennialDefect, InvalidCall, TransientError
@@ -38,7 +39,8 @@ from perennial.core.bridge_dict import BridgeDict
 from perennial.core.compile import compile_database_config, decode_config_problems
 from perennial.core.settings import app_locator_of_the_worker_command
 from perennial.core.wire_fields import required_field
-from perennial.core.worker import load_app_object
+from perennial.core.worker import AppRefused, LoadedApp, LoadedObject, NoCreateResult, app_of, load_app_object
+from perennial.core.worker.stop_signals import end_at_sigterm_until_serve
 from perennial.core.docs_fetcher import (
     DEFAULT_OUTPUT_DIR,
     DocsFetchError,
@@ -62,6 +64,7 @@ EXIT_OK: Final[int] = _core.check_exit_code_named('PASSED')
 EXIT_FINDINGS: Final[int] = _core.check_exit_code_named('FINDINGS')
 EXIT_PROBLEMS: Final[int] = _core.check_exit_code_named('PROBLEMS')
 EXIT_DEPLOYMENT_PROBLEM: Final[int] = _core.check_exit_code_named('DEPLOYMENT_PROBLEM')
+EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR: Final[int] = _core.check_exit_code_named('DEPLOYMENT_PROBLEM_MAY_CLEAR')
 EXIT_TRANSIENT: Final[int] = _core.check_exit_code_named('TRANSIENT')
 EXIT_USAGE_INVALID: Final[int] = _core.check_exit_code_named('USAGE_INVALID')
 """The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code. The statuses above
@@ -215,16 +218,29 @@ def _write_crash(name: str, error: Exception) -> None:
 
 def _cmd_check(locator: str, *, live: bool) -> int:
     try:
-        obj = load_app_object(locator)
+        loaded = app_of(load_app_object(locator))
     except BaseException as exc:
         _write_import_error(exc)
         return EXIT_IMPORT_ERROR
 
     try:
-        return _check_of_app(obj, live=live)
+        return _check_of_loaded(loaded, live=live)
     except Exception as crash:
         _write_crash('CHECK_CRASHED', crash)
         return EXIT_CHECK_CRASHED
+
+
+def _check_of_loaded(loaded: LoadedApp, *, live: bool) -> int:
+    match loaded:
+        case LoadedObject(value=obj):
+            return _check_of_app(obj, live=live)
+        case AppRefused(refusal=refusal):
+            return _report_static_check(Err(refusal), None)
+        case NoCreateResult() as wrong:
+            sys.stderr.write(f'{wrong.text}\n')
+            return EXIT_USAGE_INVALID
+        case _:
+            assert_never(loaded)
 
 
 def _with_config_findings(
@@ -304,16 +320,30 @@ def _cmd_worker(locator: str) -> int:
 def _import_and_serve(locator: str) -> int:
     """Imports the app of the locator, runs its worker to its end, and gives the exit status as `WorkerExitCode` names it."""
     try:
-        obj = load_app_object(locator)
+        loaded = app_of(load_app_object(locator))
     except BaseException as exc:
         _write_import_error(exc)
         return WORKER_EXIT_MODULE_IMPORT_FAILED
 
     try:
-        return _serve_app(obj)
+        return _serve_loaded(loaded)
     except Exception as crash:
         _write_crash('WORKER_DEFECT', crash)
         return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
+
+
+def _serve_loaded(loaded: LoadedApp) -> int:
+    match loaded:
+        case LoadedObject(value=obj):
+            return _serve_app(obj)
+        case AppRefused(refusal=refusal):
+            _exit_of_a_check = _report_static_check(Err(refusal), None)
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
+        case NoCreateResult() as wrong:
+            sys.stderr.write(f'{wrong.text}\n')
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
+        case _:
+            assert_never(loaded)
 
 
 # SAFETY: `obj` is what the locator of the user names, of any type: the function checks its class and refuses another one.
@@ -340,15 +370,21 @@ def _serve_app(obj: object) -> int:
             return _worker_exit_of_refusal(reason)
 
 
+_DEPLOY_CODES_THAT_MAY_CLEAR: Final[frozenset[str]] = frozenset(code.value for code in DEPLOY_CODES_THAT_MAY_CLEAR)
+"""The deployment codes whose cause can pass with no change of the deployment, as the core decides them."""
+
+
 def _worker_exit_of_refusal(reason: InvalidCall | DeployError | TransientError) -> int:
     """The exit status of `perennial worker` for the refusal of `serve`, as `WorkerExitCode` names it. Writes the
     refusal to stderr."""
     match reason:
         case TransientError():
             sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
-            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE]
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.TRANSIENT_ERROR]
         case DeployError():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
+            if reason.code.value in _DEPLOY_CODES_THAT_MAY_CLEAR:
+                return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR]
             return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM]
         case InvalidCall():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
@@ -366,10 +402,24 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
         sys.stderr.write(f'invalid installation UUID: {current_text!r}\n')
         return EXIT_USAGE_INVALID
     try:
-        obj = load_app_object(locator)
+        loaded = app_of(load_app_object(locator))
     except BaseException as exc:
         _write_import_error(exc)
         return EXIT_IMPORT_ERROR
+    match loaded:
+        case LoadedObject(value=obj):
+            return _reset_installation_of(obj, current_uuid)
+        case AppRefused(refusal=refusal):
+            return _report_static_check(Err(refusal), None)
+        case NoCreateResult() as wrong:
+            sys.stderr.write(f'{wrong.text}\n')
+            return EXIT_USAGE_INVALID
+        case _:
+            assert_never(loaded)
+
+
+# SAFETY: `obj` is what the locator of the user names, of any type: the function checks its class and refuses another one.
+def _reset_installation_of(obj: object, current_uuid: uuid.UUID) -> int:
     if not isinstance(obj, (AsyncPerennial, Perennial)):
         sys.stderr.write(f'installation reset requires AsyncPerennial or Perennial app, got {type(obj).__name__}\n')
         return EXIT_USAGE_INVALID
@@ -394,6 +444,8 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
             code = out.get('code')
             if code is not None:
                 sys.stderr.write(f'installation reset refused ({code}): {message}\n')
+                if code in _DEPLOY_CODES_THAT_MAY_CLEAR:
+                    return EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR
                 return EXIT_DEPLOYMENT_PROBLEM
             sys.stderr.write(f'installation reset failed: {message}\n')
             return EXIT_TRANSIENT
@@ -446,16 +498,16 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest='command', required=True)
 
     p_worker = sub.add_parser('worker', help='run a worker process for an app')
-    p_worker.add_argument('app', help='Python locator (module:attr)')
+    p_worker.add_argument('app', help='module:attr of an app, or of a function that returns the result of create')
 
     p_check = sub.add_parser('check', help='run static or live checks on an app')
-    p_check.add_argument('app', help='Python locator (module:attr)')
+    p_check.add_argument('app', help='module:attr of an app, or of a function that returns the result of create')
     p_check.add_argument('--live', action='store_true', help='run live database checks')
 
     p_inst = sub.add_parser('installation', help='installation management commands')
     inst_sub = p_inst.add_subparsers(dest='inst_command', required=True)
     p_reset = inst_sub.add_parser('reset', help='reset installation id after restoring a database copy')
-    p_reset.add_argument('app', help='Python locator (module:attr)')
+    p_reset.add_argument('app', help='module:attr of an app, or of a function that returns the result of create')
     p_reset.add_argument('--current', required=True, help='current installation UUID')
 
     p_skills = sub.add_parser('skills', help='manage the Perennial agent skill folder')
@@ -527,6 +579,7 @@ def _end_of_check(exit_status: int) -> NoReturn:
 
 def run_command() -> NoReturn:
     """The `perennial` command: `main`, then the end of the process."""
+    end_at_sigterm_until_serve()
     exit_status = main()
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         _end_of_check(exit_status)

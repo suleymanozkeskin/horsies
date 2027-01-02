@@ -117,9 +117,7 @@ fn hostname_str() -> String {
 }
 
 fn current_ppid() -> u32 {
-    // SAFETY: getppid has no preconditions and always succeeds on POSIX.
-    let raw = unsafe { libc::getppid() };
-    u32::try_from(raw).unwrap_or(0)
+    std::os::unix::process::parent_id()
 }
 
 fn task_id_uuid(id: &TaskRunId) -> String {
@@ -1013,7 +1011,7 @@ fn build_config(
 
     if let Some(profile) = worker_profile {
         let drain = if is_default_bounds {
-            Duration::from_secs(300)
+            Duration::from_secs(25)
         } else {
             Duration::from_secs(10)
         };
@@ -1040,12 +1038,12 @@ fn build_config(
                 Duration::from_millis(1_000)
             })
             .self_stop_after(if is_default_bounds {
-                Duration::from_millis(150_000)
+                Duration::from_millis(120_000)
             } else {
                 Duration::from_millis(25_000)
             })
             .liveness_margin(if is_default_bounds {
-                Duration::from_millis(10_000)
+                Duration::from_millis(30_000)
             } else {
                 Duration::from_millis(1_000)
             })

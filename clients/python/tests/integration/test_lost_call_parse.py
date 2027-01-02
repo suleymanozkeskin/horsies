@@ -63,7 +63,7 @@ async def _refuses(attempt: perennial.AsyncAttempt, text: str) -> perennial.Task
     version=3,
     execution=perennial.Execution.SHARED,
     queue=Q,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     signals=(_Approve,),
 )
@@ -77,7 +77,7 @@ async def _flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.Workfl
     version=2,
     execution=perennial.Execution.SHARED,
     queue=Q,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     check_inputs=(1,),
 )

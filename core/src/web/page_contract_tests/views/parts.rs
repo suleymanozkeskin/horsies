@@ -4,7 +4,6 @@
 use chrono::{DateTime, Utc};
 
 use super::{at_second, run_id};
-use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::web::ops_routes::RunKindView;
 use crate::web::run_parts::{
     delivery_text, EndHookOutcomeView, EndHookView, OpenWaitView, PublishedValueView,
@@ -12,8 +11,9 @@ use crate::web::run_parts::{
 };
 use crate::web::time_text::RunIdView;
 use crate::web::view::step_kind_text;
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
-use crate::workflow_engine::signals::SignalDelivery;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_store::broker::workflow_reads::WorkflowStepKind;
+use perennial_core_store::workflow_engine::signals::SignalDelivery;
 
 fn published(name: &str, publish_count: i32, value: ShownValueView) -> PublishedValueView {
     PublishedValueView {
@@ -33,6 +33,7 @@ pub(super) fn published_values() -> Vec<PublishedValueView> {
             3,
             ShownValueView::TooLargeToShow { bytes: 91_250 },
         ),
+        published("score", 1, ShownValueView::Removed),
         published("sealed_note", 1, ShownValueView::Unreadable),
         published(
             "stage",

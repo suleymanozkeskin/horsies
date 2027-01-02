@@ -198,7 +198,7 @@ def program() -> Program:
         return perennial.Ok(OriginOut(label=value.label, origin=value.origin, root_origin=value.root_origin))
 
     @perennial.graph(
-        'surface_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
+        'surface_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(Label(label='check'),)
     )
     def surface_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[OriginOut]:
         node = g.task(
@@ -208,13 +208,13 @@ def program() -> Program:
         )
         return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @perennial.durable_function('surface_quick', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('surface_quick', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def surface_quick(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_versioned', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'surface_versioned', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def surface_versioned_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
@@ -225,7 +225,7 @@ def program() -> Program:
         return perennial.Ok(Versioned(label=value.label, version=1))
 
     @perennial.durable_function(
-        'surface_versioned', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
+        'surface_versioned', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,)
     )
     async def surface_versioned_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
@@ -235,13 +235,13 @@ def program() -> Program:
                 raise RuntimeError(f'{value.label}: no Go within the window')
         return perennial.Ok(Versioned(label=value.label, version=2))
 
-    @perennial.durable_function('surface_quarantine', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('surface_quarantine', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def surface_quarantine(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         raise RuntimeError(f'surface_quarantine {value.label}: deliberate fault')
 
     @perennial.durable_function(
-        'surface_publisher', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,), published=(PUB,)
+        'surface_publisher', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,), published=(PUB,)
     )
     async def surface_publisher(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.publish(PUB, 'one')
@@ -257,7 +257,7 @@ def program() -> Program:
         'surface_flow',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(surface_echo, surface_graph, surface_versioned_1, surface_versioned_2),
     )
     async def surface_flow(ctx: perennial.AsyncWorkflowContext, value: FlowInput) -> perennial.WorkflowResult[FlowOut]:
@@ -358,7 +358,7 @@ def program() -> Program:
         'surface_admin_flow',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(surface_quarantine, surface_versioned_1, surface_versioned_2),
     )
     async def surface_admin_flow(ctx: perennial.AsyncWorkflowContext, value: AdminInput) -> perennial.WorkflowResult[AdminOut]:

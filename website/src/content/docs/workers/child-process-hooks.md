@@ -16,7 +16,7 @@ tags: [workers, hooks, child process, startup]
 | When | After the child imported the app and before it takes work. |
 | Event loop | An `async def` hook runs on the event loop of the child, the loop of its `async def` bodies. So an async client that the hook builds belongs to that loop. A `def` hook runs on a thread. |
 | Bound | `max_duration` (required). A hook that passes it fails. |
-| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `perennial worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. A hook that fails only in the handler child does not stop the worker: that child stays down until the worker restarts, and the events for the handlers are dropped. |
+| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `perennial worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 9 (`DEPLOYMENT_PROBLEM_MAY_CLEAR`), so its supervisor starts it again. A hook that fails in a replacement child stops a running worker with the same line and exit code. A hook that fails only in the handler child does not stop the worker: that child stays down until the worker restarts, and the events for the handlers are dropped. |
 
 There is no hook for the end of a child. A child that stops in order runs its `atexit` handlers and flushes its standard streams, for at most 10 seconds. A child that the worker kills does neither.
 

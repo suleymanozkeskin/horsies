@@ -1,6 +1,6 @@
 // The nightly reconciliation graph: one node per ledger account, built from the input.
 
-import { AllOf, defineGraph, Duration, implement, outcomesOf, QuorumOf, Retention } from "perennial-engine";
+import { AllOf, defineGraph, Duration, implement, outcomesOf, QuorumOf, Retention, RunDeadline } from "perennial-engine";
 
 import { PER_TENANT_RECONCILE, ReconcileInput, ReconcileSummary, WORKFLOWS } from "../shared";
 import { finalizeReconciliation, verifyLedgerRow } from "../tasks/reconcile";
@@ -14,7 +14,7 @@ export const nightlyReconcile = defineGraph({
   input: ReconcileInput,
   output: ReconcileSummary,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(4),
+  deadline: RunDeadline.after(Duration.hours(4)),
   queue: WORKFLOWS,
   retention: Retention.days(30),
   runLimit: PER_TENANT_RECONCILE.perKey({ field: "tenantId" }),

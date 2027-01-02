@@ -14,7 +14,7 @@ A `SchedulePattern` says when a schedule fires. The pattern is read in the time 
 
 | Constructor | Fires | Bounds |
 |-------------|-------|--------|
-| `SchedulePattern.interval(every)` | Every `every`. | `every` is a `timedelta` of at least 1 second, in whole seconds. A part of a second is refused with `DURATION_NOT_WHOLE_SECONDS`. No maximum. |
+| `SchedulePattern.interval(every)` | Every `every`. | `every` is a `timedelta` of at least 1 second, in whole seconds. A part of a second is refused with `DURATION_NOT_WHOLE_SECONDS` at `perennial check` and `create`, and with `TEXT_FORM_MALFORMED` by `schedules.create`, `schedules.change` and `fire_times`. No maximum. |
 | `SchedulePattern.hourly(minute=, second=0)` | Once an hour. | `minute` 0 to 59. `second` 0 to 59. |
 | `SchedulePattern.daily(hour=, minute=)` | Once a day. | `hour` 0 to 23. `minute` 0 to 59. |
 | `SchedulePattern.weekly(days=, hour=, minute=)` | On each listed weekday. | `days` is a non-empty `frozenset[Weekday]`. |
@@ -51,7 +51,7 @@ A pattern fires at a local time of its time zone. The time zone is an IANA name 
 
 A schedule that must fire every day takes a local time outside the hour of the change in its zone, or the pattern `interval`. The example below shows both rows for 02:30 in `Europe/Berlin`: there is no fire time on 2027-03-28, and one fire time on 2027-10-31.
 
-An `interval` pattern counts from the first registration of the schedule, or from the last change of its pattern or time zone. A restart of a worker does not move the fire times. See [Change of a Definition](/perennial/scheduling/scheduler-overview/#change-of-a-definition).
+An `interval` pattern counts from the first registration of the schedule, from the last change of its pattern or time zone, or from the deploy that lists a removed code schedule again. A restart of a worker does not move the fire times. See [Change of a Definition](/perennial/scheduling/scheduler-overview/#change-of-a-definition).
 
 ## Preview Fire Times
 

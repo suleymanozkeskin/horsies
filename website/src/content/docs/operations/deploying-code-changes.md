@@ -2,7 +2,7 @@
 title: Deploying Code Changes
 section: shared
 summary: What perennial check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain.
-related: [upgrading-the-release-line, deployment-topology, ../workers/heartbeats-recovery, ../configuration/app-config]
+related: [rolling-deploys, upgrading-the-release-line, deployment-topology, ../workers/heartbeats-recovery, ../configuration/app-config]
 tags: [operations, deploy, rolling deploy, check, versions, stored types, rename, drain]
 ---
 
@@ -17,8 +17,8 @@ Open runs hold data that the old code wrote: task inputs, durable-function recor
 | Check the definitions (CI) | `perennial check <module:app>` | `perennial check ./setup.ts` | `<binary> check` |
 | Check against the database | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
 | The live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
-| Declare a patch | `Patch("name")` | `Patch("name")` | `Patch::new("name")` |
-| Branch on a patch | `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
+| Declare a patch | `Patch("name")`, listed in `patches=` | `Patch("name")`, listed in `patches` | `Patch::new("name")`, listed with `.patch(PATCH)` |
+| Branch on a patch | `await ctx.patch_applies(patch)`; in a `def` body `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
 | Move an open run to another version | `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` |
 | Replay the open runs | `app.ops.replay_test(max_runs=)` | `app.ops.replayTest({ maxRuns })` | `app.ops().replay_test(max_runs)` |
 | Drain a worker | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
@@ -56,11 +56,15 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `HELD_CALLS_REFUSED` | FINDING | `<n> held calls were refused at their apply in the last <m> minutes, and their runs were not made: <code> <count>, ...`. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
+| `TASK_RUNS_ALONE` | FINDING | `it crashed its child process in run <id>, so each of its runs runs alone since <time>`, or the operator and the reason. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `APP_DATABASE_RELAY_WITHOUT_LISTEN` | FINDING | A relay of an app database on a live worker polls, because it has no `LISTEN` now: it was never set up, or its connection was lost. The finding says since when. The worker tries it again. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
 | `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/#isolation-level). |
 | `VALUE_COMPRESSION_WITHOUT_LZ4` | FINDING | Long stored values are compressed with pglz and not with lz4. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
+| `STATEMENT_TIMEOUT_OFF` | FINDING | The client goes through a transaction pooler, and `statement_timeout` is 0. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
+| `POOLED_SESSION_LACKS_PLANNER_SETTINGS` | FINDING | The client goes through a transaction pooler, and its sessions lack a planner setting of Perennial. See [PgBouncer Troubleshooting](/perennial/troubleshooting/pgbouncer/#the-entry-of-perennial). |
+| `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` | FINDING | A URL of the app names a server that is not local, and its `sslmode` is below `verify-full` without `channel_binding=require`: a machine in the network path can take the place of the server. See [TLS](/perennial/configuration/database-tls-and-rights/#tls). |
 | `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
@@ -86,7 +90,7 @@ The command exits with 8 when it prints a problem and with 7 when it prints find
 
 The live check judges the newest 100 stored values of each owner: the results of each task, the results of each workflow version, the outcomes of each step of a durable function, and the open runs of each graph version that have a pending child. The codec check decodes the newest 100 task results.
 
-The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
+The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. With a `pool_timeout_seconds` above 30, this time is half of that setting. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
 
 ```text
 the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
@@ -140,8 +144,8 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `perennial check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
-3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
-4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
+3. For a change that is safe inside one version, declare a `Patch("name")`, list it in `patches=` of the durable function (TypeScript: `patches`, Rust: `.patch(PATCH)`), and branch on `await ctx.patch_applies(patch)`. A patch that the function does not list is the problem `PATCH_NOT_DECLARED`, and `perennial check` exits with 8. The call is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
+4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open durable-function runs (active or paused) on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step, and it does not test graph runs. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
@@ -150,8 +154,8 @@ Each worker writes its definitions to the database when it starts: the queue, th
 1. In CI: `perennial check app:app`.
 2. Before the deploy: `perennial check app:app --live` against the database. Fix each problem.
 3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/perennial/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
-4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
-5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
+4. Stop each worker of the old build with its deploy tool, which sends `SIGTERM`. The worker stops claiming, finishes its running work and exits. `app.ops.drain_worker(worker_id, reason=)` does the same from another process, but a tool that always restarts then starts the old build again. [Rolling Deploys](/perennial/operations/rolling-deploys/) has the settings for Kamal, Docker, Kubernetes and systemd. A worker that is killed without a drain fails its running attempts, unless their retry policy names `PROCESS_LOSS_CODES`: see [Deploy without Failed Attempts](/perennial/tasks/retry-policy/#deploy-without-failed-attempts). See also [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
+5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends, starts, `signal_or_start` calls and reruns answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits, signals and the other operator calls work.
 
 ## Next Steps
 

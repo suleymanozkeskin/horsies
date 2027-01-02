@@ -40,6 +40,10 @@ TS_UNIT_EXEC_TIMEOUT_S: Final = 300
 TS_BUN_TEST_TIMEOUT_MS: Final = 600_000
 """The time that `bun test` gives one test (its default is 5 s: a test of a call that waits for `give_up_after` needs more). Below
 the 1800 s of a whole entry."""
+TS_BUN_PRELOADS: Final[Mapping[str, str]] = {
+    'tests/e2e/spec_programs_live.test.ts': './tests/support/spec_programs_preload.ts',
+}
+"""The test files that Bun runs only behind a preload: it lets the programs of ``spec/programs`` find the client."""
 HARNESS_EXEC_TIMEOUT_S: Final = 2400
 PYTEST_EXIT_TESTS_FAILED: Final = 1
 """The exit code of a pytest run that ran its tests and had at least one failure (2 to 5 name other ends)."""
@@ -337,6 +341,12 @@ def _classify_cargo_output(returncode: int, output: str) -> tuple[Verdict, str]:
     return Verdict.SETUP_FAILED, f'cargo exited {returncode}: {_tail(output)}'
 
 
+def _printed_before(exc: OSError | subprocess.TimeoutExpired) -> str:
+    """What a test had printed when its time limit ended it. On POSIX `subprocess` gives these parts as bytes."""
+    parts = (exc.stdout, exc.stderr) if isinstance(exc, subprocess.TimeoutExpired) else ()
+    return '\n'.join(part.decode('utf-8', 'replace') if isinstance(part, bytes) else part for part in parts if part)
+
+
 def _run_pytest_entry(
     repo_root: Path,
     entry: ManifestEntry,
@@ -364,8 +374,10 @@ def _run_pytest_entry(
             timeout=PYTEST_EXEC_TIMEOUT_S,
             check=False,
         )
-        verdict, detail = _classify_pytest_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+        output = proc.stdout + '\n' + proc.stderr
+        verdict, detail = _classify_pytest_output(proc.returncode, output)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        output = _printed_before(exc)
         verdict = Verdict.SETUP_FAILED
         detail = f'pytest failed to finish: {exc}'
     elapsed = time.monotonic() - started
@@ -380,6 +392,7 @@ def _run_pytest_entry(
         verdict=verdict,
         duration_s=round(elapsed, 3),
         detail=detail,
+        output=output,
     )
 
 
@@ -412,8 +425,10 @@ def _run_cargo_entry(
             timeout=CARGO_EXEC_TIMEOUT_S,
             check=False,
         )
-        verdict, detail = _classify_cargo_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+        output = proc.stdout + '\n' + proc.stderr
+        verdict, detail = _classify_cargo_output(proc.returncode, output)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        output = _printed_before(exc)
         verdict = Verdict.SETUP_FAILED
         detail = f'cargo test failed to finish: {exc}'
     elapsed = time.monotonic() - started
@@ -428,6 +443,7 @@ def _run_cargo_entry(
         verdict=verdict,
         duration_s=round(elapsed, 3),
         detail=detail,
+        output=output,
     )
 
 
@@ -437,7 +453,9 @@ def _ts_test_command(runtime: str, ts_rel: str, title: str) -> list[str]:
     name = rf'(?:^| ){ts_title_pattern(title)}(?: \[[^\]]*\])?$'
     match runtime:
         case 'bun':
-            return ['bun', 'test', ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
+            preload = TS_BUN_PRELOADS.get(ts_rel)
+            before = [] if preload is None else ['--preload', preload]
+            return ['bun', 'test', *before, ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
         case 'node':
             return [
                 'node',
@@ -468,6 +486,7 @@ def _run_ts_entry(
     if runtime == 'node' and TS_BUN_TEST_IMPORT in (repo_root / rel_file).read_text(encoding='utf-8'):
         verdict = Verdict.NOT_EXERCISED
         detail = f'{label}: the file imports bun:test, which Node cannot run'
+        output = ''
     else:
         try:
             proc = subprocess.run(
@@ -479,14 +498,16 @@ def _run_ts_entry(
                 timeout=timeout_s,
                 check=False,
             )
+            output = proc.stdout + '\n' + proc.stderr
             verdict, detail = _classify_ts_output(
                 proc.returncode,
-                proc.stdout + '\n' + proc.stderr,
+                output,
                 runtime=runtime,
                 expected_title=title,
                 label=label,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
+            output = _printed_before(exc)
             verdict = Verdict.SETUP_FAILED
             detail = f'{label} failed to finish: {exc}'
     return EntryResult(
@@ -499,6 +520,7 @@ def _run_ts_entry(
         verdict=verdict,
         duration_s=round(time.monotonic() - started, 3),
         detail=detail,
+        output=output,
     )
 
 
@@ -634,19 +656,18 @@ def _run_harness_rows_batch(
             'worker-oom',
             'client-direct',
             'web-python',
-            'metrics-python',
         ]
         if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
             build_services.append('worker')
         if (dist_dir / 'rust' / 'perennial-fault-rust').is_file():
             build_services.append('worker-rust')
             create_services.extend(
-                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust', 'metrics-rust'],
+                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust'],
             )
         if (dist_dir / 'ts' / 'perennial.linux-x64-gnu.node').is_file():
             build_services.append('worker-ts')
             create_services.extend(
-                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts', 'metrics-ts'],
+                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts'],
             )
 
         if build_services:

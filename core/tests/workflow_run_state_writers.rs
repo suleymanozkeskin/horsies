@@ -7,7 +7,7 @@
 //! 2. owe the notice `run_change` (`perennial_owe_run_change(run_id)`, or a Rust
 //!    call that runs it) in the same function.
 //!
-//! The scan covers the baseline functions in `core/baseline/*.sql` (one unit per
+//! The scan covers the baseline functions in `core/store/baseline/*.sql` (one unit per
 //! function; one statement per `;`) and the production functions of
 //! `core/src/` (one unit per `fn`, the statement texts and the called names of
 //! its body). A new writer that forgets either part fails here.
@@ -23,7 +23,8 @@ use std::str::FromStr;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::production_sources::{attribute_at, item_end, production_sources, ProductionSource};
+use crate::core_crates::production_sources_of_the_core;
+use crate::production_sources::{attribute_at, item_end, ProductionSource};
 
 /// The source file of the one writer that composes its statement from parts.
 const COMPOSED_WRITER_FILE: &str = "workflow_engine/lifecycle/transitions.rs";
@@ -139,11 +140,11 @@ fn collect(stream: TokenStream, file: &str, unit: &mut Unit, units: &mut Vec<Uni
     }
 }
 
-/// The production units of every file of the module tree under `src_dir`, one extra unit
-/// per file for what lies outside any function.
-fn production_units(src_dir: &Path) -> Vec<(String, Unit)> {
+/// The production units of every file of `sources`, one extra unit per file for what lies
+/// outside any function.
+fn production_units(sources: Vec<ProductionSource>) -> Vec<(String, Unit)> {
     let mut all = Vec::new();
-    for ProductionSource { relative, tokens } in production_sources(src_dir) {
+    for ProductionSource { relative, tokens } in sources {
         let mut outside = Unit::new(format!("{relative}::(outside functions)"));
         let mut units = Vec::new();
         collect(tokens, &relative, &mut outside, &mut units);
@@ -254,7 +255,7 @@ fn judge_rust(units: &[(String, Unit)]) -> Findings {
 
 fn baseline_files(baseline_dir: &Path) -> Vec<(String, String)> {
     let mut paths: Vec<PathBuf> = fs::read_dir(baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
         .collect();
@@ -277,9 +278,9 @@ fn baseline_files(baseline_dir: &Path) -> Vec<(String, String)> {
 
 #[test]
 fn every_statement_that_sets_the_state_of_a_workflow_run_raises_the_counter_and_owes_the_notice() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline = judge_baseline(&baseline_files(&manifest.join("baseline")));
-    let rust = judge_rust(&production_units(&manifest.join("src")));
+    let manifest = crate::core_crates::core_folder();
+    let baseline = judge_baseline(&baseline_files(&manifest.join("store/baseline")));
+    let rust = judge_rust(&production_units(production_sources_of_the_core()));
     assert!(
         baseline.writers.len() >= 6,
         "the scan found {} baseline writers: {:?}",

@@ -979,7 +979,7 @@ describe("ADP-24 the feature surface", () => {
 
 const REPOLL_SLICE_MS = 1_000;
 /** The time between two reads of a `waitChange` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
- * core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice. */
+ * core/store/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice. */
 
 const WAIT_BEGINS_MS = 100;
 /** Engine tuning: the pause between the call of `waitChange` and the signal, so that the wait has read the run at its

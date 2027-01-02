@@ -9,7 +9,7 @@ use perennial::{
     SignalDelivery, SignalOutcome, StartOutcome, WorkerId, WorkflowRunEvent,
 };
 use perennial_e2e::harness::{
-    Scenario, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
+    Scenario, WorkerRef, live_worker_id, producer, try_wait_until, wait_until, when_range_open,
 };
 use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use perennial_e2e::invariants::{
@@ -19,7 +19,7 @@ use perennial_e2e::ledger;
 use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use perennial_e2e::programs::fleet_churn::{
     self as program, ChurnIn, ChurnOut, ChurnRef, FLEET_SIGNAL, FleetSignal, RUNS,
-    STEP_LIMIT_MAX_OPEN, STEP_LIMIT_NAME, STEP_QUEUE_CAP, STEPS_PER_RUN,
+    STEP_LIMIT_MAX_OPEN, STEP_LIMIT_NAME, STEP_QUEUE_CAP, STEP_TASK_NAME, STEPS_PER_RUN,
 };
 use perennial_e2e::selection::{Mode, Program, Selection};
 
@@ -63,8 +63,43 @@ async fn active_counts(url: &str) -> BTreeMap<String, usize> {
     counts
 }
 
-async fn wait_active_on(url: &str, pids: &BTreeSet<u32>, what: &str) {
-    wait_until(
+/// What a failed wait for a step in the processes `pids` of a worker needs for
+/// its cause. The health report has each worker with its state, its last beat,
+/// its seats by kind, and its child processes with their pid and kind.
+async fn fleet_facts(app: &Client, url: &str, pids: &BTreeSet<u32>) -> String {
+    let applied: BTreeSet<String> = ledger::effects(url)
+        .await
+        .expect("effects read")
+        .into_iter()
+        .filter(|item| item.effect == "step")
+        .map(|item| item.key)
+        .collect();
+    let starts = invariants::ledger_starts(url, Some("step")).await;
+    let started: BTreeSet<&String> = starts.iter().map(|start| &start.key).collect();
+    let active: Vec<String> = starts
+        .iter()
+        .filter(|start| !applied.contains(&start.key))
+        .map(|start| {
+            format!(
+                "{} attempt {} in pid {}",
+                start.key, start.attempt, start.pid
+            )
+        })
+        .collect();
+    format!(
+        "the worker and its children: {pids:?}\n{} steps never started; started and without an \
+         effect: {active:?}\nplacement of the step task: {:?}\n{:#?}",
+        RUNS * STEPS_PER_RUN as usize - started.len(),
+        app.tasks().state(STEP_TASK_NAME).await,
+        app.ops().health().await,
+    )
+}
+
+/// Waits until a process of `pids` runs a step. The queue has more places than
+/// the other workers have seats for the steps, so a live worker gets one while
+/// steps wait.
+async fn wait_active_on(app: &Client, url: &str, pids: &BTreeSet<u32>, what: &str) {
+    let found = try_wait_until(
         async || {
             let applied: BTreeSet<String> = ledger::effects(url)
                 .await
@@ -80,9 +115,12 @@ async fn wait_active_on(url: &str, pids: &BTreeSet<u32>, what: &str) {
                 .then_some(())
         },
         STEP_BOUND,
-        what,
     )
     .await;
+    if found.is_none() {
+        let facts = fleet_facts(app, url, pids).await;
+        panic!("{what}: not reached within {STEP_BOUND:?}\n{facts}");
+    }
 }
 
 async fn wait_recovered(url: &str, victim_pids: &BTreeSet<u32>, what: &str) {
@@ -255,7 +293,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
 
     // Round 1: kill one mixed worker that holds a running step body.
     let victim_pids1 = tree_pids(&mut scenario, mixed1);
-    wait_active_on(&url, &victim_pids1, "mixed1 holding a step body").await;
+    wait_active_on(&app, &url, &victim_pids1, "mixed1 holding a step body").await;
     killed_ids.push(ids["mixed1"].clone());
     let _exit = scenario
         .workers
@@ -306,6 +344,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
     };
     let victim_pids2 = tree_pids(&mut scenario, victim);
     wait_active_on(
+        &app,
         &url,
         &victim_pids2,
         &format!("{victim_name} holding a step body"),
@@ -345,6 +384,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
     // Round 3: kill the replacement of the first killed worker.
     let replacement_pids = tree_pids(&mut scenario, replacement1);
     wait_active_on(
+        &app,
         &url,
         &replacement_pids,
         "the first replacement holding a step body",

@@ -14,7 +14,7 @@ from .tasks import process_file, summarize
     "process_batch",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     queue=WORKFLOWS,
     retention=Retention.days(30),
     check_inputs=(

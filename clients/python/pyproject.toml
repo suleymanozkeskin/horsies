@@ -4,11 +4,11 @@ build-backend = "maturin"
 
 [project]
 name = "perennial-engine"
-version = "0.9.0"
+version = "0.10.0"
 description = "Python client of the Perennial task queue and workflow engine"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES"]
 requires-python = ">=3.13"
 authors = [
     { name = "Suleyman Ozkeskin" },
@@ -193,8 +193,8 @@ cache-keys = [
     { file = "bridge/Cargo.toml" },
     { file = "bridge/**/*.rs" },
     { file = "../../core/Cargo.toml" },
-    { file = "../../core/derive/Cargo.toml" },
+    { file = "../../core/*/Cargo.toml" },
     { file = "../../core/**/*.rs" },
-    { file = "../../core/baseline/*.sql" },
+    { file = "../../core/store/baseline/*.sql" },
     { file = "../../core/webui-dist/**/*" },
 ]

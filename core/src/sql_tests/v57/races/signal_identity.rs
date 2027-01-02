@@ -15,10 +15,10 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, LockWait};
 use super::support::{caller_signal, checkout_statement, pid_in, signals_fixture, DURABLE, GO};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::db::IsolationLevel;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::signals::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     PreparedSignal, SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
     SignalSendError,
@@ -166,7 +166,7 @@ trait ExpectRolledBack {
     fn expect_rolled_back(self);
 }
 
-impl ExpectRolledBack for crate::db::RollbackOutcome {
+impl ExpectRolledBack for perennial_core_db::db::RollbackOutcome {
     fn expect_rolled_back(self) {
         match self {
             Self::RolledBack => {}

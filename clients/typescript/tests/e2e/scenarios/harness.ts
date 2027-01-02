@@ -31,6 +31,7 @@ import { withTempDatabase } from "../../support/pg.ts";
 import { captureHistory } from "./history_capture.ts";
 import * as ledger from "./ledger.ts";
 import { DEATH_SPAN_MS } from "./programs/common.ts";
+import { checkThePoolWasUsed, scenarioDatabase } from "./topology.ts";
 
 export const WORKER_BOOT_BOUND = Duration.seconds(60);
 /** How long a fresh worker may take to appear in `ops.health()`: the boot of its child processes on a loaded machine
@@ -77,7 +78,7 @@ export const RECOVERY_BOUND_MS =
 export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
 /** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
  * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
- * `core/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
+ * `core/worker/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
  * kill to attempt end. The bound adds three reaper passes (3 x 30 s) and 30 s of boot allowance. */
 
 export const LOG_TAIL_BYTES = 16_384;
@@ -607,6 +608,7 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
           throw new Error(problems.join("; "));
         }
 
+        await checkThePoolWasUsed(url);
         await captureHistory(url, label);
 
         return ended.value;
@@ -662,7 +664,7 @@ export function producer(
   databaseUrl: string,
   settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
 ): Perennial {
-  const created = Perennial.create(definitions, { database: { url: databaseUrl }, ...settings });
+  const created = Perennial.create(definitions, { database: scenarioDatabase(databaseUrl), ...settings });
 
   assert.equal(created.kind, "OK", `Perennial.create refused: ${JSON.stringify(created)}`);
 

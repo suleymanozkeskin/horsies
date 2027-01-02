@@ -48,15 +48,36 @@ async def wait_all_live(app: perennial.AsyncPerennial, workers: dict[str, Worker
     return {name: await live_worker_id(app, worker.pid) for name, worker in workers.items()}
 
 
+async def fleet_facts(app: perennial.AsyncPerennial, url: str, worker: WorkerProcess) -> str:
+    """What a failed wait for a step on `worker` needs for its cause."""
+    applied = {effect.key for effect in ledger.effects(url) if effect.effect == 'step'}
+    starts = ledger.body_starts(url, 'step')
+    active = [f'{start.key} attempt {start.attempt} in pid {start.pid}' for start in starts if start.key not in applied]
+    state = 'alive' if worker.alive() else f'ended with {worker.process.returncode}'
+    health = await app.ops.health()
+    return '\n'.join([
+        f'{worker.name} (pid {worker.pid}, children {sorted(tree_pids(worker) - {worker.pid})}) is {state}',
+        f'{fc.TOTAL_STEPS - len({start.key for start in starts})} steps never started; started and without an effect: {active}',
+        f'placement of the step task: {await app.tasks.state(fc.STEP_TASK_NAME)}',
+        # Each worker has its last beat, its seats by kind, and its child processes with their pid and kind.
+        *([str(facts) for facts in health.value.workers] if isinstance(health, perennial.Found) else [str(health)]),
+        f'log of {worker.name}: {worker.log_tail()}',
+    ])
+
+
 async def wait_active_on(app: perennial.AsyncPerennial, url: str, worker: WorkerProcess, *, what: str) -> None:
-    """Wait until `worker` has a started step body whose effect is not applied yet."""
+    """Wait until `worker` has a started step body whose effect is not applied yet. The queue has more places than the other
+    workers have seats for the steps, so a live worker gets one while steps wait."""
     async def read() -> bool | None:
         applied = {effect.key for effect in ledger.effects(url) if effect.effect == 'step'}
         pids = tree_pids(worker)
         active = [start for start in ledger.body_starts(url, 'step') if start.pid in pids and start.key not in applied]
         return True if active else None
 
-    await wait_until(read, bound=STEP_BOUND, what=what)
+    try:
+        await wait_until(read, bound=STEP_BOUND, what=what)
+    except AssertionError as error:
+        raise AssertionError(f'{error}\n{await fleet_facts(app, url, worker)}') from error
 
 
 async def active_counts(url: str) -> dict[str, int]:

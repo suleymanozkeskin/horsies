@@ -10,6 +10,7 @@
 import {
   Duration,
   Retry,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineTask,
@@ -147,7 +148,7 @@ export function program(mode: Mode): Program {
     input: h.object({ skus: h.int(), gated: h.int() }),
     output: h.object({ count: h.int(), probes: h.int(), stopped: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

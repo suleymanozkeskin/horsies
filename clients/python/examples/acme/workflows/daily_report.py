@@ -42,7 +42,7 @@ _CHECK_PARAMS: Final[DailyReportParams] = DailyReportParams(
     'daily_report',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_PARAMS,),
 )
 def daily_report(

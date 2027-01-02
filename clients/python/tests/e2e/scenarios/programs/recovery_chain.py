@@ -137,7 +137,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Finished(chain_id=value.chain_id, seen=value.after))
 
     @perennial.graph(
-        'flt01_recovery_chain', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt01_recovery_chain', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ChainIn(chain_id='check'),),
     )
     def recovery_chain(g: perennial.GraphBuilder, value: ChainIn) -> perennial.GraphEnd[Finished]:

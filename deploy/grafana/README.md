@@ -24,5 +24,5 @@
 
 ## Checks
 
-- `core/src/telemetry/deploy_names_tests.rs` checks that each metric name and each label of each query names only series and labels of the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks the label values and that `schemaVersion` is 42.
+- `core/telemetry/src/telemetry/deploy_names_tests.rs` checks that each metric name and each label of each query names only series and labels of the catalog (`core/telemetry/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks the label values and that `schemaVersion` is 42.
 - No standalone tool checks a dashboard JSON against its schema version, and no CI job loads the file into Grafana.

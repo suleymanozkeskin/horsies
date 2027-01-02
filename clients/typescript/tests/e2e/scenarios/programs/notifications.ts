@@ -21,6 +21,7 @@ import {
   EndHook,
   Queue,
   Retry,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineError,
@@ -506,7 +507,7 @@ export function program(mode: Mode): Program {
     input: h.runEndHookInput({ input: orderInSchema, output: receiptSchema }),
     output: auditedSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -537,7 +538,7 @@ export function program(mode: Mode): Program {
     input: orderInSchema,
     output: receiptSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Release],
     endHooks: [EndHook.workflow(auditTrail), EndHook.task(slowHook)],
@@ -582,7 +583,7 @@ export function program(mode: Mode): Program {
     input: shipInSchema,
     output: dispatchedSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     endHooks: [EndHook.task(notifyGraphEnd)],
   });
@@ -606,7 +607,7 @@ export function program(mode: Mode): Program {
     input: shipInSchema,
     output: labelledSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -628,7 +629,7 @@ export function program(mode: Mode): Program {
     input: shipInSchema,
     output: labelledSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

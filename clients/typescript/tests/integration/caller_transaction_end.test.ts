@@ -1,6 +1,6 @@
 // The end of a caller transaction: what the app does with a call that the body left running, with a call that the client
-// refuses itself, with a COMMIT whose reply the driver did not give, with a driver that tells no command tag, and with a
-// pool in place of one connection.
+// refuses itself, with a COMMIT whose reply the driver did not give, with a driver that tells no command tag, with a pool in
+// place of one connection, and with a connection that already has an open transaction.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -134,6 +134,39 @@ describe("a call that the body of a caller transaction left running", () => {
   });
 });
 
+/** A connection whose answer to the clock statement of a call has a second row that reads as no row of it: a statement of
+ * one row that every call in the transaction runs. */
+function clockRowTwice(inner: Client): CallerConnection {
+  return {
+    async query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      const result = await inner.query(text, params === undefined ? undefined : [...params]);
+
+      return text.includes("perennial_clock_timestamp") ? { ...result, rows: [...result.rows, {}] } : result;
+    },
+  };
+}
+
+describe("a call that ends with a defect", () => {
+  test("leaves the transaction able only to roll back, and the count of rows names the defect", async () => {
+    await withRuntime(async (rt, pg) => {
+      const ended = await rt.app.inTransaction(clockRowTwice(pg), async (tx) => {
+        await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
+        // A batch: a send of one item runs one statement of another shape.
+        await assert.rejects(
+          tx.now.sendBatch(work, [{ input: { label: "first" } }, { input: { label: "second" } }]),
+          (error: unknown) => error instanceof PerennialDefect && error.message.includes("OneRowStatementGaveRows"),
+        );
+        // The core made the transaction able only to roll back before it raised the defect.
+        await assert.rejects(tx.connection.query("SELECT 1"), { code: "25P02" });
+      });
+
+      assert.equal(ended.kind, "ROLLED_BACK");
+      assert.equal(await countOf(pg, "app_orders"), 0);
+      assert.equal(await countOf(pg, "perennial.perennial_task_runs"), 0);
+    });
+  });
+});
+
 describe("a call that the client refuses itself", () => {
   test("aborts the transaction, as a call that the core refuses", async () => {
     await withRuntime(async (rt, pg) => {
@@ -165,6 +198,104 @@ describe("a pool as the connection of a transaction", () => {
       await assert.rejects(call, (error: unknown) => error instanceof PerennialDefect && error.message.includes("the connection is a pool"));
       assert.equal(ran, false);
       await pool.end();
+    });
+  });
+});
+
+/** The connection as a driver that reports no transaction status, and the texts that it ran. */
+function withNoStatus(inner: Client, seen: string[]): CallerConnection {
+  return {
+    query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      seen.push(text);
+
+      return inner.query(text, params === undefined ? undefined : [...params]);
+    },
+  };
+}
+
+/** The connection as a driver that prepares each statement and reports no transaction status. */
+function withExtendedProtocol(inner: Client): CallerConnection {
+  return {
+    query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      const statement = { text, values: params === undefined ? [] : [...params], queryMode: "extended" };
+
+      return inner.query(statement);
+    },
+  };
+}
+
+describe("a connection that already has an open transaction", () => {
+  for (const [driver, connectionOf] of [
+    ["a driver that reports its status", (pg: Client): CallerConnection => pg],
+    ["a driver that reports no status", (pg: Client): CallerConnection => withNoStatus(pg, [])],
+    ["a driver with the extended query protocol", withExtendedProtocol],
+  ] as const) {
+    test(`is a defect with ${driver}: the body does not run, and the outer transaction stays with the caller`, async () => {
+      await withRuntime(async (rt, pg) => {
+        const isDefect = (error: unknown): boolean => error instanceof PerennialDefect && error.message.includes("already has an open transaction");
+        let ran = false;
+
+        const call = async (): Promise<void> => {
+          ignore(
+            await rt.app.inTransaction(connectionOf(pg), async () => {
+              ran = true;
+            }),
+          );
+        };
+
+        await pg.query("BEGIN");
+        await pg.query("INSERT INTO app_orders (id) VALUES ('outer')");
+        await assert.rejects(call(), isDefect);
+        // The outer transaction still takes statements, and its rollback still removes its row.
+        assert.equal(await countOf(pg, "app_orders"), 1);
+        await pg.query("ROLLBACK");
+        assert.equal(await countOf(pg, "app_orders"), 0);
+
+        await pg.query("BEGIN");
+        await assert.rejects(pg.query("SELECT 1 / 0"), { code: "22012" });
+        await assert.rejects(call(), isDefect);
+        await pg.query("ROLLBACK");
+        assert.equal(ran, false);
+      });
+    });
+  }
+
+  test("is not seen on an idle connection of a driver with the extended query protocol", async () => {
+    await withRuntime(async (rt, pg) => {
+      const ended = await rt.app.inTransaction(withExtendedProtocol(pg), async (tx) => {
+        await tx.connection.query("INSERT INTO app_orders (id) VALUES ('extended')");
+      });
+
+      assert.equal(ended.kind, "COMMITTED");
+      assert.equal(await countOf(pg, "app_orders"), 1);
+    });
+  });
+
+  test("is asked of the server only when the driver reports no status", async () => {
+    await withRuntime(async (rt, pg) => {
+      const seen: string[] = [];
+      const reported: string[] = [];
+      const status = { ...withNoStatus(pg, reported), getTransactionStatus: () => pg.getTransactionStatus() };
+
+      for (const connection of [withNoStatus(pg, seen), status]) {
+        const ended = await rt.app.inTransaction(connection, async (tx) => {
+          await tx.connection.query("SELECT 1");
+        });
+
+        assert.equal(ended.kind, "COMMITTED");
+      }
+
+      assert.deepEqual(
+        seen.map((text) => text.replace(/'[0-9a-f-]{36}'/u, "TOKEN")),
+        [
+          "SELECT set_config('perennial.open_transaction', TOKEN, true)",
+          "SELECT 1 AS open WHERE current_setting('perennial.open_transaction', true) = TOKEN",
+          "BEGIN",
+          "SELECT 1",
+          "COMMIT",
+        ],
+      );
+      assert.deepEqual(reported, ["BEGIN", "SELECT 1", "COMMIT"]);
     });
   });
 });
@@ -230,7 +361,9 @@ describe("a COMMIT that the server answers with an error", () => {
   test("gives NOT_COMMITTED only when the answer says that nothing is stored", async () => {
     await withRuntime(async (rt) => {
       for (const { kind, ...answer } of COMMIT_ANSWERS) {
-        const refusesCommit: CallerConnection = {
+        const refusesCommit = {
+          // It answers every statement, so it reports itself that no transaction is open.
+          getTransactionStatus: () => "I",
           async query(text: string): Promise<unknown> {
             if (text === "COMMIT") {
               throw Object.assign(new Error("the commit failed"), answer);

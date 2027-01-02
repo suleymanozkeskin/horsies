@@ -225,9 +225,26 @@ impl TestProcess {
 
     /// Send `signal` to the process (not its group).
     pub fn signal(&self, signal: libc::c_int) {
-        // The pid is a child of this process that has not been reaped (the
-        // value holds it), so the id is not reused.
+        // SAFETY: kill with integer arguments. The pid is a child of this
+        // process that has not been reaped (the value holds it), so the id is
+        // not reused.
         let _sent = unsafe { libc::kill(self.pid_t(), signal) };
+    }
+
+    /// Send `SIGTERM` to each direct child of the process and then to the
+    /// process, as a supervisor does that stops a whole unit. Panics when
+    /// there is no child, or a child is gone before the signal.
+    pub fn terminate_with_children(&self) {
+        let children = self.child_pids();
+        assert!(!children.is_empty(), "{} has no child process", self.label);
+        for child in children {
+            let pid = libc::pid_t::try_from(child).expect("a process id fits pid_t");
+            // SAFETY: kill with integer arguments; the pid is a direct child of
+            // the process, read just before.
+            let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+            assert_eq!(sent, 0, "child {child} of {} is gone", self.label);
+        }
+        self.signal(libc::SIGTERM);
     }
 
     /// Stop the process: `SIGTERM`, then the exit within [`STOP_WAIT`], else
@@ -250,7 +267,8 @@ impl TestProcess {
     /// Kill the process and every process of its group with `SIGKILL`: the
     /// crash of a worker with its children. Does not wait.
     pub fn kill_group(&self) {
-        // The group id is the pid of the unreaped leader (process_group(0)).
+        // SAFETY: killpg with integer arguments. The group id is the pid of
+        // the unreaped leader (process_group(0)), so the id is not reused.
         let _sent = unsafe { libc::killpg(self.pid_t(), libc::SIGKILL) };
     }
 

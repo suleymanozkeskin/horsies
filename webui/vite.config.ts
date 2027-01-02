@@ -5,14 +5,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
+import { thirdPartyNotice } from './scripts/third-party.ts';
+
 /**
  * The SPA is served from an arbitrary mount path (`/`, `/monitoring`, …), so
  * asset URLs are emitted relative and resolve against the `<base href>` the
- * server injects alongside `window.__PERENNIAL_UI__`.
+ * server injects alongside the config (`src/lib/config.ts`).
  */
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), thirdPartyNotice(fileURLToPath(new URL('.', import.meta.url)))],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -43,6 +45,7 @@ export default defineConfig({
       'src/**/*.test.ts',
       'src/**/*.test.tsx',
       'scripts/**/*.test.mjs',
+      'scripts/**/*.test.ts',
     ],
   },
 });

@@ -24,9 +24,9 @@ const onBun = process.versions["bun"] !== undefined;
 
 const PLATFORMS: readonly NativePlatform[] = ["darwin-arm64", "linux-arm64-gnu", "linux-arm64-musl", "linux-x64-gnu", "linux-x64-musl"];
 
-/** The cause of an open that failed, or the kind of an open that did not fail. */
+/** The cause of an open of a package that is not installed, or the kind of another outcome. */
 function causeOf(opened: ReturnType<typeof openOnNode>): string {
-  return opened.kind === "openFailed" ? opened.cause : opened.kind;
+  return opened.kind === "notInstalled" ? opened.cause : opened.kind;
 }
 
 describe("the import #native/platform-open", () => {

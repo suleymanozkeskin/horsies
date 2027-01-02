@@ -2,7 +2,7 @@
 //!
 //! The profile is short so that a killed worker is declared dead soon and its work is recovered soon after. The core
 //! declares a worker dead after its death span: `self_stop_after + beat_interval + CHILD_KILL_WAIT +
-//! liveness_margin` (`core/src/core/config/recovery.rs`, `RecoveryConfig::death_span_micros`). The profile sets three of
+//! liveness_margin` (`core/model/src/core/config/recovery.rs`, `RecoveryConfig::death_span_micros`). The profile sets three of
 //! the four terms; the fourth is the constant of the core.
 
 use std::time::Duration;
@@ -16,7 +16,7 @@ pub const MAX_DRAIN_TIME: Duration = Duration::from_secs(5);
 pub const WAKE_UP_CRASH_LIMIT: u32 = 3;
 
 /// How long the worker waits for a killed child process to be gone: `CHILD_KILL_WAIT_MICROS` of
-/// `core/src/core/defaults.rs` (5 s), which the core does not export. The death span reads it, so the bounds below
+/// `core/model/src/core/defaults.rs` (5 s), which the core does not export. The death span reads it, so the bounds below
 /// follow the core; a change of the core constant changes the death span that a recovery needs.
 pub const CHILD_KILL_WAIT: Duration = Duration::from_secs(5);
 

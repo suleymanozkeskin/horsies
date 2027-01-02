@@ -15,6 +15,12 @@
 //! public. The modules below a public module are listed by name; their own
 //! items are public through the `pub mod` that this test pins.
 //!
+//! A module of the plan can stand in another crate of the core (`tests/fixtures/crates.toml`). The
+//! root then exports it with `pub use`, and the scan reads its file there. When the code of a public
+//! path stands in a higher crate, the root has an inline module instead: `pub mod host { .. }` with
+//! `pub use <crate>::host::*` and each further name. The list of the module holds the entries of the
+//! file and each name of the inline module; a name of a module inside it has the form `use ops::name`.
+//!
 //! The pinned lists are `tests/fixtures/public_surface/<module>.txt`, one
 //! entry for each line, sorted. `PERENNIAL_UPDATE_PUBLIC_SURFACE=1` writes them
 //! from the source; a reviewer reads the diff of the files.
@@ -29,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+
+use crate::core_crates::{core_crates, core_folder, CoreCrate};
 
 /// The public modules of the crate: the module plan. A module that is
 /// public only with a feature is listed with the others.
@@ -51,26 +59,33 @@ const PUBLIC_MODULES: &[&str] = &[
     "telemetry",
     "testing",
     "text_forms",
+    "thread_end",
     "values",
     "web",
     "worker_manifest",
 ];
 
 /// The names that the root of the crate exports besides its modules: the
-/// frame codec of the child programs (`frame_protocol`, a module by alias)
-/// and the baseline SQL texts that the schema guard suites read. A client
+/// frame codec of the child programs (`frame_protocol`, a module by alias),
+/// the baseline SQL texts that the schema guard suites read, and the texts of
+/// the install chain that the contract check runs. A client
 /// starts its worker with `client::ClientCore::serve`.
-const ROOT_EXPORTS: &[&str] = &["BASELINE_SQL_FILE_TEXTS", "frame_protocol"];
+const ROOT_EXPORTS: &[&str] = &[
+    "BASELINE_SQL_FILE_TEXTS",
+    "InstallChainText",
+    "frame_protocol",
+    "install_chain_sql_texts",
+];
 
 /// The deepest nesting of a `use` tree that the scan enters.
 const MAX_USE_DEPTH: usize = 16;
 
 fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    core_folder().join("src")
 }
 
 fn fixture_file(module: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    core_folder()
         .join("tests")
         .join("fixtures")
         .join("public_surface")
@@ -264,6 +279,101 @@ fn module_file(directory: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// The content of the inline module `pub mod <name> { .. }` at the top level of `trees`.
+fn inline_module(trees: &[TokenTree], name: &str) -> Option<Vec<TokenTree>> {
+    trees.windows(4).find_map(|item| match item {
+        [public, module, TokenTree::Ident(found), TokenTree::Group(body)]
+            if is_ident(public, "pub")
+                && is_ident(module, "mod")
+                && found == name
+                && body.delimiter() == Delimiter::Brace =>
+        {
+            Some(body.stream().into_iter().collect())
+        }
+        _ => None,
+    })
+}
+
+/// The public entries of an inline module and of the inline modules in it. The name of an entry of an
+/// inner module begins with the path of that module.
+fn inline_entries(trees: &[TokenTree], path: &str, depth: usize, entries: &mut BTreeSet<String>) {
+    assert!(
+        depth <= MAX_USE_DEPTH,
+        "an inline module is nested too deeply"
+    );
+    for entry in public_entries(trees) {
+        let (kind, name) = entry
+            .split_once(' ')
+            .expect("an entry is a kind and a name");
+        entries.insert(format!("{kind} {path}{name}"));
+        if let Some(inner) = inline_module(trees, name).filter(|_| kind == "mod") {
+            inline_entries(&inner, &format!("{path}{name}::"), depth + 1, entries);
+        }
+    }
+}
+
+/// The module whose names each `pub use <path>::*;` at the top level of `trees` gives. `None` stands
+/// for a star in a group of names, which the scan does not follow.
+fn star_imports(trees: &[TokenTree]) -> Vec<Option<String>> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < trees.len() {
+        let start = skip_attributes(trees, index);
+        let end = match is_use_item(trees, start) {
+            true => statement_end(trees, start),
+            false => item_end(trees, start.max(index)),
+        };
+        let item = &trees[start.min(end)..end];
+        let public_use =
+            matches!(item, [public, word, ..] if is_ident(public, "pub") && is_ident(word, "use"));
+        match item {
+            [.., TokenTree::Ident(module), first, second, star, _]
+                if public_use
+                    && is_punct(first, ':')
+                    && is_punct(second, ':')
+                    && is_punct(star, '*') =>
+            {
+                found.push(Some(module.to_string()));
+            }
+            [.., TokenTree::Group(group), _]
+                if public_use && group.stream().to_string().contains('*') =>
+            {
+                found.push(None);
+            }
+            _ => {}
+        }
+        index = end.max(index + 1);
+    }
+    found
+}
+
+/// The entries of the public module `module`: those of its file, and those of its inline module in the
+/// root, when the root has one.
+///
+/// # Errors
+///
+/// The inline module takes all names of another module than `module`. The list would not show them.
+fn module_entries(
+    root: &[TokenTree],
+    module: &str,
+    of_the_file: BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let Some(inline) = inline_module(root, module) else {
+        return Ok(of_the_file);
+    };
+    for star in star_imports(&inline) {
+        if star.as_deref() != Some(module) {
+            return Err(format!(
+                "`pub mod {module}` of lib.rs has a star import of {}: write its names one by one",
+                star.as_deref().unwrap_or("a group")
+            ));
+        }
+    }
+    let mut entries = of_the_file;
+    inline_entries(&inline, "", 0, &mut entries);
+    Ok(entries)
+}
+
 fn read_pinned(module: &str) -> BTreeSet<String> {
     let path = fixture_file(module);
     fs::read_to_string(&path)
@@ -286,32 +396,126 @@ fn updating() -> bool {
     std::env::var_os("PERENNIAL_UPDATE_PUBLIC_SURFACE").is_some()
 }
 
+/// The public top-level modules of the crates of the core besides this one.
+fn modules_of_the_other_crates() -> BTreeSet<String> {
+    core_crates()
+        .iter()
+        .map(CoreCrate::source)
+        .filter(|source| *source != source_root())
+        .flat_map(|source| public_entries(&lex(&source.join("lib.rs"))))
+        .filter_map(|entry| entry.strip_prefix("mod ").map(str::to_owned))
+        .collect()
+}
+
+/// The public modules and the other exports of a root with the public `entries`. A `pub use` of
+/// a module of `elsewhere` is a public module.
+fn modules_and_exports(
+    entries: &BTreeSet<String>,
+    elsewhere: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut modules = BTreeSet::new();
+    let mut exports = BTreeSet::new();
+    for entry in entries {
+        let (kind, name) = entry
+            .split_once(' ')
+            .expect("an entry is a kind and a name");
+        let is_module = kind == "mod" || (kind == "use" && elsewhere.contains(name));
+        let _new = match is_module {
+            true => modules.insert(name.to_owned()),
+            false => exports.insert(name.to_owned()),
+        };
+    }
+    (modules, exports)
+}
+
+#[test]
+fn a_module_that_the_root_exports_from_another_crate_is_a_public_module() {
+    let root = "pub mod client; pub use perennial_core_db::{db, Row}; pub const TEXTS: u8 = 1;";
+    let trees: Vec<TokenTree> = TokenStream::from_str(root)
+        .expect("lex")
+        .into_iter()
+        .collect();
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    assert_eq!(
+        modules_and_exports(&public_entries(&trees), &names(&["db", "store"])),
+        (names(&["client", "db"]), names(&["Row", "TEXTS"])),
+    );
+}
+
 #[test]
 fn the_public_modules_of_the_root_are_the_module_plan() {
-    let entries = public_entries(&lex(&source_root().join("lib.rs")));
-    let modules: BTreeSet<String> = entries
-        .iter()
-        .filter_map(|entry| entry.strip_prefix("mod ").map(str::to_owned))
-        .collect();
+    let (modules, exports) = modules_and_exports(
+        &public_entries(&lex(&source_root().join("lib.rs"))),
+        &modules_of_the_other_crates(),
+    );
     let expected: BTreeSet<String> = PUBLIC_MODULES
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
     assert_eq!(modules, expected, "the public modules of lib.rs");
-    let exports: BTreeSet<String> = entries
-        .iter()
-        .filter(|entry| !entry.starts_with("mod "))
-        .map(|entry| entry.rsplit(' ').next().unwrap_or_default().to_owned())
-        .collect();
     let roots: BTreeSet<String> = ROOT_EXPORTS.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(exports, roots, "the root exports of lib.rs");
 }
 
+/// The entries of the module `host` with the root text `root` and a file that has only `Run`.
+fn entries_of_host(root: &str) -> Result<Vec<String>, String> {
+    let trees: Vec<TokenTree> = TokenStream::from_str(root)
+        .expect("lex")
+        .into_iter()
+        .collect();
+    let file = BTreeSet::from(["struct Run".to_owned()]);
+    module_entries(&trees, "host", file).map(|entries| entries.into_iter().collect())
+}
+
+#[test]
+fn a_name_that_the_root_adds_to_a_module_of_another_crate_is_in_its_list() {
+    let root = "pub mod host { pub use perennial_core_durable::host::*; \
+                pub use perennial_core_worker::worker::ChildApp; \
+                pub use perennial_core_worker::worker::otlp as traces; \
+                pub mod ops { pub use crate::live_check::call as check_live; } }";
+    assert_eq!(
+        entries_of_host(root).expect("the scan follows the root"),
+        [
+            "mod ops",
+            "struct Run",
+            "use ChildApp",
+            "use ops::check_live",
+            "use traces"
+        ],
+    );
+    // Without the line of a name, the list is another one: the pinned file is red.
+    let without = root.replace("pub use perennial_core_worker::worker::ChildApp;", "");
+    assert_ne!(entries_of_host(&without), entries_of_host(root));
+    assert_eq!(
+        entries_of_host("pub use perennial_core_durable::host;").expect("no inline module"),
+        ["struct Run"]
+    );
+}
+
+#[test]
+fn a_star_import_whose_names_the_list_would_not_show_is_refused() {
+    for root in [
+        "pub mod host { pub use perennial_core_worker::worker::child_host::*; }",
+        "pub mod host { pub use perennial_core_worker::{worker::*, Other}; }",
+    ] {
+        let refused = entries_of_host(root).expect_err("the names would be hidden");
+        assert!(refused.contains("star import"), "{refused}");
+    }
+}
+
 #[test]
 fn the_top_level_exports_of_each_public_module_are_pinned() {
+    let root = lex(&source_root().join("lib.rs"));
     for module in PUBLIC_MODULES {
-        let file = module_file(&source_root(), module);
-        let entries = public_entries(&lex(&file));
+        let file = core_crates()
+            .iter()
+            .map(|one| module_file(&one.source(), module))
+            .find(|file| file.is_file())
+            .unwrap_or_else(|| panic!("no crate of the core has the module `{module}`"));
+        let entries = module_entries(&root, module, public_entries(&lex(&file)))
+            .unwrap_or_else(|refused| panic!("{refused}"));
         if updating() {
             write_pinned(module, &entries);
             continue;
@@ -394,7 +598,9 @@ fn partial_code_methods(trees: &[TokenTree], found: &mut Vec<String>) {
 #[test]
 fn no_partial_code_method_remains() {
     let mut files = Vec::new();
-    source_files(&source_root(), &mut files);
+    for one in core_crates() {
+        source_files(&one.source(), &mut files);
+    }
     let mut violations: Vec<String> = Vec::new();
     for file in files {
         let mut found = Vec::new();

@@ -10,22 +10,22 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::db_tests::{get, send_plain_task};
-use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
-use crate::broker::ops::child_exits_tests::insert_incident;
-use crate::broker::output_chunks::cut_output_for_test;
-use crate::broker::output_chunks::tests::send_and_begin;
-use crate::broker::pools::OpenPools;
+use super::{Actions, ServedHosts, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
+use crate::client::operation_tests::wire_sends_test_support::client_on;
 use crate::client::{CallForm, ClientCore, ConnectWait};
-use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::wire::families::sends::test_support::client_on;
-use crate::operations::CallName;
-use crate::refusal::SubjectTarget;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::durable::DurableContext;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable::DurableContext;
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
+use perennial_core_model::refusal::SubjectTarget;
+use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
+use perennial_core_operations::operations::CallName;
+use perennial_core_store::broker::output_chunks::cut_output_for_test;
+use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::test_support::child_exits::insert_incident;
+use perennial_core_store::test_support::output_chunks::send_and_begin;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A handler, and the pools that its reads use.
 pub(super) struct CountedWeb {
@@ -37,6 +37,7 @@ impl CountedWeb {
     pub(super) async fn on(url: &str) -> Self {
         let client: Arc<ClientCore> = Arc::new(client_on(url));
         let connected = client
+            .calls()
             .connected_for_wire(
                 CallName::Health,
                 SubjectTarget::NoTarget,
@@ -50,6 +51,7 @@ impl CountedWeb {
         let handler = WebHandler::without_due_counts(
             client,
             WebHandlerConfig {
+                hosts: ServedHosts::Every,
                 actions: Actions::Enabled,
                 ui: WebUiConfig::default(),
                 client_version: "test".to_owned(),
@@ -97,7 +99,7 @@ async fn the_detail_of_a_long_run_costs_what_the_detail_of_a_short_run_costs() {
     let _third = turn().await;
     let (three_segments, long) = web.count(&path).await;
 
-    assert_eq!((one_segment, three_segments), (22, 22));
+    assert_eq!((one_segment, three_segments), (15, 15));
     assert_eq!((&short["steps"], &long["steps"]), (&json!([]), &json!([])));
     assert_eq!(long["run"]["segment"], 4, "{long}");
     h.teardown().await;
@@ -162,7 +164,7 @@ async fn the_detail_of_a_task_run_costs_the_same_with_a_cut_output() {
         .expect("the output is cut");
     let (cut, ended) = web.count(&path).await;
 
-    assert_eq!((uncut, cut), (22, 22));
+    assert_eq!((uncut, cut), (20, 20));
     assert_eq!(
         open["output"],
         json!({"kind": "stored", "cuts": []}),
@@ -217,7 +219,7 @@ async fn the_registered_names_of_a_kind_are_one_statement() {
 #[tokio::test]
 async fn the_child_process_deaths_are_one_statement() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     insert_incident(&client, fx.ids.worker_id, 1, Some(9), 30).await;
     insert_incident(&client, fx.ids.worker_id, 1, Some(11), 5).await;
     let web = CountedWeb::on(fx.pool.url()).await;

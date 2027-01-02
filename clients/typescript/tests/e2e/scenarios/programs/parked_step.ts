@@ -13,6 +13,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -134,7 +135,7 @@ export function program(): Program {
     input: h.object({ key: h.string() }),
     output: h.object({ key: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [step],
   });
@@ -165,7 +166,7 @@ export function program(): Program {
     input: h.object({ key: h.string() }),
     output: h.object({ key: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [retryStep],
   });

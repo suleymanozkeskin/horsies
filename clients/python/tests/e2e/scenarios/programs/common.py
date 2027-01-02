@@ -8,6 +8,7 @@ from typing import Final
 
 import perennial
 from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.topology import scenario_database
 from tests import environment
 
 
@@ -46,6 +47,8 @@ LOSS_CODES: Final[tuple[perennial.BuiltInCode, ...]] = (
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+    perennial.BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+    perennial.BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
     perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     perennial.BuiltInCode.NEIGHBOUR_STUCK,
 )
@@ -92,7 +95,7 @@ def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> perennial.Wo
 
 def worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
     created = perennial.AsyncPerennial.create(
-        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+        definitions, database=scenario_database(environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, perennial.Ok), created
     return created.value
@@ -101,7 +104,7 @@ def worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> 
 def blocking_worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.Perennial:
     """The blocking app of a worker, for the `serve_blocking` entry (Perennial.serve())."""
     created = perennial.Perennial.create(
-        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+        definitions, database=scenario_database(environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, perennial.Ok), created
     return created.value

@@ -10,24 +10,25 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{NestedPath, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
-use crate::broker::ops::health_facts::FeedSequencerWatch;
-use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
-use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::{CallCopy, CallName, CoreOperation};
-use crate::refusal::{Refusal, SubjectTarget};
+use perennial_core_model::refusal::{Refusal, SubjectTarget};
+use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
+use perennial_core_operations::operations::{CallCopy, CallName, CoreOperation};
+use perennial_core_store::broker::ops::health_facts::FeedSequencerWatch;
+use perennial_core_store::broker::pools::OpenPools;
 
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
@@ -44,6 +45,7 @@ use super::limit_keys;
 use super::limit_load;
 use super::name_list;
 use super::ops_routes;
+use super::page_policy::{content_policy, StyleElements, StyleNonce, BUILT_FILE_CACHE};
 use super::recent_tasks;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
@@ -109,6 +111,10 @@ pub(crate) struct WebState {
     pub fleet: Arc<FleetReads>,
     /// The due work of the last 15 minutes. It counts from the first request on.
     pub due_history: Arc<DueHistory>,
+    /// Weak cache of the connected handle after the first successful connect,
+    /// avoiding a `tokio::spawn` per HTTP request while never extending the
+    /// lifetime of `Connected` across `client.close()`.
+    pub connected_cache: Arc<std::sync::OnceLock<std::sync::Weak<Connected>>>,
 }
 
 /// The call whose refusals are the refusals of a connect (`DeployError |
@@ -124,9 +130,19 @@ impl WebState {
     /// A defect of the connect unwinds, except a ledger row that does not
     /// read back, which is [`Err`] with the answer for it.
     pub(crate) async fn connect_refusal(&self) -> Result<Arc<Connected>, GateRefusal> {
+        if !self.client.is_closed() {
+            if let Some(connected) = self
+                .connected_cache
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                return Ok(connected);
+            }
+        }
         let client = Arc::clone(&self.client);
         let joined = tokio::spawn(async move {
             client
+                .calls()
                 .connected_for_wire(
                     GATE_CALL,
                     SubjectTarget::NoTarget,
@@ -138,7 +154,10 @@ impl WebState {
         })
         .await;
         match joined {
-            Ok(Ok(connected)) => Ok(connected),
+            Ok(Ok(connected)) => {
+                let _ = self.connected_cache.set(Arc::downgrade(&connected));
+                Ok(connected)
+            }
             Ok(Err(refusal)) => Err(GateRefusal::Refused(refusal)),
             Err(failed) => Err(GateRefusal::Defect(gate_failure(failed))),
         }
@@ -235,8 +254,36 @@ fn gate_failure(failed: tokio::task::JoinError) -> ApiError {
 /// The mount path of a request that the framework-neutral handler serves:
 /// the base path that its host framework gave. When present, it is the base
 /// path of the page and of `/api/meta` in place of axum's nested path.
+/// Only [`Self::parse`] makes one.
 #[derive(Debug, Clone)]
-pub(crate) struct MountPath(pub(crate) String);
+pub(crate) struct MountPath(String);
+
+impl MountPath {
+    /// The mount path `text` of a host: empty or `/` at the root, else a path that begins
+    /// with exactly one `/`. A host can take it from a request header, and the page loads
+    /// its script relative to it, so a text that a browser can read as another origin is
+    /// refused: no `//` and no `\` (a browser reads it as `/`), no control character (a
+    /// browser drops it), no query, no fragment, and no `.` or `..` segment. Pure.
+    ///
+    /// Errors: 400 `INVALID_INPUT`, with the rule.
+    pub(crate) fn parse(text: String) -> Result<Self, ApiError> {
+        let path = text.strip_suffix('/').unwrap_or(&text);
+        let is_path = path.is_empty() || path.starts_with('/');
+        let has_a_refused_character = |c: char| c.is_control() || matches!(c, '\\' | '?' | '#');
+        let has_a_refused_segment = path
+            .split('/')
+            .skip(1)
+            .any(|segment| matches!(segment, "" | "." | ".."));
+        match is_path && !path.contains(has_a_refused_character) && !has_a_refused_segment {
+            true => Ok(Self(text)),
+            false => Err(ApiError::invalid(format!(
+                "the base path {text:?} is not a path of this site: it begins with one `/`, and \
+                 it has no `//`, no `\\`, no `?`, no `#`, no control character and no `.` or \
+                 `..` segment"
+            ))),
+        }
+    }
+}
 
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
@@ -378,6 +425,13 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
     .into_response()
 }
 
+fn body_of_asset(bytes: Cow<'static, [u8]>) -> Body {
+    match bytes {
+        Cow::Borrowed(slice) => Body::from(Bytes::from_static(slice)),
+        Cow::Owned(owned) => Body::from(owned),
+    }
+}
+
 async fn serve_spa(State(state): State<WebState>, request: Request) -> Response {
     let path = request.uri().path();
     let inner_path = path.trim_start_matches('/');
@@ -387,8 +441,11 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     if let Some(asset_path) = safe_asset_path(path) {
         if let Some(asset) = state.assets.get(&asset_path) {
             return (
-                [(header::CONTENT_TYPE, asset.content_type)],
-                Body::from(asset.bytes.into_owned()),
+                [
+                    (header::CONTENT_TYPE, asset.content_type.as_ref()),
+                    (header::CACHE_CONTROL, BUILT_FILE_CACHE),
+                ],
+                body_of_asset(asset.bytes),
             )
                 .into_response();
         }
@@ -399,12 +456,19 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     let Ok(index_html) = std::str::from_utf8(index.bytes.as_ref()) else {
         return assets_missing("the page index is not valid UTF-8");
     };
-    let page = inject(
-        index_html,
-        &base_path(&request, false),
-        state.ui_config.custom_css_url.as_deref(),
-    );
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+    let style_sheet = state.ui_config.custom_css_url.as_ref();
+    let nonce = StyleNonce::new();
+    let page = inject(index_html, &base_path(&request, false), &nonce, style_sheet);
+    let policy = content_policy(style_sheet, StyleElements::With(&nonce));
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    (
+        [
+            (header::CONTENT_TYPE, html),
+            (header::CONTENT_SECURITY_POLICY, policy),
+        ],
+        page,
+    )
+        .into_response()
 }
 
 fn assets_missing(detail: &str) -> Response {
@@ -414,4 +478,24 @@ fn assets_missing(detail: &str) -> Response {
         detail,
     )
     .into_response()
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_spa_asset_body_makes_zero_payload_copies() {
+        static LARGE_JS: [u8; 256 * 1024] = [b'a'; 256 * 1024];
+        perennial_core_model::model_test_support::allocator::start_peak_of_this_thread();
+        let base = perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
+        let body = body_of_asset(Cow::Borrowed(&LARGE_JS));
+        let peak_delta =
+            perennial_core_model::model_test_support::allocator::peak_bytes_of_this_thread() - base;
+        drop(body);
+        assert!(
+            peak_delta < 4096,
+            "body_of_asset copied borrowed 256 KiB asset ({peak_delta} B peak)"
+        );
+    }
 }

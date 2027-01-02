@@ -34,7 +34,7 @@ use perennial_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLEAN_EXIT: i32 = 0;
-/// The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of `core/src/worker/config.rs`).
+/// The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of `core/worker/src/worker/config.rs`).
 const CLAIM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 async fn wait_body(url: &str, body: &str, key: &str, what: &str) -> Vec<ledger::BodyStart> {

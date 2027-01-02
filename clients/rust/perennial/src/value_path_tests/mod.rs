@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 
 use crate::json_values::{json_bytes_of, json_text_of, value_of_json};
 
-mod allocations;
+pub(crate) mod allocations;
 mod corpus;
 
 use allocations::{HeapUse, measured};

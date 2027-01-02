@@ -235,15 +235,15 @@ ORDER BY n.name;
 | Fact | Column | Form |
 |------|--------|------|
 | Input of a task run | `perennial_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
-| Value of a completed task run that no workflow step owns | `perennial_task_run_ends.result` | Header, then the JSON of the value |
+| Value of a completed task run | `perennial_task_run_ends.result` | Header, then the JSON of the value |
 | Outcome of a task run | `perennial_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
 | Error code | `perennial_task_run_ends.error_code_id` | A row of `perennial_error_codes`. The code starts with `A-Z`, then uses 0 to 63 bytes of `A-Z`, `0-9` and `_` |
 | Error message | `perennial_task_run_ends.error_message` | Text. It is NULL for a declared error |
 | Data of a declared error | `perennial_task_run_ends.error_data` | Header, then the JSON of the data of the error |
-| Value of a succeeded workflow step | `perennial_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
+| Value of a succeeded workflow step | `perennial_task_run_ends.result` for a step with a task run of its own (a task, an inline step, a database step). `perennial_workflow_run_steps.envelope` for every other step | Header, then the JSON of the value |
 | Input and result of a workflow run | `perennial_workflow_runs.input`, `result_or_error` | Header, then JSON |
 | Signal payload | `perennial_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
-| Published value | `perennial_task_run_published_values.value`, `perennial_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the outcome envelope of the step that published it |
+| Published value | `perennial_task_run_published_values.value`, `perennial_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the `envelope` of the durable step that published it, or the value of the graph node that published it |
 
 A workflow run reads the same forms. For the graph example of [First Graph](/perennial/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
 
@@ -265,20 +265,37 @@ The codec gets the role of each value. A role fixes the stored bound.
 
 | Role | Stored bound |
 |------|--------------|
-| `INPUT`, `OUTPUT`, `SIGNAL_PAYLOAD`, `PUBLISHED_VALUE`, `STORED_SCHEDULE_INPUT` | 268,435,456 bytes |
-| `ERROR_DATA`, `REPLY` | 269,484,032 bytes (the value bound plus 1,048,576) |
+| `INPUT`, `OUTPUT`, `SIGNAL_PAYLOAD`, `PUBLISHED_VALUE`, `STORED_SCHEDULE_INPUT` | 267,386,880 bytes |
+| `ERROR_DATA`, `REPLY` | 268,435,456 bytes (the value bound plus 1,048,576) |
 | `RECORDED_VALUE` | 1,048,576 bytes, and 1,048,575 plain bytes |
 | `OUTPUT_CHUNK` | 65,537 bytes (65,536 and the header) |
 | `KEY_TEXT`, `MATCH_KEY_TEXT` | 1,024 bytes stored, 255 bytes plain |
 
-The cluster setting `stored_value_limit_bytes` can lower these bounds. Its default is 8,388,608 bytes. The minimum is 1,024 bytes. The schema bound stays the ceiling.
+### The Size Limit of a Stored Value
+
+The cluster setting `stored_value_limit` (TypeScript: `storedValueLimit`) can lower these bounds. It is one of two choices:
+
+| Choice | Meaning |
+|--------|---------|
+| `StoredValueLimit.at_most_bytes(n)` | At most `n` bytes, 1,024 to 267,386,880. The default is 8,388,608 bytes (8 MiB). |
+| `StoredValueLimit.LARGEST_STORABLE` | The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit follows the release when a later one can store more. |
+
+- **Why 255 MiB:** `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea` as hex, so two characters for each byte. The row of a workflow run holds two values, its input and its result.
+- **Why 8 MiB by default:** a connection that carried more than 8 MiB in one statement or one row is closed when it goes back to its pool, so that it does not keep that memory. A larger limit is correct. Each larger value then costs a new connection.
+- **What a large value costs:** several copies of it exist at once. A task of the Python client that returns 255 MiB takes about 3 times that size in the worker, 2 times in the child process and 4 times in the PostgreSQL process.
+- **Two values in one held call:** a `signal_or_start` that waits for a commit (`tx.after_commit`) or in an outbox keeps the input and the signal payload in one stored payload of at most 268,435,456 bytes (256 MiB). A call above that is refused with `VALUE_TOO_LARGE`, also when each of the two values is inside the limit.
+- The database holds the choice and not the number of `LARGEST_STORABLE`. `perennial check --live` reports `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` when a live worker registered the other choice, also when both give the same number.
+
+For larger data, store the data in a file store and send its address.
+
+### Results above the Limit
 
 A task that returns a value above the limit ends with `RESULT_TOO_LARGE`:
 
 - The limit is the one that the last worker start registered in the database. A worker that still runs with a lower limit in its definitions does not refuse a value that the registered limit takes.
 - A worker that still runs with a higher limit in its definitions takes a task result up to that limit until it stops.
 - With a value codec, the limit applies to the bytes that the codec gives.
-- The encode itself stops when the JSON text is above 268,435,456 bytes, and the rest of the value is not read. This holds with a value codec too, also when the codec would make the text shorter.
+- The encode itself stops when the JSON text is above 267,386,880 bytes, and the rest of the value is not read. This holds with a value codec too, also when the codec would make the text shorter.
 - The Python and TypeScript clients encode a large value in pieces, and they decode a large input before the body in pieces too. The event loop turns between two pieces, so the other runs of the process go on. In Python the write and the parse of the JSON text are one piece each.
 
 An encode above the bound is refused before the write. See [Database Schema](/perennial/internals/database-schema/#stored-values).
@@ -298,7 +315,8 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
 - A codec that raises while a worker applies a [held call](/perennial/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
 - When the codec raises on the value of a `ctx` call of a durable body, or on a stored outcome, signal or answer that the call reads, the call records nothing and the wake-up ends. The worker releases the run, and the run is due again after 5 seconds. The next wake-up makes the call again. The run is not quarantined, and no crash is counted.
-- The same applies when the codec raises on the input of a durable run or on the value that its body returned, or when the worker has no `value_codec` and a stored value needs one. The next wake-up replays the body to its end.
+- The same applies when the codec raises on the input of a durable run, or when the worker has no `value_codec` and a stored value needs one. The next wake-up replays the body to its end.
+- When the codec raises on the value that the body returned, or on the data of its error, the wake-up ends with `RESULT_REFUSED_BY_VALUE_CODEC`. The run is due again after 30 seconds, and the end counts toward `wake_up_crash_limit`: at that limit the run is quarantined. See [Worker Architecture](/perennial/workers/worker-architecture/).
 - A graph follows the same rule: when the codec raises on the input of the run, on the input of a node, or on a value that a node or the output of the run needs, the run is due again after 5 seconds. The nodes that started go on.
 - The worker writes a warning that names the `value_codec` setting.
 - A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the attempt fails with the code `RESULT_REFUSED_BY_VALUE_CODEC`, and the result is not stored. Another attempt follows when the retry policy names this code. Error data that the codec refuses is left out, and the failure keeps its code and its message.

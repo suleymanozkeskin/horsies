@@ -25,6 +25,7 @@ SURFACES = [
     ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
+    ("client.rs", "impl Tasks {"),
     ("client.rs", "impl Limits {"),
     ("client.rs", "impl Feed {"),
     ("client.rs", "impl Ops {"),
@@ -50,6 +51,12 @@ use crate::sets::*;
 use crate::*;
 
 /// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`crate::DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
@@ -123,6 +130,12 @@ pub struct Queues {
     client: (),
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    client: (),
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -146,6 +159,7 @@ pub struct Ops {
 pub struct Client {
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,

@@ -225,7 +225,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(RolledUp(day=value.day))
 
     @perennial.graph(
-        'cmp09_rollup', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(DayRef(day='check'),)
+        'cmp09_rollup', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(DayRef(day='check'),)
     )
     def rollup(g: perennial.GraphBuilder, value: DayRef) -> perennial.GraphEnd[RolledUp]:
         aggregate = g.task('aggregate', aggregate_task, value)
@@ -233,7 +233,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('cmp09_cleanup', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp09_cleanup', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def cleanup(ctx: perennial.WorkflowContext, value: DayRef) -> perennial.WorkflowResult[CleanedUp]:
             match ctx.run_step(cleanup_step, value):
                 case perennial.Completed(done):
@@ -241,7 +241,7 @@ def program(mode: Mode) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('cmp09_nightly_digest', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp09_nightly_digest', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def nightly_digest(ctx: perennial.WorkflowContext, value: DigestIn) -> perennial.WorkflowResult[Digested]:
             ctx.send(send_email, EmailIn(day=value.day, number=1))
             ctx.send(send_email, EmailIn(day=value.day, number=2))
@@ -255,7 +255,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('cmp09_cleanup', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp09_cleanup', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def cleanup(ctx: perennial.AsyncWorkflowContext, value: DayRef) -> perennial.WorkflowResult[CleanedUp]:
             match await ctx.run_step(cleanup_step, value):
                 case perennial.Completed(done):
@@ -263,7 +263,7 @@ def program(mode: Mode) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('cmp09_nightly_digest', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp09_nightly_digest', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def nightly_digest(ctx: perennial.AsyncWorkflowContext, value: DigestIn) -> perennial.WorkflowResult[Digested]:
             await ctx.send(send_email, EmailIn(day=value.day, number=1))
             await ctx.send(send_email, EmailIn(day=value.day, number=2))

@@ -94,7 +94,7 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 | `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution::Isolated` | `Task` or `BlockingTask` | A child process that serves one attempt at a time. |
 
-The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. An attempt over the timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process. The worker profile must have a seat group for each mode that its tasks use, or an isolated group (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. An attempt over the timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process. On a shared async seat, the timeout counts from the begin of the body: the time that it waits for the runtime does not count. The worker profile must have a seat group for each mode that its tasks use, or an isolated group (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
 A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_grace(Duration)` sets how long the body then has to stop. The default is 5 s. What stops it depends on the seat:
 
@@ -214,11 +214,46 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `Retry::exponential(max_attempts, base, max_delay)` and `Retry::fixed(max_attempts, delay)`: `max_attempts` counts every attempt (2 to 32,767). The delay before attempt n is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too. A delay and a max delay are at least 1 s.
 - `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are the two codes of an attempt over its timeout, `TaskTimeout` and `TaskStuck`: a body that does not stop ends with the second one, so write `.on_built_in(TIMEOUT_CODES)` to retry after every timeout.
-- A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A policy that retries `AttemptCrashedItsChildProcess` or `AttemptPassedChildMemoryLimit` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 - `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
-- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
+- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt of the lost run, and the next wake-up of a workflow run, run in an isolated child. Each task that had a run in the crashed child is also tested: its next attempts run alone. A task that crashes there, blocks the runtime or does not stop runs alone until 100 attempts in a row end with no crash, or until `app.tasks().share_again`. `Cluster::new().suspected_tasks(SuspectedTasks::KeepShared)` turns the tests off. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes). A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
+
+### When a Worker Is Lost
+
+By default, a body does not run again when its worker or its child process is lost, for example in a deploy without a drain: the attempt fails, and the run ends as failed. Perennial cannot know whether the body already had its outside effect. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) says why, names each code with the time when it comes, and says how to deploy without failed attempts.
+
+To run the body again, name `PROCESS_LOSS_CODES`, and give each outside effect the [operation key](/perennial/concepts/fencing-token/#the-operation-key) of the attempt:
+
+```rust
+/// The call to the payment provider. A real one sends `idempotency_key` with the request,
+/// and the provider makes one charge for each key.
+async fn charge_at_provider(order_id: &str, idempotency_key: &str) -> String {
+    format!("charge of {order_id} under the key {idempotency_key}")
+}
+
+pub struct ChargeOrder;
+
+#[perennial::task]
+impl Task for ChargeOrder {
+    const NAME: &'static str = "charge_order";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        let after_a_loss = Retry::exponential(5, Duration::from_secs(2), Duration::from_secs(60))
+            .jitter_pct(20)
+            .on_built_in(PROCESS_LOSS_CODES);
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(after_a_loss)
+    }
+
+    async fn run(attempt: Attempt, order_id: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(charge_at_provider(&order_id, attempt.operation_key()).await)
+    }
+}
+```
 
 ## Queues, priority, retention, run limits
 
@@ -270,7 +305,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. In a worker child, call only `attempt.app()`: a call of the outer client is a defect. |
-| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. An attempt stores at most the output limit of its task (`TaskSpec::output_limit(OutputLimit::AtMost(bytes))` or `OutputLimit::Unlimited`; 1 GiB when it names none). The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored, and the body goes on. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. An attempt stores at most the output limit of its task (`TaskSpec::output_limit(OutputLimit::AtMostBytes(bytes))` or `OutputLimit::Unlimited`; 1 GiB when it names none). The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored, and the body goes on. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. A value that does not encode, a value over the stored value limit and a name that the task does not declare are a defect (a panic) of the body. A write that fails for another cause is recorded, and the attempt goes on. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |

@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { type CodecContext, defineDurableFunction, defineSignal, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, SchedulePattern, TestRuntime, type ValueCodec } from "../../perennial/src/index.ts";
+import { type CodecContext, defineDurableFunction, defineSignal, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunDeadline, SchedulePattern, TestRuntime, type ValueCodec } from "../../perennial/src/index.ts";
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
@@ -18,7 +18,7 @@ const UUID_FORM = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const OPTIONS = { execution: "SHARED_ASYNC", retention: Retention.days(1) } as const;
 const GO = defineSignal({ name: "roots_go", payload: h.string(), bufferLimit: 4 });
 const TASK = defineTask({ name: "roots_task", input: h.string(), output: h.none(), timeout: Duration.seconds(30), retry: Retry.none(), ...OPTIONS });
-const FLOW = defineDurableFunction({ name: "roots_flow", version: 1, input: h.string(), output: h.none(), deadline: Duration.minutes(5), signals: [GO], ...OPTIONS });
+const FLOW = defineDurableFunction({ name: "roots_flow", version: 1, input: h.string(), output: h.none(), deadline: RunDeadline.after(Duration.minutes(5)), signals: [GO], ...OPTIONS });
 const DEFINITIONS = Definitions({ tasks: [implement(TASK, async () => ok(null))], workflows: [implement(FLOW, async () => ok(null))] });
 
 /** The kind, the id (of a schedule and a held call) and the text of the root of a context. */

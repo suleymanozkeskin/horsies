@@ -23,9 +23,11 @@ use std::any::Any;
 
 use axum::http::StatusCode;
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::operations::CallName;
-use crate::refusal::{ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind,
+};
+use perennial_core_operations::operations::CallName;
 
 use super::common::{ApiCode, ApiError};
 
@@ -42,7 +44,8 @@ const OWN_INVALID_CALL_CODES: [(InvalidCallCode, ApiCode); 2] = [
     ),
 ];
 
-/// The answer for the refusal `refusal` of a call. Pure.
+/// The answer for the refusal `refusal` of a call. It logs a cause that the answer does not show
+/// ([`ApiError::new`]).
 ///
 /// The web names no definition with a run, so a version move refuses a run as
 /// a run of another definition for one cause: the run is a graph run. That
@@ -57,7 +60,8 @@ pub(crate) fn api_error_of_refusal(refusal: &Refusal) -> ApiError {
     }
 }
 
-/// The answer for a refusal of class `kind` with the text `detail`. Pure.
+/// The answer for a refusal of class `kind` with the text `detail`. It logs a cause that the
+/// answer does not show ([`ApiError::new`]).
 ///
 /// Every class has its arm. A class that no web operation can produce
 /// answers 500 `UNEXPECTED_REFUSAL`.
@@ -165,6 +169,7 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::KeyMovedDuringCall
         | TransientCode::DatabaseServerInternalError
         | TransientCode::AppDatabaseUnreachable
+        | TransientCode::TestDatabaseInUse
         | TransientCode::DatabaseConnectionException
         | TransientCode::DatabaseConnectionRejected
         | TransientCode::DatabaseConnectionClosed
@@ -179,6 +184,10 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseObjectNotInPrerequisiteState
         | TransientCode::DatabaseObjectInUse
         | TransientCode::DatabaseStorageFailed => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
+        // The operations of the web run in the core and enter no call queue of a client.
+        TransientCode::ClientCallsInFlightLimitReached => {
+            (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+        }
     }
 }
 
@@ -196,6 +205,9 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseSchemaMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
             DeployCode::DatabasePartitionMissing => (CONFLICT, ApiCode::DatabasePartitionMissing),
             DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
+            DeployCode::DatabaseSchemaHasNoUpgradePath => {
+                (CONFLICT, ApiCode::DatabaseSchemaHasNoUpgradePath)
+            }
             DeployCode::DatabaseSchemaNewerThanClient => {
                 (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
             }
@@ -229,12 +241,12 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseConnectionVariableRefused
             | DeployCode::DatabasePasswordMissing
             | DeployCode::DatabaseAuthenticationFailedInClient
+            | DeployCode::DatabaseServerCertificateRefused
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::AppDatabaseRelayListenNotDelivered
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseInstallationNotRecorded
             | DeployCode::DatabaseInstallationTableMissing
-            | DeployCode::WorkerStoppedDuringCheck
             | DeployCode::AppDatabaseIsEngineDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::AppDatabaseOutboxOfAnotherInstallation
@@ -276,7 +288,6 @@ macro_rules! deploy_answer_arms {
             | DeployCode::WorkerThreadCpusRefused
             | DeployCode::ChildStartHookFailed
             | DeployCode::ChildBootAttemptsExhausted
-            | DeployCode::ChildSlotDefectsRepeated
             | DeployCode::ChildBaselineOverLimit
             | DeployCode::AppPreloadRefused
             | DeployCode::DatabaseServerVersionUnsupported => {

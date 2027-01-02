@@ -1,5 +1,5 @@
 //! Layer 5: workflow dataflow (dict/struct passing, `NodeOutcome`, `outcomes_of`)
-//! on a live v0.9 worker.
+//! on a live worker.
 
 use std::time::Duration;
 

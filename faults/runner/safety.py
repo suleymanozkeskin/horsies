@@ -166,7 +166,7 @@ def validate_execution_safety(
 
     prefix_res = resolve_database_prefix(env)
     if isinstance(prefix_res, Err):
-        return prefix_res
+        return Err(prefix_res.error)
 
     runnable = [e for e in entries if e.runner is not RunnerKind.MISSING]
     needs_postgres = any(
@@ -369,11 +369,14 @@ def probe_server_disposability(
                 message=f'Cannot connect to {server_label} for server disposability probe: {exc}',
             ),
         )
-    return evaluate_server_disposability(
+    evaluated = evaluate_server_disposability(
         names,
         allowed_prefix=allowed_prefix,
         server_label=server_label,
     )
+    if isinstance(evaluated, Err):
+        return Err(evaluated.error)
+    return evaluated
 
 
 def sanitized_subprocess_env(

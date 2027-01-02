@@ -33,7 +33,7 @@ _CHECK_PARAMS: Final[TransferParams] = TransferParams(sku='ACME-SKU-0001', quant
     'warehouse_transfer',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_PARAMS,),
 )
 def warehouse_transfer(

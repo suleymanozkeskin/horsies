@@ -199,6 +199,7 @@ from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAY
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
+# A limit in a unit names its unit (`at_most_bytes`); a limit of a count does not (`Cap.at_most`).
 @final
 class Cap:
     """A cap on work claimed or running at once: `Cap.UNLIMITED` or `Cap.at_most(limit)` (1 to 2,147,483,647)."""
@@ -230,7 +231,7 @@ Cap.UNLIMITED = Cap(None)
 
 @final
 class OutputLimit:
-    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    """How much live output one attempt of a task stores: `OutputLimit.at_most_bytes(limit)` or `OutputLimit.UNLIMITED`.
     The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
     not stored: the output is cut there, and the body goes on."""
 
@@ -243,7 +244,7 @@ class OutputLimit:
         self._limit = _limit
 
     @staticmethod
-    def at_most(limit: int) -> OutputLimit:
+    def at_most_bytes(limit: int) -> OutputLimit:
         """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
         return OutputLimit(limit)
 
@@ -254,10 +255,46 @@ class OutputLimit:
         return hash(('OutputLimit', self._limit))
 
     def __repr__(self) -> str:
-        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most({self._limit!r})'
+        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most_bytes({self._limit!r})'
 
 
 OutputLimit.UNLIMITED = OutputLimit(None)
+
+
+@final
+class StoredValueLimit:
+    """The size limit of one stored value: an input, a result, a signal payload or a published value.
+    `StoredValueLimit.at_most_bytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+    `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`."""
+
+    __slots__ = ('_bytes',)
+    _bytes: int | None
+    LARGEST_STORABLE: ClassVar[StoredValueLimit]
+    """The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+    follows the release when a later one can store more. A large value costs memory: several copies of it exist at once in
+    the worker, in the child process and in PostgreSQL."""
+
+    def __init__(self, _bytes: int | None) -> None:
+        self._bytes = _bytes
+
+    @staticmethod
+    def at_most_bytes(limit: int) -> StoredValueLimit:
+        """At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value."""
+        return StoredValueLimit(limit)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, StoredValueLimit) and self._bytes == other._bytes
+
+    def __hash__(self) -> int:
+        return hash(('StoredValueLimit', self._bytes))
+
+    def __repr__(self) -> str:
+        return 'StoredValueLimit.LARGEST_STORABLE' if self._bytes is None else f'StoredValueLimit.at_most_bytes({self._bytes!r})'
+
+
+StoredValueLimit.LARGEST_STORABLE = StoredValueLimit(None)
+
+_DEFAULT_STORED_VALUE_LIMIT: Final[StoredValueLimit] = StoredValueLimit.at_most_bytes(_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES)
 
 
 @final
@@ -603,6 +640,8 @@ class Once:
     workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`AlreadySent`, `AlreadyStarted`) and
     another request gives `KeyConflict`.
+
+    The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run.
     """
 
     __slots__ = ('_key', '_keep')
@@ -615,7 +654,7 @@ class Once:
 
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
         inst = object.__new__(Once)
         inst._key = key
         inst._keep = None
@@ -652,6 +691,46 @@ class PublishedValue[V](AnyPublishedValue):
 
     def _value(self, value: V) -> V:
         return value
+
+
+@final
+class RunDeadline:
+    """The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A
+    definition gives it. A start takes only a length, or nothing for the deadline of the version."""
+
+    __slots__ = ('_length',)
+    _length: timedelta | None
+    NO_DEADLINE: ClassVar[RunDeadline]
+    """The runs have no deadline. A workflow with a `WhenFull.WAIT` run limit cannot have it."""
+
+    def __init__(self, _length: timedelta | None) -> None:
+        self._length = _length
+
+    @staticmethod
+    def after(length: timedelta) -> RunDeadline:
+        """A run ends `DeadlinePassed` at this length after its due time."""
+        return RunDeadline(length)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, RunDeadline) and self._length == other._length
+
+    def __hash__(self) -> int:
+        return hash(('RunDeadline', self._length))
+
+    def __repr__(self) -> str:
+        return 'RunDeadline.NO_DEADLINE' if self._length is None else f'RunDeadline.after({self._length!r})'
+
+
+RunDeadline.NO_DEADLINE = RunDeadline(None)
+
+
+# SAFETY: `deadline` is what an untyped caller gave, of any type; only a `RunDeadline` goes on.
+def _declared_run_deadline(decorator: str, deadline: object) -> RunDeadline:
+    if not isinstance(deadline, RunDeadline):
+        raise PerennialDefect(
+            decorator, f'deadline is {deadline!r}; it is RunDeadline.after(length) or RunDeadline.NO_DEADLINE'
+        )
+    return deadline
 
 
 @final
@@ -1016,7 +1095,7 @@ class _WorkflowBase(AnyWorkflow):
         '_site',
     )
     _execution: ResolvedWorkflowExecution
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: DeclaredRetention
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1035,7 +1114,7 @@ class _WorkflowBase(AnyWorkflow):
         name: str,
         version: int,
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1082,7 +1161,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
         body: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1154,7 +1233,7 @@ class Graph[In, T](_WorkflowBase):
         # SAFETY: the graph builder of an author takes the builder and the input; the typed overloads of the decorator check them.
         builder: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
@@ -1469,7 +1548,7 @@ class DurableFunctionDecorator:
     _execution_word: Execution
     _queue: Queue
     _queue_is_set: bool
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: Retention | _NotSetType
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1487,7 +1566,7 @@ class DurableFunctionDecorator:
         execution: Execution,
         queue: Queue,
         queue_is_set: bool = True,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1649,7 +1728,7 @@ def durable_function[B](
     *,
     version: int,
     execution: Execution,
-    deadline: timedelta | None,
+    deadline: RunDeadline,
     queue: Queue | _NotSetType = _NOT_SET,
     retention: Retention | None | _NotSetType = _NOT_SET,
     signals: tuple[type[AnySignal], ...] = (),
@@ -1660,8 +1739,8 @@ def durable_function[B](
     max_steps_per_segment: int = WORKFLOW_MAX_STEPS_PER_SEGMENT,
     other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
-    """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
-    a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
+    """Declares a durable function (4 required arguments; `version` 1 to 32,767; a `WhenFull.WAIT` run limit
+    needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
 
     `other_targets` lists the definitions that the check cannot see at a call:
@@ -1676,7 +1755,7 @@ def durable_function[B](
         execution=execution,
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
-        deadline=deadline,
+        deadline=_declared_run_deadline('perennial.durable_function', deadline),
         retention=_NOT_SET if retention is None else retention,
         signals=signals,
         published=published,
@@ -1711,7 +1790,7 @@ class GraphDecorator[In]:
     _execution_word: Execution
     _queue: Queue
     _queue_is_set: bool
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: Retention | _NotSetType
     _check_inputs: tuple[In, ...]
     _signals: tuple[type[Signal[Never]], ...]
@@ -1728,7 +1807,7 @@ class GraphDecorator[In]:
         execution: Execution,
         queue: Queue,
         queue_is_set: bool = True,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType,
         check_inputs: tuple[In, ...],
         signals: tuple[type[Signal[Never]], ...],
@@ -1773,7 +1852,7 @@ def graph[In](
     *,
     version: int,
     execution: Execution,
-    deadline: timedelta | None,
+    deadline: RunDeadline,
     check_inputs: tuple[In, *tuple[In, ...]],
     queue: Queue | _NotSetType = _NOT_SET,
     retention: Retention | None | _NotSetType = _NOT_SET,
@@ -1796,7 +1875,7 @@ def graph[In](
         execution=execution,
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
-        deadline=deadline,
+        deadline=_declared_run_deadline('perennial.graph', deadline),
         retention=_NOT_SET if retention is None else retention,
         check_inputs=check_inputs,
         signals=signals,
@@ -2062,51 +2141,66 @@ class ScheduleSet:
         self._site = caller_site()
 
 
+class SuspectedTasks(Enum):
+    """What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+    the known cause."""
+
+    TEST_ALONE = 'TEST_ALONE'
+    """The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts in
+    sequence end without a crash, or until `app.tasks.share_again`."""
+    KEEP_SHARED = 'KEEP_SHARED'
+    """Only the retry of a suspected run runs alone. A new run of the same task shares a process."""
+
+
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    Defaults: `stored_value_limit` `StoredValueLimit.at_most_bytes(8_388_608)` (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    `suspected_tasks` `SuspectedTasks.TEST_ALONE`; `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000.
     """
 
     __slots__ = (
-        '_stored_value_limit_bytes',
+        '_stored_value_limit',
         '_repeat_records',
         '_worker_snapshots',
         '_incident_records',
         '_batches_at_once',
         '_lock_entries_for_other_apps',
+        '_suspected_tasks',
         '_cluster_cap',
         '_site',
     )
-    _stored_value_limit_bytes: int
+    _stored_value_limit: StoredValueLimit
     _repeat_records: timedelta
     _worker_snapshots: timedelta
     _incident_records: timedelta
     _batches_at_once: int
     _lock_entries_for_other_apps: int
+    _suspected_tasks: SuspectedTasks
     _cluster_cap: Cap
     _site: SourceSite | None
 
     def __init__(
         self,
         *,
-        stored_value_limit_bytes: int = _defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES,
+        stored_value_limit: StoredValueLimit = _DEFAULT_STORED_VALUE_LIMIT,
         repeat_records: timedelta = _defaults.CLUSTER_REPEAT_RECORDS,
         worker_snapshots: timedelta = _defaults.CLUSTER_WORKER_SNAPSHOTS,
         incident_records: timedelta = _defaults.CLUSTER_INCIDENT_RECORDS,
         batches_at_once: int = _defaults.CLUSTER_BATCHES_AT_ONCE,
         lock_entries_for_other_apps: int = _defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS,
+        suspected_tasks: SuspectedTasks = SuspectedTasks.TEST_ALONE,
         cluster_cap: Cap = Cap.UNLIMITED,
     ) -> None:
-        self._stored_value_limit_bytes = stored_value_limit_bytes
+        self._stored_value_limit = stored_value_limit
         self._repeat_records = repeat_records
         self._worker_snapshots = worker_snapshots
         self._incident_records = incident_records
         self._batches_at_once = batches_at_once
         self._lock_entries_for_other_apps = lock_entries_for_other_apps
+        self._suspected_tasks = suspected_tasks
         self._cluster_cap = cluster_cap
         self._site = caller_site()
 

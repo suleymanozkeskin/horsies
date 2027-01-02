@@ -177,6 +177,8 @@ NAMES: dict[str, str] = {
     "schedules.fires:NotRead": "ScheduleFiresReadReason",
     "queues.state:NotRead": "QueueReadReason",
     "queues.pause:NotApplied": "QueueCommandReason",
+    "tasks.state:NotRead": "TaskStateReadReason",
+    "tasks.run_alone:NotApplied": "TaskCommandReason",
     "limits.set_max_open:NotApplied": "LimitSetMaxOpenReason",
     "limits.state:NotRead": "LimitReadReason",
     "limits.list_runs:NotRead": "LimitRunsReadReason",
@@ -464,19 +466,19 @@ def render(model: model_module.Model) -> str:
     out.append(");")
     out.append("")
     out.append("code_parts!(BuiltInCode => FailureCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["BuiltInCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "BuiltInCode")], "    "))
     out.append("});")
     out.append("code_parts!(WorkflowFailureCause => FailureCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["WorkflowFailureCause"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "WorkflowFailureCause")], "    "))
     out.append("});")
     out.append("code_parts!(TransientCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["TransientCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "TransientCode")], "    "))
     out.append("});")
     out.append("code_parts!(DeployCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["DeployCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "DeployCode")], "    "))
     out.append("});")
     out.append("code_parts!(CallerTransactionCode => CallerStatementCause {")
-    out.extend(wrap([camel(c) for c in model.catalogs["CallerTransactionCode"]], "    "))
+    out.extend(wrap([camel(c) for c in rust_catalog(model, "CallerTransactionCode")], "    "))
     out.append("});")
     out.append("")
     out.append("// " + "-" * 117)

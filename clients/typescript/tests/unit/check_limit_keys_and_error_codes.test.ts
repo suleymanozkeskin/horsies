@@ -21,6 +21,7 @@ import {
   implement,
   ok,
   type KeyedRunLimit,
+  RunDeadline,
   RunLimit,
   type Schema,
 } from "../../perennial/src/index.ts";
@@ -81,8 +82,8 @@ describe("the key field of a run limit", () => {
     const input = h.object({ customer: h.string() });
     // SAFETY: the type refuses this key field; the test gives it to the check at run time.
     const runLimit = LIMIT.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>;
-    const flow = defineDurableFunction({ name: "keyed_flow", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), runLimit });
-    const graph = defineGraph({ name: "keyed_graph", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), runLimit });
+    const flow = defineDurableFunction({ name: "keyed_flow", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), runLimit });
+    const graph = defineGraph({ name: "keyed_graph", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), runLimit });
     const step = defineTask({ name: "keyed_step", ...BASE, input: h.int() });
 
     const problems = hostProblems(
@@ -131,7 +132,7 @@ describe("an error whose data has the member `kind`", () => {
   });
 
   it("is judged for a durable function too", () => {
-    const flow = defineDurableFunction({ name: "labels_flow", version: 2, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: null, errors: [Labelled] });
+    const flow = defineDurableFunction({ name: "labels_flow", version: 2, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE, errors: [Labelled] });
     assert.deepEqual(hostProblems(Definitions({ workflows: [implement(flow, async () => ok(1))] })).map((problem) => [problem.code, problem.subject]), [
       ["ERROR_DATA_MEMBER_RESERVED", { kind: "WORKFLOW_VERSION", name: "labels_flow", version: 2 }],
     ]);
@@ -152,7 +153,7 @@ describe("two errors of one definition with one code", () => {
   it("are ERROR_CODE_REPEATED: a reader cannot tell which one a run has", () => {
     const task = defineTask({ name: "pays", ...BASE, input: h.none(), errors: [Declined, DeclinedAgain] });
     const step = defineDatabaseStepTask({ name: "pays_in_a_step", input: h.none(), output: h.int(), timeout: Duration.seconds(5), errors: [Declined, DeclinedAgain] });
-    const flow = defineDurableFunction({ name: "pays_flow", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: null, errors: [Declined, DeclinedAgain] });
+    const flow = defineDurableFunction({ name: "pays_flow", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE, errors: [Declined, DeclinedAgain] });
     assert.deepEqual(problemsOf(Definitions({ tasks: [implement(task, async () => ok(1))] })), ["ERROR_CODE_REPEATED"]);
     assert.deepEqual(problemsOf(Definitions({ tasks: [implement(step, async () => ok(1))] })), ["ERROR_CODE_REPEATED"]);
     assert.deepEqual(problemsOf(Definitions({ workflows: [implement(flow, async () => ok(1))] })), ["ERROR_CODE_REPEATED"]);

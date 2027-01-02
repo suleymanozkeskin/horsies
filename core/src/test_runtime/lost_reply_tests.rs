@@ -13,7 +13,7 @@
 //!   with a lost connection.
 //!
 //! The case tables name every operation of
-//! [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS); a test
+//! [`OPERATION_SCHEMAS`](crate::client::operation_list::OPERATION_SCHEMAS); a test
 //! fails for an operation that has no case, so a new operation needs one.
 
 #![deny(
@@ -36,24 +36,24 @@ use super::tests::{
     TASK_FLOW,
 };
 use super::*;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::registries::RetentionFamily;
-use crate::broker::repeat::{ChangeTokenText, FeedPositionText, WorkerIdText};
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_waits::ChangeToken;
-use crate::catalog::CodeEnum;
-use crate::core::history::commands::CoverageOptions;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::list::OPERATION_SCHEMAS;
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task as task_json, task_item, whole, workflow_item,
 };
-use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::test_support::{answered, refused};
-use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::own_process::OwnProcess;
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::signals::{
+use crate::client::operation_tests::wire_support::{answered, refused};
+use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_model::catalog::CodeEnum;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::wire::schema::WireEntry;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 
@@ -95,7 +95,7 @@ async fn caught<T, F: std::future::Future<Output = T>>(case: F) -> Result<T, Str
     match std::panic::AssertUnwindSafe(case).catch_unwind().await {
         Ok(output) => Ok(output),
         Err(payload) => Err(
-            match payload.downcast_ref::<crate::refusal::PerennialDefect>() {
+            match payload.downcast_ref::<perennial_core_model::refusal::PerennialDefect>() {
                 Some(defect) => format!("a defect: {}", defect.cause.text()),
                 None => payload
                     .downcast_ref::<String>()
@@ -162,6 +162,8 @@ fn form_of(op: &str) -> Lost {
         | "fire_schedule"
         | "pause_queue"
         | "resume_queue"
+        | "run_task_alone"
+        | "share_task_again"
         | "set_max_open"
         | "drain_worker" => Lost::ReadsTheState,
         _ => Lost::Read,
@@ -181,8 +183,8 @@ impl Fx {
         database
             .client()
             .batch_execute(
-                "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
-                 VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
+                "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) \
+                 VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}', '-infinity') ON CONFLICT ((true)) DO NOTHING",
             )
             .await
             .expect("seed the feed counter");
@@ -346,14 +348,16 @@ impl Fx {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-                SLEEP_FLOW.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    SLEEP_FLOW.to_owned(),
+                ),
             signal_name: super::tests::APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
             dedup: SignalDedup::ByKey("ask-1".to_owned()),
-            request_id: crate::core::history::identity::uuid7::mint_workflow_id().expect("an id"),
+            request_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+                .expect("an id"),
         };
         let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
         let pools = self.runtime.control_pools().expect("pools");
@@ -574,6 +578,19 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
     }
 }
 
+/// The arguments of the calls on the placement of a task. A task shares its
+/// process again only after it ran alone.
+async fn args_of_task_placement(fx: &Fx, op: &str) -> Value {
+    match op {
+        "read_task_placement" => json!({"name": ECHO}),
+        "share_task_again" => {
+            let _alone = answered(fx.call("run_task_alone", named(ECHO), &[]).await);
+            named(ECHO)
+        }
+        _ => named(ECHO),
+    }
+}
+
 /// The arguments of the commands, the schedules, the queues, the limits, the
 /// feed and the ops calls.
 async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
@@ -633,6 +650,9 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "resume_queue" => {
             let _paused = answered(fx.call("pause_queue", named("default"), &[]).await);
             with(named("default"))
+        }
+        "read_task_placement" | "run_task_alone" | "share_task_again" => {
+            with(args_of_task_placement(fx, op).await)
         }
         "set_max_open" => with(json!({"name": LIMIT, "max_open": 3, "reason": REASON})),
         "read_limit_state" => with(json!({"name": LIMIT})),
@@ -785,6 +805,9 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
             if op == "pause_queue" {
                 let _resumed = answered(fx.call("resume_queue", named("default"), &[]).await);
             }
+            if op == "run_task_alone" {
+                let _shared = answered(fx.call("share_task_again", named(ECHO), &[]).await);
+            }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(covered.len(), client_schemas().len());
@@ -857,15 +880,15 @@ struct InstallOutboxLostReply {
     table: super::faults::LostReplyTable,
 }
 
-impl crate::operations::sealed::Sealed for InstallOutboxLostReply {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for InstallOutboxLostReply {}
 
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(
         &'a self,
-        apply: crate::operations::OperationFuture<'a, crate::client::AnyAnswer>,
-    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<crate::client::AnyAnswer>>
+        apply: perennial_core_operations::operations::OperationFuture<'a, ()>,
+    ) -> perennial_core_operations::operations::OperationFuture<'a, crate::client::CrashOr<()>>
     {
-        Box::pin(async move { Ok(crate::client::CrashOr::Completed(apply.await?)) })
+        Box::pin(async move { apply.await.map(crate::client::CrashOr::Completed) })
     }
 
     fn take_lost_reply(&self, call: CallName) -> crate::client::LostReplyArm {
@@ -893,10 +916,12 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
     }
     use std::collections::BTreeMap;
 
+    use crate::client::operation_tests::wire_sends_test_support::client_giving_up_after;
     use crate::client::GiveUpAfter;
-    use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
-    use crate::operations::wire::families::sends::test_support::client_giving_up_after;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseManifest, AppDatabasesManifest,
+    };
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     on_big_stack(|| async {
         let main = TaskSendFixture::new().await;

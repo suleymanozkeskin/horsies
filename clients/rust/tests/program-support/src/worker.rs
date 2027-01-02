@@ -40,12 +40,24 @@ fn process_error(subject: &str, cause: impl std::fmt::Display) -> SupportError {
 }
 
 /// Sends `signal` to the process group of `pid`. The group exists as long as the process or one of its children runs.
+/// A pid that names no single process sends nothing ([`group_of`]).
 fn signal_group(pid: u32, signal: libc::c_int) {
-    let Ok(group) = libc::pid_t::try_from(pid) else {
+    let Some(group) = group_of(pid) else {
         return;
     };
-    // SAFETY: `kill` reads its two integer arguments only. A negative pid names the group that this value started.
+    // SAFETY: `kill` reads its two integer arguments only. The group is positive, so its negative names the group that
+    // this value started, and never the group of this process (0) or every process (-1).
     let _sent = unsafe { libc::kill(-group, signal) };
+}
+
+/// The process group that the child `pid` leads (it starts with `process_group(0)`): its pid as a positive `pid_t`.
+/// `None` for a pid that names no single process: `kill(-0)` would signal the group of this process, and a pid above the
+/// largest `pid_t` gives no `pid_t`. Pure.
+fn group_of(pid: u32) -> Option<libc::pid_t> {
+    match libc::pid_t::try_from(pid) {
+        Ok(group) if group > 0 => Some(group),
+        Ok(_) | Err(_) => None,
+    }
 }
 
 impl WorkerProcess {
@@ -176,4 +188,18 @@ pub async fn wait_for_workers(
 /// Waits until the health report of `app` lists at least one worker, or `bound` passes.
 pub async fn wait_for_worker(app: &Client, bound: Duration) -> Result<(), SupportError> {
     wait_for_workers(app, 1, bound).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_positive_pid_t_names_a_group() {
+        assert_eq!(group_of(4242), Some(4242));
+        assert_eq!(group_of(i32::MAX as u32), Some(i32::MAX));
+        for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(group_of(pid), None, "{pid}");
+        }
+    }
 }

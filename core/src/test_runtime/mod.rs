@@ -36,13 +36,13 @@ mod attempts;
 pub mod bodies;
 mod clock;
 mod connection;
-mod crash;
+
 mod day_ranges;
 mod engine;
 #[cfg(test)]
 mod failed_step_tests;
 mod faults;
-mod faults_not_met;
+
 #[cfg(test)]
 mod feed_tests;
 mod guard;
@@ -58,16 +58,18 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use crate::operations::CallName;
 pub use bodies::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
     StandIns,
 };
-pub(crate) use clock::INSTALL_TEST_CLOCK_SQL;
 use clock::TEST_SCHEMA_MARKER;
 pub use clock::{ClockError, TestClock};
-pub(crate) use crash::{crash_site, current_crash_plan, is_crash_payload, with_crash_plan};
-pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
+pub(crate) use perennial_core_model::core::crash_points::{
+    crash_site, current_crash_plan, is_crash_payload, with_crash_plan,
+};
+pub use perennial_core_model::core::crash_points::{CrashPlan, CrashPoint, CrashUnwind};
+use perennial_core_operations::operations::CallName;
+use perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 pub use stepping::StepError;
 
 use bodies::{overridable_task, OverridableDatabaseStep};
@@ -78,16 +80,10 @@ use engine::{BootInputs, Worker};
 use faults::{
     BootFacts, EngineState, LostReplyReach, LostReplyTable, RuntimeShared, LOST_REPLY_NOT_ARMABLE,
 };
-pub use faults_not_met::{FaultNotMet, FaultsNotMet};
 pub use guard::GuardRefusal;
 use guard::{hold_database, read_schema_state, DatabaseGuard, SchemaState};
+pub use perennial_core_model::core::faults_not_met::{FaultNotMet, FaultsNotMet};
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::SchemaInstallError;
-use crate::broker::migrations::{install_schema_on, InstallLockPlan};
-use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DeclaredDefinitions,
     DurableBodyScan, InvalidConfig, RecordUnionDeclaration,
@@ -97,18 +93,27 @@ use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsEndpoint,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
-use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
-use crate::core::PostgresConfig;
-use crate::db::{ConnectPlan, LoopWork, PERENNIAL_SCHEMA};
-use crate::host::{
+use crate::live_check::replay_test::{ReplayReport, ReplayTest};
+use perennial_core_db::db::{ConnectPlan, LoopWork, PERENNIAL_SCHEMA};
+use perennial_core_durable::host::{
     AppCode, AppCodeParts, DatabaseStepBody, StoredValueOwner, StoredValueTypeCheck, WorkflowCode,
     WorkflowCodeKey,
 };
-use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
-use crate::refusal::{Refusal, RegisteredName};
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::queue::DEFAULT_QUEUE_PRIORITY;
+use perennial_core_model::core::config::recovery::{
+    WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN,
+};
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
+use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind, WorkflowForm};
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{Refusal, RegisteredName};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::migrations::SchemaInstallError;
+use perennial_core_store::broker::migrations::{install_schema_on, InstallLockPlan};
+use perennial_core_store::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.
@@ -270,7 +275,7 @@ impl IntoFuture for CreateTestRuntime {
 /// The parts of the code of an app that a deploy keeps: everything but the
 /// workflow code.
 struct CodeKit {
-    tasks: crate::core::TaskRegistry,
+    tasks: perennial_core_model::core::TaskRegistry,
     database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
     value_types: BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>,
     codec: AppCodec,
@@ -329,7 +334,7 @@ fn client_config_of(
 ) -> ClientConfigData {
     ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(url),
+            perennial_core_model::manifest::core_database_url(url),
         ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
@@ -341,7 +346,7 @@ fn client_config_of(
         },
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after,
         sites: crate::client::ConfigSites::not_captured(),
     }
@@ -370,7 +375,7 @@ fn wrap_database_steps(
 /// Wraps the body of each task of `parts`, so that a stand-in of the test
 /// comes first where a queued attempt or an inline step runs the task.
 fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
-    let mut wrapped = crate::core::TaskRegistry::new();
+    let mut wrapped = perennial_core_model::core::TaskRegistry::new();
     for (name, registered) in parts.tasks.iter() {
         let body = overridable_task(name, registered, stand_ins);
         if let Err(refused) = wrapped.register(name, body) {
@@ -488,7 +493,7 @@ impl TestRuntime {
 
     /// The ids that the registration of the current worker gave (the
     /// retention classes, the queues, the routes).
-    pub async fn registered_ids(&self) -> crate::broker::registries::RegisteredIds {
+    pub async fn registered_ids(&self) -> perennial_core_store::broker::registries::RegisteredIds {
         self.shared.engine.lock().await.worker.ids.clone()
     }
 
@@ -504,7 +509,9 @@ impl TestRuntime {
         self.shared.crash.armed()
     }
 
-    /// The next call of this name commits and then loses its reply once.
+    /// The next call of this name commits and then loses its reply once. Each
+    /// arm stands for one call: armed twice, the next two calls of this name
+    /// lose a reply.
     /// The in-call repair of the app judges the lost reply as it judges a
     /// real one: a write is repeated (or called again, with a key), a read
     /// is retried, and the app sees the success. A call that no repair
@@ -534,23 +541,24 @@ impl TestRuntime {
 
     fn arm_lost_reply(&self, call: CallName, reach: LostReplyReach) {
         if LOST_REPLY_NOT_ARMABLE.contains(&call) {
-            crate::refusal::PerennialDefect {
-                subject: crate::refusal::DefectSubject::Call(call),
-                cause: crate::refusal::DefectCause::LostReplyNotArmable,
+            perennial_core_model::refusal::PerennialDefect {
+                subject: perennial_core_model::refusal::DefectSubject::Call(call),
+                cause: perennial_core_model::refusal::DefectCause::LostReplyNotArmable,
             }
             .raise();
         }
         self.shared.lost_replies.arm(call, reach);
     }
 
-    /// The call whose lost reply is armed: `None` once a call used it.
+    /// The call of the first lost reply that is still armed: `None` once the calls
+    /// used each arm.
     pub fn lost_reply_armed(&self) -> Option<CallName> {
         self.shared.lost_replies.armed()
     }
 
     /// The faults that the test armed and that did not happen: the point that
-    /// is still armed, the call whose reply was not lost, and each fault that
-    /// another one replaced before it happened. A client reads it at the end
+    /// is still armed, each armed call whose reply was not lost, and each
+    /// crash point that another one replaced before it happened. A client reads it at the end
     /// of the test; `None` when each armed fault happened.
     pub fn faults_not_met(&self) -> Option<FaultsNotMet> {
         self.shared.faults_not_met()
@@ -618,7 +626,7 @@ impl TestRuntime {
     #[cfg(test)]
     pub(crate) fn control_pools(
         &self,
-    ) -> Result<Arc<crate::broker::pools::OpenPools>, PoolSettingsError> {
+    ) -> Result<Arc<perennial_core_store::broker::pools::OpenPools>, PoolSettingsError> {
         self.control.pools()
     }
 
@@ -641,7 +649,11 @@ impl TestRuntime {
             shared: &self.shared,
             app_facts: self.app.attempt_app_facts(),
         };
-        let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
+        let outcome = perennial_core_model::core::crash_points::run_with_plan(
+            self.shared.crash.clone(),
+            stepper.step(),
+        )
+        .await;
         match outcome {
             Ok(Ok(work)) => Ok(work == stepping::StepWork::Ran),
             Ok(Err(error)) => Err(StepFailure::Engine(error)),
@@ -697,7 +709,12 @@ impl TestRuntime {
     /// `ReplayTest` of the app, over the code that the runtime runs now.
     ///
     /// Errors: the refusal of the call.
-    pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, Refusal> {
+    pub fn replay_test(&self, max_runs: u32) -> EntryFuture<'_, Result<ReplayReport, Refusal>> {
+        Box::pin(self.replay_live_runs(max_runs))
+    }
+
+    /// The body of [`Self::replay_test`].
+    async fn replay_live_runs(&self, max_runs: u32) -> Result<ReplayReport, Refusal> {
         let operation = ReplayTest::new(
             self.current_code(),
             Arc::clone(&self.shared.boot.definitions),
@@ -725,7 +742,12 @@ impl TestRuntime {
     ///
     /// Errors: [`TestRuntimeError::Server`] names a failed drop; the schema
     /// stays, marked, and the next runtime on the database drops it.
-    pub async fn close(self) -> Result<(), TestRuntimeError> {
+    pub fn close(self) -> EntryFuture<'static, Result<(), TestRuntimeError>> {
+        Box::pin(self.close_and_drop_the_schema())
+    }
+
+    /// The body of [`Self::close`].
+    async fn close_and_drop_the_schema(self) -> Result<(), TestRuntimeError> {
         let TestRuntime {
             plan,
             control,
@@ -758,9 +780,10 @@ impl TestRuntime {
 async fn hold(plan: &ConnectPlan) -> Result<DatabaseGuard, TestRuntimeError> {
     hold_database(plan).await.map_err(|refusal| match refusal {
         GuardRefusal::InUse => TestRuntimeError::DatabaseInUse(refusal),
-        GuardRefusal::IsProduction | GuardRefusal::Failed { .. } => {
-            TestRuntimeError::Guard(refusal)
-        }
+        GuardRefusal::IsProduction
+        | GuardRefusal::LockNotTaken(_)
+        | GuardRefusal::StateNotRead(_)
+        | GuardRefusal::StateMalformed { .. } => TestRuntimeError::Guard(refusal),
     })
 }
 
@@ -845,7 +868,7 @@ fn check_bodies(
             .map(|workflow| workflow.form);
         let has_body = match (
             RegisteredName::new(declared.workflow_name.clone()),
-            crate::core::workflow::WorkflowVersionNumber::new(declared.version),
+            perennial_core_model::core::workflow::WorkflowVersionNumber::new(declared.version),
         ) {
             (Ok(name), Ok(version)) => workflows
                 .durable_body(&WorkflowCodeKey { name, version })
@@ -941,7 +964,9 @@ async fn mark_test_schema(direct: &DirectConnection) -> Result<(), TestRuntimeEr
 
 /// The codec that the claim of the in-process worker decodes the inputs
 /// with: the codec of the app, or none for plain values. Pure.
-fn coordinator_codec_of(codec: &AppCodec) -> Option<Arc<dyn crate::core::value_codec::ValueCodec>> {
+fn coordinator_codec_of(
+    codec: &AppCodec,
+) -> Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>> {
     match codec {
         AppCodec::PlainValues => None,
         AppCodec::Codec(codec) => Some(Arc::clone(codec)),
@@ -954,7 +979,7 @@ async fn boot_worker(
     definitions: &Arc<AppDefinitions>,
     queues: &[QueueDeclaration],
     wake_up_crash_limit: i16,
-    codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
+    codec: Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>>,
 ) -> Result<Worker, TestRuntimeError> {
     Worker::boot(&BootInputs {
         plan,

@@ -289,8 +289,8 @@ fn set_definition(answer: &Bound<'_, PyDict>, definition: &RunDefinition) -> PyR
     Ok(())
 }
 
-#[pyfunction]
-pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
+/// The call of the lost call text: its subtag.
+fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
     let subtag = subtag_of_text(text).map_err(|e| text_form_err(&e))?;
     Ok(match subtag {
         LostCallSubtag::TaskSend => "TASK_SEND",
@@ -306,8 +306,7 @@ pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
 
 /// Whether the call of the lost call text had an idempotency key: `"KEYED"` or
 /// `"UNKEYED"`.
-#[pyfunction]
-pub fn lost_call_key(text: &str) -> PyResult<&'static str> {
+fn lost_call_key(text: &str) -> PyResult<&'static str> {
     Ok(match key_of_text(text).map_err(|e| text_form_err(&e))? {
         LostCallKey::Keyed => "KEYED",
         LostCallKey::Unkeyed => "UNKEYED",
@@ -322,8 +321,7 @@ pub fn lost_call_key(text: &str) -> PyResult<&'static str> {
 ///   (`"GRAPH"` or `"DURABLE_FUNCTION"`);
 /// - `"SIGNAL_TARGET"`: `runs` (the run that the signal named); the call
 ///   holds no definition of that run.
-#[pyfunction]
-pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
+fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let found = runs_of_text(text).map_err(|e| text_form_err(&e))?;
     let answer = PyDict::new(py);
     match found {
@@ -348,6 +346,19 @@ pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, P
         }
     }
     Ok(answer)
+}
+
+/// The call, the key form and the runs of the lost call text in one call:
+/// [`lost_call_subtag`], [`lost_call_key`] and [`lost_call_runs`].
+#[pyfunction]
+pub fn lost_call_parse<'py>(
+    py: Python<'py>,
+    text: &str,
+) -> PyResult<(&'static str, &'static str, Bound<'py, PyDict>)> {
+    let subtag = lost_call_subtag(text)?;
+    let key = lost_call_key(text)?;
+    let runs = lost_call_runs(py, text)?;
+    Ok((subtag, key, runs))
 }
 
 #[pyfunction]
@@ -501,9 +512,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_page_cursor, module)?)?;
     module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
     module.add_function(wrap_pyfunction!(held_call_id, module)?)?;
-    module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
-    module.add_function(wrap_pyfunction!(lost_call_key, module)?)?;
-    module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
+    module.add_function(wrap_pyfunction!(lost_call_parse, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
     module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;
     module.add_function(wrap_pyfunction!(reset_installation_async, module)?)?;

@@ -36,6 +36,7 @@ __all__ = [
     'WorkflowStateChangeCause',
     'PROCESS_LOSS_CODES',
     'TIMEOUT_CODES',
+    'DEPLOY_CODES_THAT_MAY_CLEAR',
     'CALL_FIELDS_PYTHON',
 ]
 
@@ -178,6 +179,15 @@ class CallName(Enum):
     RESUME_QUEUE = 'RESUME_QUEUE'
     """The call `RESUME_QUEUE`."""
 
+    TASK_STATE = 'TASK_STATE'
+    """The call `TASK_STATE`."""
+
+    RUN_TASK_ALONE = 'RUN_TASK_ALONE'
+    """The call `RUN_TASK_ALONE`."""
+
+    SHARE_TASK_AGAIN = 'SHARE_TASK_AGAIN'
+    """The call `SHARE_TASK_AGAIN`."""
+
     SET_MAX_OPEN = 'SET_MAX_OPEN'
     """The call `SET_MAX_OPEN`."""
 
@@ -281,6 +291,8 @@ class RefusalCode(Enum):
     APP_DATABASE_UNREACHABLE = 'APP_DATABASE_UNREACHABLE'
     """The code of a `TransientError` refusal: the database could not serve the call."""
 
+    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
+
     DATABASE_SERVER_INTERNAL_ERROR = 'DATABASE_SERVER_INTERNAL_ERROR'
 
     DATABASE_CONNECTION_EXCEPTION = 'DATABASE_CONNECTION_EXCEPTION'
@@ -325,6 +337,8 @@ class RefusalCode(Enum):
     DATABASE_STORAGE_FAILED = 'DATABASE_STORAGE_FAILED'
     """The code of a `TransientError` refusal: the database could not serve the call."""
 
+    CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED = 'CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED'
+
     DATABASE_SERVER_DISK_FULL = 'DATABASE_SERVER_DISK_FULL'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -348,6 +362,8 @@ class RefusalCode(Enum):
 
     DATABASE_SCHEMA_NOT_OWN_CHAIN = 'DATABASE_SCHEMA_NOT_OWN_CHAIN'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH = 'DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH'
 
     DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
@@ -504,11 +520,10 @@ class RefusalCode(Enum):
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = 'CHILD_BOOT_ATTEMPTS_EXHAUSTED'
     """A child process slot used all its boot attempts and no child came up. `detail` names the last failure."""
 
-    CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
-    """A child process slot met a defect again and again, with no finished task between them. `detail` names the last one."""
-
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
-    """The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget."""
+    """A child process slot met a defect again and again, with no finished task between them. `detail` names the last one.
+    The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
+    """
 
     APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
 
@@ -553,9 +568,6 @@ class RefusalCode(Enum):
     DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
-    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
-    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
-
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -573,6 +585,11 @@ class RefusalCode(Enum):
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
+
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
+    """The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    validity. `detail` names the cause.
+    """
 
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
     """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
@@ -639,11 +656,10 @@ class RefusalCode(Enum):
     TEST_DATABASE_IS_PRODUCTION = 'TEST_DATABASE_IS_PRODUCTION'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
-    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
     FEED_START_POSITION_OUT_OF_RANGE = 'FEED_START_POSITION_OUT_OF_RANGE'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    """
 
     DURATION_OVER_MAXIMUM = 'DURATION_OVER_MAXIMUM'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
@@ -915,6 +931,16 @@ class RefusalCode(Enum):
     by a failed statement of the caller.
     """
 
+    SQLSTATE_NOT_CLASSIFIED = 'SQLSTATE_NOT_CLASSIFIED'
+    """The cause of a `CallerTransactionFailed` refusal: the server refused a statement
+    with a SQLSTATE that Perennial does not classify.
+    """
+
+    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
+    """The cause of a `CallerTransactionFailed` refusal: the caller's driver failed a
+    statement and gave no SQLSTATE that can be read.
+    """
+
     COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
     """The code of a domain or recovery class of refusal."""
 
@@ -1003,11 +1029,6 @@ class DefectCauseCode(Enum):
 
     WORKER_START_REFUSED = 'WORKER_START_REFUSED'
     """The worker did not start, and no code of serve names the cause."""
-
-    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
-    """The driver of the caller's transaction failed a statement by itself:
-    the error did not come from the server.
-    """
 
     TEST_RUNTIME_STEP_FAILED = 'TEST_RUNTIME_STEP_FAILED'
     """A test runtime could not go on, for a cause that no database condition
@@ -1425,6 +1446,15 @@ class CheckProblemCode(Enum):
     SYNCHRONOUS_REPLICATION_OFF = 'SYNCHRONOUS_REPLICATION_OFF'
     """The check problem `SYNCHRONOUS_REPLICATION_OFF`."""
 
+    STATEMENT_TIMEOUT_OFF = 'STATEMENT_TIMEOUT_OFF'
+    """The check problem `STATEMENT_TIMEOUT_OFF`."""
+
+    POOLED_SESSION_LACKS_PLANNER_SETTINGS = 'POOLED_SESSION_LACKS_PLANNER_SETTINGS'
+    """The check problem `POOLED_SESSION_LACKS_PLANNER_SETTINGS`."""
+
+    DATABASE_SERVER_IDENTITY_NOT_VERIFIED = 'DATABASE_SERVER_IDENTITY_NOT_VERIFIED'
+    """The check problem `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`."""
+
     SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = 'SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED'
     """The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`."""
 
@@ -1442,6 +1472,9 @@ class CheckProblemCode(Enum):
 
     TASK_RUNS_WITHOUT_LIVE_WORKER = 'TASK_RUNS_WITHOUT_LIVE_WORKER'
     """The check problem `TASK_RUNS_WITHOUT_LIVE_WORKER`."""
+
+    TASK_RUNS_ALONE = 'TASK_RUNS_ALONE'
+    """The check problem `TASK_RUNS_ALONE`."""
 
     SCHEDULE_STORED_INPUT_DOES_NOT_FIT = 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT'
     """The check problem `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`."""
@@ -1622,11 +1655,15 @@ class BuiltInCode(Enum):
 
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
 
+    ATTEMPT_PASSED_CHILD_MEMORY_LIMIT = 'ATTEMPT_PASSED_CHILD_MEMORY_LIMIT'
+
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
 
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
 
     ATTEMPT_LOST_WITH_WORKER = 'ATTEMPT_LOST_WITH_WORKER'
+
+    ATTEMPT_LOST_NOT_HELD_BY_WORKER = 'ATTEMPT_LOST_NOT_HELD_BY_WORKER'
 
     ATTEMPT_LOST_AT_WORKER_SHUTDOWN = 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN'
 
@@ -1637,6 +1674,14 @@ class BuiltInCode(Enum):
     ATTEMPT_LOST_SEAT_START_TIMED_OUT = 'ATTEMPT_LOST_SEAT_START_TIMED_OUT'
 
     ATTEMPT_LOST_SEAT_START_FAILED = 'ATTEMPT_LOST_SEAT_START_FAILED'
+
+    ATTEMPT_LOST_BEFORE_BODY_START = 'ATTEMPT_LOST_BEFORE_BODY_START'
+
+    ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED = 'ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED'
+
+    ATTEMPT_LOST_AFTER_BODY_RETURNED = 'ATTEMPT_LOST_AFTER_BODY_RETURNED'
+
+    ATTEMPT_LOST_CLIENT_DEFECT = 'ATTEMPT_LOST_CLIENT_DEFECT'
 
     NEIGHBOUR_BLOCKED_LOOP = 'NEIGHBOUR_BLOCKED_LOOP'
 
@@ -1663,6 +1708,8 @@ class BuiltInCode(Enum):
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
     RESULT_REFUSED_BY_DATABASE = 'RESULT_REFUSED_BY_DATABASE'
+
+    RESULT_ENCODE_RAISED = 'RESULT_ENCODE_RAISED'
 
     TASK_CANCELLED = 'TASK_CANCELLED'
 
@@ -1741,6 +1788,8 @@ class DeployCode(Enum):
     SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS = 'SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS'
 
     DATABASE_SCHEMA_NOT_OWN_CHAIN = 'DATABASE_SCHEMA_NOT_OWN_CHAIN'
+
+    DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH = 'DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH'
 
     DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT'
 
@@ -1834,8 +1883,6 @@ class DeployCode(Enum):
 
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = 'CHILD_BOOT_ATTEMPTS_EXHAUSTED'
 
-    CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
-
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
 
     APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
@@ -1868,8 +1915,6 @@ class DeployCode(Enum):
 
     DATABASE_INSTALLATION_TABLE_MISSING = 'DATABASE_INSTALLATION_TABLE_MISSING'
 
-    WORKER_STOPPED_DURING_CHECK = 'WORKER_STOPPED_DURING_CHECK'
-
     DATABASE_SERVER_VERSION_UNSUPPORTED = 'DATABASE_SERVER_VERSION_UNSUPPORTED'
 
     WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
@@ -1881,6 +1926,8 @@ class DeployCode(Enum):
     DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
 
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
 
@@ -1927,8 +1974,6 @@ class InvalidCallCode(Enum):
     WORKER_CONFIG_MISSING = 'WORKER_CONFIG_MISSING'
 
     TEST_DATABASE_IS_PRODUCTION = 'TEST_DATABASE_IS_PRODUCTION'
-
-    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
 
     DURATION_OVER_MAXIMUM = 'DURATION_OVER_MAXIMUM'
 
@@ -2228,6 +2273,10 @@ class SeatEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = 'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2306,6 +2355,12 @@ class WakeUpEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+    """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
+
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = 'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS'
+    """The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed."""
 
 
 class StateChangeCause(Enum):
@@ -2458,6 +2513,8 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
     BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
     BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+    BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+    BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
     BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     BuiltInCode.NEIGHBOUR_STUCK,
 )
@@ -2466,6 +2523,16 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.TASK_TIMEOUT,
     BuiltInCode.TASK_STUCK,
+)
+
+
+DEPLOY_CODES_THAT_MAY_CLEAR: Final[tuple[DeployCode, ...]] = (
+    DeployCode.DATABASE_SERVER_DISK_FULL,
+    DeployCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS,
+    DeployCode.DATABASE_READ_ONLY,
+    DeployCode.RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD,
+    DeployCode.CHILD_START_HOOK_FAILED,
+    DeployCode.CHILD_BOOT_ATTEMPTS_EXHAUSTED,
 )
 
 

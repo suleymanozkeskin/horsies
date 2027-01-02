@@ -122,7 +122,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     else:
         checkpoint = gated_task('ctl06_checkpoint', 'checkpoint', mode, retry=loss_retry)
 
-    @perennial.durable_function('ctl06_sweeper', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ctl06_sweeper', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sweeper(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         await ctx.sleep(SWEEPER_SLEEP)
         match await ctx.run_step(tidy, value):
@@ -132,7 +132,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
                 return failure
 
     @perennial.durable_function(
-        'ctl06_listener', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Wake,),
+        'ctl06_listener', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Wake,),
         published=(STATUS,),
     )
     async def listener(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
@@ -149,7 +149,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('ctl06_idler', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ctl06_idler', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def idler(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         await ctx.sleep(IDLER_SLEEP)
         return perennial.Ok(Done(stage='idler', label=value.label))
@@ -159,7 +159,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     if inline_checkpoint:
 
         @perennial.durable_function(
-            'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'ctl06_supervisor', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             other_targets=(sweeper, listener, idler),
         )
         async def supervisor(
@@ -251,7 +251,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     else:
 
         @perennial.durable_function(
-            'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'ctl06_supervisor', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             other_targets=(sweeper, listener, idler),
         )
         async def supervisor(

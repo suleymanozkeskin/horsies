@@ -41,7 +41,6 @@ from faults.tier2.harness.faketime import (
     PostJumpSlotsReached,
     PostJumpSlotsTimedOut,
     PostJumpSlotsUnread,
-    PostJumpSlotWaitResult,
     ScheduleSlotRow,
     analyze_schedule_slots,
     count_post_jump_slots,
@@ -149,9 +148,9 @@ def test_derive_l19_bounds_and_drain_timeout() -> None:
     assert fast.min_proven_jump_s == 43.0
 
     default = derive_l19_clock_forward_bounds(DEFAULT_TIMING)
-    assert default.lost_attempt_end_span_s == 230.0
-    assert default.step_jump_s == 240
-    assert default.min_proven_jump_s == 235.0
+    assert default.lost_attempt_end_span_s == 220.0
+    assert default.step_jump_s == 230
+    assert default.min_proven_jump_s == 225.0
 
     # Drain timeout scales with backlog rows and WORKER_ISOLATED_COUNT (4 seats).
     assert derive_l19_schedule_drain_timeout_s(0) == 33.0
@@ -396,7 +395,7 @@ def _run_post_jump_slot_wait(
     read_slot_rows: Callable[..., tuple[ScheduleSlotRow, ...]],
     *,
     post_jump_floor_epoch: float,
-) -> PostJumpSlotWaitResult:
+) -> PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread:
     import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
 
     monkeypatch.setattr(l19_test_mod, 'fetch_schedule_slot_rows', read_slot_rows)
@@ -464,9 +463,9 @@ def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     assert 'pg-faketime' in execute_text and 'config' in execute_text and '--services' in execute_text
 
     expected_cells = {
-        'L19-claim-loss': 'no-overlapping-attempts/db-clock-forward',
-        'L19-db-forward': 'db-clock/db-forward',
-        'L19-schedule-slot': 'schedule-slot-once/clock',
+        'L19-claim-loss': 'L1/db-clock-forward',
+        'L19-db-forward': 'L1/db-forward',
+        'L19-schedule-slot': 'SC3/clock',
     }
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded

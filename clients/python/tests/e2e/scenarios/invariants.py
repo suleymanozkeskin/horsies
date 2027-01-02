@@ -273,6 +273,7 @@ def check_tokens_grow(
 LOSS_ATTEMPT_CODES: Final = frozenset({
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
     perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT,
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
     perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
@@ -285,6 +286,7 @@ LOSS_ATTEMPT_CODES: Final = frozenset({
 
 WORKER_LIVED_ON_CODES: Final = frozenset({
     perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT,
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
     perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
@@ -297,7 +299,7 @@ WORKER_LIVED_ON_CODES: Final = frozenset({
     perennial.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT,
 })
 """The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up writes
-such a code as the end of a lost inline attempt (`lost_inline_end` in core/src/workflow_engine/durable/inline_step.rs), so
+such a code as the end of a lost inline attempt (`lost_inline_end` in core/durable/src/durable/inline_step.rs), so
 the end reads RECOVERY although the worker lived on. A seat lease expires when the worker no longer renews it, so
 ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here."""
 
@@ -863,10 +865,14 @@ def _attempt_code_for_wake_up(code: perennial.WakeUpEndCode) -> perennial.BuiltI
     match code:
         case perennial.WakeUpEndCode.WORKER_LOST:
             return perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+        case perennial.WakeUpEndCode.NOT_HELD_BY_WORKER:
+            return perennial.BuiltInCode.ATTEMPT_LOST_NOT_HELD_BY_WORKER
         case perennial.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS:
             return perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
         case perennial.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS:
             return perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+        case perennial.WakeUpEndCode.MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS:
+            return perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT
         case perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP:
             return perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
         case perennial.WakeUpEndCode.BLOCKED_SHARED_EVENT_LOOP:

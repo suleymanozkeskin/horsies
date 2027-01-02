@@ -74,6 +74,18 @@ async def test_a_body_that_leaves_a_call_in_a_thread_completes_with_what_it_retu
     assert out == perennial.Completed(1), out
 
 
+async def _until_running(app: perennial.AsyncPerennial, run: perennial.TaskRunRef[apps.Trace, int, Never]) -> None:
+    """Waits until the worker started the attempt of `run`."""
+    async with asyncio.timeout(20):
+        while True:
+            found = await app.state(run)
+            assert isinstance(found, perennial.Found), found
+            state = found.value.state
+            if isinstance(state, perennial.TaskRunOpen) and state.code is perennial.TaskRunStateCode.RUNNING:
+                return
+            await asyncio.sleep(0.02)
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_shared_async_body_does_not_start_after_its_attempt_ended_while_the_loop_of_its_child_was_busy(
@@ -86,10 +98,13 @@ async def test_a_shared_async_body_does_not_start_after_its_attempt_ended_while_
             holds = await sent(app, apps.holds_the_loop, apps.Trace(path=str(holder), seconds=4.0))
             await until(lambda: bool(_lines(holder)), seconds=20, what='the loop of the child is busy')
             waits = await sent(app, apps.writes_at_its_start, apps.Trace(path=str(late)))
+            await _until_running(app, waits)
+            cancelled = await app.cancel(waits, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='its body waits for the loop')
+            assert isinstance(cancelled, perennial.Applied), cancelled
             late_out = await end(app, waits, seconds=30)
             holder_out = await end(app, holds, seconds=30)
             await asyncio.sleep(1.0)
-    assert failure_code(late_out) is perennial.BuiltInCode.TASK_TIMEOUT
+    assert isinstance(late_out, perennial.NotCompleted) and isinstance(late_out.reason, perennial.Cancelled), late_out
     assert holder_out == perennial.Completed(1), holder_out
     assert _lines(late) == [], 'the body ran after its attempt had ended'
 

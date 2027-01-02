@@ -14,8 +14,9 @@ use perennial_core::client::{
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
 };
+use perennial_core::db::IdleClose;
 use perennial_core::host::{AppCodec, ChildCommand};
-use perennial_core::manifest::core_database_url;
+use perennial_core::manifest::{core_database_url, DatabaseUrl};
 use perennial_core::telemetry::listen::{ListenHost, ListenPort};
 use perennial_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use serde::Deserialize;
@@ -38,14 +39,23 @@ pub struct ClientConfigDto {
 
 #[derive(Debug, Deserialize)]
 pub struct DatabaseDto {
-    pub url: String,
-    pub pooler_session_url: Option<String>,
+    pub url: DatabaseUrl,
+    pub pooler_session_url: Option<DatabaseUrl>,
     pub pool_size: u32,
     pub acquire_timeout_us: u64,
     pub recycle_after_us: u64,
+    pub close_idle_after: IdleCloseDto,
     pub tcp_user_timeout_us: u64,
     #[serde(default)]
     pub log_statements: bool,
+}
+
+/// When a pool closes an idle connection.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum IdleCloseDto {
+    Never,
+    After { wait_us: u64 },
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,7 +65,7 @@ pub enum AppDatabaseDto {
     SameAsEngineDatabase,
     #[serde(rename = "SEPARATE")]
     Separate {
-        url: String,
+        url: DatabaseUrl,
         schema: String,
         relay_wake: RelayWakeDto,
     },
@@ -67,7 +77,7 @@ pub enum RelayWakeDto {
     #[serde(rename = "LISTEN_ON_DATABASE_URL")]
     ListenOnDatabaseUrl,
     #[serde(rename = "LISTEN_ON_SESSION_URL")]
-    ListenOnSessionUrl { session_url: String },
+    ListenOnSessionUrl { session_url: DatabaseUrl },
     #[serde(rename = "POLL")]
     Poll { every_micros: u64 },
 }
@@ -207,9 +217,11 @@ fn convert_client_config(
 }
 
 fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
-    let url = core_database_url(&dto.url);
+    let url = core_database_url(dto.url.expose());
     let session = match dto.pooler_session_url {
-        Some(session_url) => SessionConnection::PoolerSessionUrl(core_database_url(&session_url)),
+        Some(session_url) => {
+            SessionConnection::PoolerSessionUrl(core_database_url(session_url.expose()))
+        }
         None => SessionConnection::SameAsDatabaseUrl,
     };
     DatabaseSettings {
@@ -218,6 +230,10 @@ fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
         pool_size: dto.pool_size,
         acquire_timeout: Duration::from_micros(dto.acquire_timeout_us),
         recycle_after: Duration::from_micros(dto.recycle_after_us),
+        close_idle_after: match dto.close_idle_after {
+            IdleCloseDto::Never => IdleClose::Never,
+            IdleCloseDto::After { wait_us } => IdleClose::After(Duration::from_micros(wait_us)),
+        },
         tcp_user_timeout: Duration::from_micros(dto.tcp_user_timeout_us),
         log_statements: dto.log_statements,
     }
@@ -243,7 +259,7 @@ fn convert_app_databases(
                     RelayWakeDto::ListenOnDatabaseUrl => RelayWakeManifest::ListenOnDatabaseUrl,
                     RelayWakeDto::ListenOnSessionUrl { session_url } => {
                         RelayWakeManifest::ListenOnSessionUrl {
-                            session_url: core_database_url(&session_url),
+                            session_url: core_database_url(session_url.expose()),
                         }
                     }
                     RelayWakeDto::Poll { every_micros } => {
@@ -255,7 +271,7 @@ fn convert_app_databases(
                     }
                 };
                 AppDatabaseManifest::Separate {
-                    database_url: core_database_url(&url),
+                    database_url: core_database_url(url.expose()),
                     schema: parsed_schema,
                     relay_wake: wake,
                 }
@@ -418,6 +434,7 @@ mod tests {
                 "pool_size": 10,
                 "acquire_timeout_us": 5000000,
                 "recycle_after_us": 1800000000,
+                "close_idle_after": { "kind": "NEVER" },
                 "tcp_user_timeout_us": 30000000
             },
             "app_databases": {},
@@ -430,6 +447,7 @@ mod tests {
         let parsed =
             parse_client_config_json(json, AppCodec::PlainValues).expect("minimal config parses");
         assert!(matches!(parsed.worker, WorkerChoice::NoWorker));
+        assert_eq!(parsed.database.close_idle_after, IdleClose::Never);
         assert!(matches!(parsed.scheduler, SchedulerSettings::NoScheduler));
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));
         assert_eq!(
@@ -443,6 +461,42 @@ mod tests {
         ));
     }
 
+    /// A later print of the config can show no password: each URL masks itself.
+    #[test]
+    fn the_debug_form_of_the_config_shows_no_password_of_any_url() {
+        let json = r#"{
+            "database": {
+                "url": "postgresql://u:SECRET1@h/d",
+                "pooler_session_url": "postgresql://u:p@SECRET2@h/d",
+                "pool_size": 10,
+                "acquire_timeout_us": 5000000,
+                "recycle_after_us": 1800000000,
+                "close_idle_after": { "kind": "NEVER" },
+                "tcp_user_timeout_us": 30000000
+            },
+            "app_databases": {
+                "orders": {
+                    "kind": "SEPARATE",
+                    "url": "postgresql://h/orders?password=SECRET3",
+                    "schema": "public",
+                    "relay_wake": {
+                        "kind": "LISTEN_ON_SESSION_URL",
+                        "session_url": "host=h password=SECRET4"
+                    }
+                }
+            },
+            "worker": null,
+            "scheduler": null,
+            "telemetry": { "logs": "TEXT", "metrics": null, "otlp_trace": null },
+            "sends_and_starts_allowed": true,
+            "give_up_after_micros": null
+        }"#;
+        let config: ClientConfigDto = serde_json::from_str(json).expect("the config parses");
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert_eq!(shown.matches("***").count(), 4, "{shown}");
+    }
+
     #[test]
     fn the_give_up_after_of_the_app_reaches_the_client_config_and_zero_is_one_try() {
         for micros in [0_u64, 2_500_000] {
@@ -454,6 +508,7 @@ mod tests {
                     "pool_size": 10,
                     "acquire_timeout_us": 5000000,
                     "recycle_after_us": 1800000000,
+                    "close_idle_after": {{ "kind": "AFTER", "wait_us": 600000000 }},
                     "tcp_user_timeout_us": 30000000
                 }},
                 "app_databases": {{}},

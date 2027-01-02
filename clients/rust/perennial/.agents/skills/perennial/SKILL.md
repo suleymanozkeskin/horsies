@@ -94,11 +94,12 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 `Client::create` does no I/O. It gives `Ok(client)`, or `Err(InvalidConfig)` with every problem at once.
 A worker installs the schema and registers the definitions when it starts. Its database role needs `CREATE` on the database, and every worker uses that same role. Start a worker with the same `Definitions` before the first send. A send before that gives `NotSent` with a `DeployError`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TransientError` with `ID_RANGE_NOT_OPEN`: repeat it later.
+0.10.0 needs a new database. A worker or an app refuses a database that 0.9.0 installed (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`), and nothing changes in it.
 The app is ready for sends when `app.ops().health()` has the worker with its snapshot (`WorkerEntry::Reported`) and its check `FutureIdRanges` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
 
 A Rust program is its own binary. Its `main` builds the app and starts it.
 A worker runs task bodies in child processes. A child process is the same binary, started again with child arguments.
-Build the app first in `main`, and start nothing else before it.
+Each child runs `main` again, up to `serve` or `perennial::cli::run`, and never comes back from there: everything before that call runs in the worker and in every child. See "Worker and execution modes" in `configs.md`.
 Two forms of `main` exist.
 
 Form 1: the command line. `perennial::cli::create_and_run(definitions, config)` creates the blocking client, reads the command line of the binary and gives the exit code. It also serves the worker children: it hands a child process to the child host before it reads the command line.
@@ -121,15 +122,15 @@ fn main() -> ExitCode {
 
 | Command | Does |
 |---|---|
-| `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag. |
+| `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag except `--help`. |
 | `check` | The static check, with no database. |
 | `check --live` | The static check, then the live check against the database. |
-| `--help` | The usage, exit 0. |
+| `--help` | The usage, exit 0. Also after `worker` and `check`. |
 | `--version` | The version, exit 0. Any other command line gives the usage and exit 64. |
 
-Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
-6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
-Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A CI gate must fail on every code except 0.
+Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
+6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`, 70 `WorkerDefect` (a panic of `serve`, a defect, ended the worker; `WORKER_DEFECT: <cause>` on stderr).
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, 3 when the deployment refused it, and 9 when the cause of the refusal can pass. Start a worker again after 4, 5, 9 and 70 (a defect ended the worker; when it ends the same way again, a restart does not repair it: read the log), and after a crash. A CI gate must fail on every code except 0.
 Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 
 Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.
@@ -228,9 +229,9 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
 A reason set is one closed enum for each call. A `match` on it has no wildcard, so a new variant fails the build.
 
-The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `start_keyed` gives a `KeyedStartOutcome`, and `signal_or_start` a `SignalOrStartOutcome`. `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
 
-A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step that declares no error convert into `RunStop`, with `?` or `.into()`. The error of a step that declares one has no conversion: match it, and decide what it means for the run.
+A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step or a child convert into `RunStop`, with `?` or `.into()`, when the step declares no error or the error type of the run. The error of a step that declares another error type has no conversion: match it, and decide what it means for the run.
 
 Make a call from the definition type (`app.send(Greet::call(input))`), and list the same type in `Definitions` (`.task::<Greet>()`): it is the definition and the body in one. The sender and the worker use the same `Definitions`. The stored values are `serde` types: their `Serialize` and `Deserialize` are the schema.
 
@@ -240,6 +241,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 - A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
   `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`; it denies `unused_must_use` on the body `run`.
   `#[perennial::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
+  `X::call(input)`, `X::node_call`, `X::step_call`, `X::child_call`, `X::ref_of` and `X::definition()` are methods of these traits. A file that calls them imports the trait: `use perennial::Task;`.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`perennial::Timestamp`) and `chrono_tz::Tz`.
 - No public enum is `#[non_exhaustive]`: a `match` with no `_` arm names each new variant at compile time. A new variant comes in a minor release with a migration note. Nearly every result struct is `#[non_exhaustive]`: a pattern on its fields ends with `..`, and a program cannot build one.
@@ -248,7 +250,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 
 ```toml
 [dependencies]
-perennial-engine = { version = "0.9", features = ["tokio-postgres"] }
+perennial-engine = { version = "~0.10.0", features = ["tokio-postgres"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
 # A schedule names a time zone and a time. Neither crate is re-exported. Use the same minor as perennial.
@@ -267,10 +269,11 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
-- Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
+- Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run, also when that run failed: see "Keyed send" in `tasks.md`.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
-- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
+- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The compile-time scan reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give check inputs that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock().advance`.
 - Run `perennial::check(&definitions)` as a test in CI, and `app.ops().check_live()` before a deploy.
@@ -282,6 +285,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 - Use a dedicated PostgreSQL instance for the Perennial database. Ownership, ends and workflow transitions are transactional state changes in it.
 - Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`).
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside Perennial idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
+- After a failover that lost commits (to an asynchronous standby, or to a standby that was built again), restart every worker and every long-lived client: stop each with a drain and start it again. A process keeps the ids of the rows that it registered or read in memory, and the new primary can give the id of a lost row to another row. A published value can then be stored under another name, an event can show another name, and a send can take the maximum number of attempts of the lost options, with no error. After the promotion of a synchronous standby that has each commit, no restart is needed.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `Database::pooler_session_url(..)` a direct session URL.
 - The docs site is https://suleymanozkeskin.github.io/perennial/ . The Rust section is https://suleymanozkeskin.github.io/perennial/rust/ .

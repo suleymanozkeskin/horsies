@@ -17,6 +17,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { DurableRunRef } from "../../perennial/src/index.ts";
 import { assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
@@ -30,7 +31,7 @@ const LONG_AGO = new Date("2020-01-01T00:00:00Z");
 /** One item more than one call to the engine takes, so the client makes two. */
 const ABOVE_ONE_CALL = 1_001;
 
-const FLOW = { version: 1, execution: "SHARED_ASYNC", deadline: Duration.hours(1), retention: Retention.days(1) } as const;
+const FLOW = { version: 1, execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.hours(1)), retention: Retention.days(1) } as const;
 const ODD = defineError("START_STEPS_ODD", h.object({ n: h.int() }));
 
 const halve = defineTask({

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use perennial::{
-    PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunDeadline, RunEndKind, SendOutcome,
-    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
+    PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunEndKind, SendOutcome, SignalOutcome,
+    StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
 use perennial_e2e::harness::{
     Scenario, producer, try_wait_until, wait_for_workers, wait_until, when_range_open,
@@ -38,7 +38,7 @@ const LATEST_RETURN: Duration =
     Duration::from_secs(SHORT_BOUND.as_secs() + CLAIM_AND_REPLAY.as_secs());
 
 /// The longest time between two claim passes of a worker that nothing wakes (`CLAIM_POLL_INTERVAL` of
-/// `core/src/worker/config.rs`). A time that comes sends no notice.
+/// `core/worker/src/worker/config.rs`). A time that comes sends no notice.
 const CLAIM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A run deadline after `LATEST_RETURN`: the desk is in its second wait by then, whose own bound is far away, so only the
@@ -355,10 +355,8 @@ async fn dur_01_a_run_ends_at_its_deadline_on_a_worker_that_lingers_for_longer()
     wait_for_workers(&app, 1).await;
     let awaited = Awaited::EndRequest;
     let started = when_range_open(async || {
-        app.start(
-            program::desk_call(mode, DeskIn { awaited }).deadline(RunDeadline::After(RUN_DEADLINE)),
-        )
-        .await
+        app.start(program::desk_call(mode, DeskIn { awaited }).deadline(RUN_DEADLINE))
+            .await
     })
     .await;
     let desk = match started {

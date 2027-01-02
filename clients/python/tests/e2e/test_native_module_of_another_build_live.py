@@ -21,8 +21,13 @@ _OTHER_BUILD = '0.9.0 of another source'
 def _package_of_another_build(folder: pathlib.Path) -> pathlib.Path:
     """A copy of the installed package, with its native module, whose sources say that they are of another build."""
     package = folder / 'perennial'
+    installed = pathlib.Path(perennial.__file__).parent
     # The dev build has its native module beside the sources, as an installed wheel has.
-    shutil.copytree(pathlib.Path(perennial.__file__).parent, package, ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(installed, package, ignore=shutil.ignore_patterns('__pycache__'))
+    # A musllinux wheel holds libgcc_s in this folder beside the package, and its native module loads it from there.
+    libraries = installed.parent / 'perennial_engine.libs'
+    if libraries.is_dir():
+        shutil.copytree(libraries, folder / libraries.name)
     (package / '_build_text.py').write_text(f'BUILD_TEXT = {_OTHER_BUILD!r}\n', encoding='utf-8')
     return folder
 

@@ -94,6 +94,7 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -126,6 +127,7 @@ pub enum DeployCode {
     /// `ReasonTarget::SchemaVersions`.
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -199,7 +201,6 @@ pub enum DeployCode {
     /// A child process slot used all its boot attempts and no child came up. `detail` names the last failure.
     ChildBootAttemptsExhausted,
     /// A child process slot met a defect again and again, with no finished task between them.
-    ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind.
     ChildBaselineOverLimit,
     /// The preload process of the children did not load the app that they would share. Only a Python worker with
@@ -225,7 +226,6 @@ pub enum DeployCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
     DatabaseServerVersionUnsupported,
     /// The wake-up route of a registered workflow version is not registered.
@@ -238,6 +238,9 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    /// validity. The detail names the cause.
+    DatabaseServerCertificateRefused,
     /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
     DatabasePartitionMissing,
 }
@@ -265,7 +268,6 @@ pub enum InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -368,6 +370,9 @@ pub enum CallName {
     QueueState,
     PauseQueue,
     ResumeQueue,
+    TaskState,
+    RunTaskAlone,
+    ShareTaskAgain,
     SetMaxOpen,
     LimitState,
     LimitRuns,
@@ -494,6 +499,9 @@ impl CallName {
         CallName::QueueState,
         CallName::PauseQueue,
         CallName::ResumeQueue,
+        CallName::TaskState,
+        CallName::RunTaskAlone,
+        CallName::ShareTaskAgain,
         CallName::SetMaxOpen,
         CallName::LimitState,
         CallName::LimitRuns,
@@ -901,7 +909,7 @@ domain_reasons! {
     KeyRunEndedKeyKeptForever { ended_run: WorkflowRunId } => AfterCallChange;
     /// No run has this id, and its time-bounded id range is closed for new writes.
     RunNotFound {} => Never;
-    /// The run's id range was dropped by retention: if the run existed, its record is gone.
+    /// Retention removed the run, or a part of its record that this read needs.
     RunDroppedByRetention {} => Never;
     /// Something other than retention dropped the partition of the run; if the run existed, its record is gone.
     RunDroppedOutsideRetention {} => Never;
@@ -923,7 +931,7 @@ domain_reasons! {
     /// The built graph of this run has no node with this id.
     StepNotInGraph {} => Never;
     /// The position is below a dropped range; go on from `lowest_position`.
-    FeedGap { lowest_position: FeedPosition } => Never;
+    FeedGap { lowest_position: FeedPosition } => AfterCallChange;
     /// (`fire`) The time-bounded id range of that fire time is closed for new writes.
     IdRangeClosed {} => Never;
     /// No worker has this id.
@@ -958,9 +966,9 @@ domain_reasons! {
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`held_answer`) The held call committed, and the deployment or the call check refused its apply.
     ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
-    /// No call can tell whether the first call committed: retention removed the record that `repeat` or
-    /// `held_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
-    /// `subject`).
+    /// No call can tell whether the first call committed: retention removed the record that `repeat`, `held_answer` or
+    /// a repeated command reads. Reconcile by `run_ids` (empty for a command that names no run: read the state of its
+    /// target).
     OutcomeUnknowable { run_ids: Vec<RunId> } => ReconcileByIds;
 }
 
@@ -1049,6 +1057,9 @@ impl From<ReasonCode> for RepeatRefusalCode {
 pub enum WhyUnknown {
     /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
     ReplyLost,
+    /// Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the
+    /// call now, as `retry` says.
+    WorkEndedWithNoAnswer,
     /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     /// still arrive and write. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
@@ -1059,9 +1070,10 @@ pub enum WhyUnknown {
     RepeatRefusedFirstStillRuns { refusal: RepeatRefusalCode },
 }
 
-/// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
-/// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
-/// send, a start, a signal, a `signal_or_start` or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
+/// The outcome of a write is unknown, and `give_up_after` ran out: its reply was lost after the commit may have
+/// happened, or Perennial ended its work on the call before it had the answer. Its `retry()` says the repair:
+/// `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a send, a start, a
+/// signal, a `signal_or_start` or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
 /// schedule fire.
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),

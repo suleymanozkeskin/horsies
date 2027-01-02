@@ -12,6 +12,7 @@ import {
   Once,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineGraph,
   defineTask,
@@ -43,7 +44,7 @@ const TWO_NODE_GRAPH = defineGraph({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

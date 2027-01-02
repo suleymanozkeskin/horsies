@@ -80,7 +80,7 @@ def program() -> Program:
         task_body
     )
     month_flow = perennial.durable_function(
-        'ret01p_month_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=MONTH
+        'ret01p_month_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), retention=MONTH
     )(flow_body)
 
     definitions = perennial.Definitions(

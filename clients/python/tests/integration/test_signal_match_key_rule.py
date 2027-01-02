@@ -42,7 +42,7 @@ class Keyed(perennial.Signal):
     'rule_target',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     signals=(Plain, Keyed),
 )
@@ -126,7 +126,7 @@ class Ask:
 
 
 @perennial.durable_function(
-    'rule_sender', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(target,)
+    'rule_sender', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(target,)
 )
 async def sender(ctx: perennial.AsyncWorkflowContext, ask: Ask) -> perennial.WorkflowResult[str]:
     run = target.ref(ask.run)
@@ -169,7 +169,7 @@ async def test_a_durable_body_gets_the_refusal_of_a_signal_of_the_wrong_form(
     'rule_waiter',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     signals=(Plain, Keyed),
 )
@@ -212,7 +212,7 @@ def _graph_that_waits(name: str, signal: type[Plain | Keyed], match_key: str | N
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=HOUR,
+        deadline=perennial.RunDeadline.after(HOUR),
         retention=WEEK,
         check_inputs=(Num(n=1),),
         signals=(Plain, Keyed),

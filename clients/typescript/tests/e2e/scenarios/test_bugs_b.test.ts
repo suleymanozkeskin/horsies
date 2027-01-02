@@ -20,8 +20,8 @@ describe("product bugs of CTL-05 and HOK-01", () => {
   test("ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal", async () => {
     // Python strict xfail (raises PerennialDefect): app.history of a durable run that ended with an unconsumed buffered
     // signal raises PerennialDefect (conversion: HistoryReadContract). Suspected: the decode of the
-    // UnconsumedSignalAtEnd event (core/src/feed/decode.rs, signal_name_of) or the history read that builds it
-    // (core/src/operations/reads, read_contract_broken).
+    // UnconsumedSignalAtEnd event (core/store/src/feed/decode.rs, signal_name_of) or the history read that builds it
+    // (core/operations/src/operations/reads, read_contract_broken).
     await harness.withScenario("bug_ctl05_unconsumed", async ({ url, workers }) => {
       const prog = claims.program("isolated");
 
@@ -49,7 +49,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
     // due sleep of one run and the deadline of another never fire, and a third run stays ENDING. The strict assertion
     // waits for the three claims to end and finds StillOpen. A second variant of the same path ends the worker with the
     // panic "a second wake-up of workflow run ... was dispatched by this worker"
-    // (core/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a stopped
+    // (core/worker/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a stopped
     // task, and the re-dispatch of the wake-ups that the closed child held.
     await harness.withScenario("bug_ctl05_stubborn", async ({ url, workers }) => {
       const prog = claims.program("shared_async", { cooperative: false });
@@ -96,7 +96,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
     // Python strict xfail (AssertionError): EndHookNotStartedEvent.hook of a refused run end hook is 3 where the run
     // has two run end hooks and the refused one is the second (the event says the 1-based position of the hook in its
     // list; the core unit test expects 2 for the second). Suspected: the index that
-    // core/src/workflow_engine/hooks/start.rs writes for a durable run, or the list that the client sends for a
+    // core/store/src/workflow_engine/hooks/start.rs writes for a durable run, or the list that the client sends for a
     // definition with `endHooks` (all three clients share the core).
     await harness.withScenario("bug_hok01_position", async ({ url, workers }) => {
       const prog = notifications.program("shared_async");

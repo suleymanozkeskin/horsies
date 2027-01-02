@@ -7,8 +7,9 @@
 //!   (`perennial_core::process_runtime`, shaped here: two workers, the log
 //!   dispatch on each thread) and the log forwarder thread, and stamps them
 //!   with the process id. The core's pools and listener drive their
-//!   connections on that runtime. The callback thread starts later, at the
-//!   first Python callback (`bridge::callback_thread`).
+//!   connections on that runtime. There is no callback thread: core threads
+//!   attach with `thread_state::attach`, and no Rust lock is held across an
+//!   attach, across Python code, or across the drop of a `Py`.
 //! - A call in a process whose id differs from the stamp is refused with
 //!   `ForkedAfterCoreStart`: the process was forked without `exec` after the
 //!   core started, and tokio does not support a runtime in such a child. The
@@ -28,7 +29,6 @@
 //! needs an attached thread, so a fork cannot happen in the middle of a start.
 
 use std::cell::RefCell;
-use std::io::Write;
 use std::num::NonZeroUsize;
 use std::panic::PanicHookInfo;
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -37,6 +37,7 @@ use perennial_core::process_runtime::{
     process_runtime, process_runtime_status, shape_process_runtime, ProcessRuntime,
     ProcessRuntimeRefusal, ProcessRuntimeStatus, RuntimeShape, ShapeOutcome, ThreadStart,
 };
+use perennial_core::telemetry::logs::write_line;
 use pyo3::prelude::*;
 use tokio::sync::watch;
 
@@ -164,12 +165,12 @@ impl Core {
     /// in flight, and refuse every later call. The report goes to stderr at
     /// once, without the GIL.
     pub fn stop(&self, report: PanicReport) {
-        let _write_failure_ignored = writeln!(
-            std::io::stderr(),
-            "perennial: the core stopped in process {}: panic in {}: {}",
-            self.pid,
-            report.subject,
-            report.cause
+        let _write_failure_ignored = write_line(
+            &mut std::io::stderr(),
+            format!(
+                "perennial: the core stopped in process {}: panic in {}: {}",
+                self.pid, report.subject, report.cause
+            ),
         );
         let _first_report_wins = self.first_panic.set(report);
         let _previous_value = self.stop_signal.send_replace(true);
@@ -310,12 +311,13 @@ pub fn background_task_panicked(report: PanicReport) {
 /// within [`ABORT_LOG_DRAIN_BOUND`], and abort the process.
 fn abort_after_background_panic(report: &PanicReport) -> ! {
     let pid = std::process::id();
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: panic in core background task {} in worker process {pid}: {}; the process \
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!(
+            "perennial: panic in core background task {} in worker process {pid}: {}; the process \
          aborts",
-        report.subject,
-        report.cause
+            report.subject, report.cause
+        ),
     );
     if let Some(core) = CORE.get() {
         flush_log_before_abort(core, report);
@@ -326,7 +328,7 @@ fn abort_after_background_panic(report: &PanicReport) -> ! {
 fn flush_log_before_abort(core: &Core, report: &PanicReport) {
     core.log().push_bridge_record(
         RecordLevel::Error,
-        format!(
+        format_args!(
             "panic in core background task {}: {}; the worker process aborts",
             report.subject, report.cause
         ),
@@ -341,9 +343,9 @@ fn flush_log_before_abort(core: &Core, report: &PanicReport) {
             ABORT_LOG_DRAIN_BOUND.as_millis()
         ),
     };
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: {unsent} did not reach Python logging before the abort"
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!("perennial: {unsent} did not reach Python logging before the abort"),
     );
 }
 
@@ -353,11 +355,12 @@ fn stop_after_background_panic(report: PanicReport) {
     match CORE.get() {
         Some(core) => core.stop(report),
         None => {
-            let _write_failure_ignored = writeln!(
-                std::io::stderr(),
-                "perennial: panic in {} before the core started: {}",
-                report.subject,
-                report.cause
+            let _write_failure_ignored = write_line(
+                &mut std::io::stderr(),
+                format!(
+                    "perennial: panic in {} before the core started: {}",
+                    report.subject, report.cause
+                ),
             );
         }
     }

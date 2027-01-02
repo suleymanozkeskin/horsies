@@ -13,10 +13,12 @@
 )]
 
 use super::found::{repeated, Found};
-use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
-use crate::check::declared::{DeclaredDefinitions, DeclaredTask, DeclaredTaskRetry};
 use crate::check::{
     CheckProblemCode, DefinitionSite, RetryCodeDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+};
+use perennial_core_model::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredTask, DeclaredTaskRetry,
 };
 
 /// The text of a retry code, for a message. Pure.
@@ -147,12 +149,23 @@ fn crash_without_loss_codes_problem(
         .filter(|loss| !names(**loss))
         .map(|loss| loss.as_str())
         .collect();
-    if names(BuiltInCode::AttemptCrashedItsChildProcess) && !missing.is_empty() {
+    // The blamed ends of a child process that the attempt ended alone: a crash,
+    // and a memory limit that the child passed.
+    let blamed_ends = [
+        BuiltInCode::AttemptCrashedItsChildProcess,
+        BuiltInCode::AttemptPassedChildMemoryLimit,
+    ];
+    let Some(retried) = blamed_ends.into_iter().find(|end| names(*end)) else {
+        return;
+    };
+    if !missing.is_empty() {
         found.add(
             CheckProblemCode::CertainCrashRetryWithoutLossCodes,
             owner,
             &format!(
-                "the policy retries a crash of the child process and does not name {}",
+                "the policy retries `{}`, an end of a child process that the attempt caused alone, \
+                 and does not name {}",
+                retried.as_str(),
                 missing.join(", ")
             ),
             task.site.location(),

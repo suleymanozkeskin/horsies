@@ -54,7 +54,7 @@ type HeldRun = perennial.DurableRunRef[RunIn, Ran, Never]
 
 @dataclass(frozen=True)
 class SuspendCase:
-    """The seat mode of the run, and its deadline. A run with no deadline has no queue entry after its suspend; a run with a
+    """The seat mode of the run, and the deadline that its start gives; its definition has none. A run with no deadline has no queue entry after its suspend; a run with a
     deadline has an entry that is due at the deadline. A step end must start the next wake-up from both."""
 
     mode: Mode
@@ -70,7 +70,11 @@ SUSPEND_CASES: Final = [
 
 async def start_with_held_step(app: perennial.AsyncPerennial, url: str, prog: Program, case: SuspendCase) -> HeldRun:
     """Start a run whose one step stands at its gate: the next write of its wake-up is the suspend after the linger."""
-    run = await start_run(app, prog.run_held_step, RunIn(run=RUN), deadline=case.deadline)
+    match case.deadline:
+        case None:
+            run = await start_run(app, prog.run_held_step, RunIn(run=RUN))
+        case length:
+            run = await start_run(app, prog.run_held_step, RunIn(run=RUN), deadline=length)
     await wait_body_starts(url, 'held_step', RUN, 1)
     return run
 

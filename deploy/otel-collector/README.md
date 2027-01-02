@@ -28,7 +28,7 @@ Set `OTLP_ENDPOINT` to the `HOST:PORT` of the OTLP gRPC receiver of your backend
 
 ## Metric names
 
-The series keep their Prometheus names, for example `perennial_task_attempts_total` and `perennial_task_run_duration_seconds`. The names, kinds and labels are in `core/src/telemetry/catalog_snapshot.txt`. The receiver option `trim_metric_suffixes: true` removes the unit and `_total` suffixes.
+The series keep their Prometheus names, for example `perennial_task_attempts_total` and `perennial_task_run_duration_seconds`. The names, kinds and labels are in `core/telemetry/src/telemetry/catalog_snapshot.txt`. The receiver option `trim_metric_suffixes: true` removes the unit and `_total` suffixes.
 
 ## Run
 

@@ -16,23 +16,29 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::InvalidCallCode;
 use crate::check::{format_warning_line, CheckProblem};
-use crate::client::client_core::raise_defect;
-use crate::client::config::CheckedWorker;
-use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore};
-use crate::operations::prepare::refusal_at_prepare;
-use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::connect::schema_stop_failure;
-use crate::refusal::{
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
-    RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
+    RefusalCode, RefusalKind, SubjectTarget,
 };
-use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
-use crate::worker::runner_beats::ProcessExitSelfStopHook;
-use crate::worker_manifest::EventHandlers;
+use perennial_core_model::worker_manifest::EventHandlers;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::guarded_call::raise_defect;
+use perennial_core_operations::client_calls::guards::{check_call_guards, GuardFacts};
+use perennial_core_operations::client_calls::refusal_of::connect::schema_stop_failure;
+use perennial_core_operations::client_calls::refusal_of::RefusalOf;
+use perennial_core_operations::operations::prepare::refusal_at_prepare;
+use perennial_core_operations::operations::refusal_sets::{
+    DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES,
+};
+use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use perennial_core_worker::worker::from_manifest::{
+    run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused,
+};
+use perennial_core_worker::worker::runner_beats::ProcessExitSelfStopHook;
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +61,7 @@ pub struct ServeStopped {
 /// The codes that `serve` answers: the v9 union `InvalidCall`, `DeployError`
 /// and `TransientError`.
 const SERVE_REFUSALS: &[RefusalCode] =
-    crate::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
+    perennial_core_operations::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
 
 /// The site of the start of a worker. Its statements register the worker and
 /// are idempotent: a statement whose reply is lost is run again by the next
@@ -101,7 +107,7 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             cause: stop_cause_of(stop),
             stopped_at: Utc::now(),
         }),
-        WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
+        WorkerRunEnd::SchemaStopped { stop } => Err(serve_refusal(schema_stop_failure(&stop))),
         WorkerRunEnd::ChildrenFailed { failure, .. } => {
             Err(serve_refusal(failure.failure(&SERVE_SITE)))
         }
@@ -150,7 +156,7 @@ fn serve_refusal(failure: Failure) -> Refusal {
 impl ClientCore {
     /// Runs the worker of this client until `stop` is cancelled or an
     /// operator drains it, and stops it gracefully ([`run_worker`]). The
-    /// worker connects on its own ([`crate::broker::connect::ConnectingProcess::Worker`]),
+    /// worker connects on its own ([`perennial_core_store::broker::connect::ConnectingProcess::Worker`]),
     /// installs the schema and registers the definitions.
     ///
     /// Steps, in order: the guards; the stage (a closed client is a defect);
@@ -174,8 +180,13 @@ impl ClientCore {
     /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or
     /// `TransientError`. A start refusal with no v9 code, a value that the
     /// check of the client passed, and a service loop that died are
-    /// defects ([`crate::refusal::convert::worker_start`]).
-    pub async fn serve(&self, stop: CancellationToken) -> Result<ServeStopped, Refusal> {
+    /// defects ([`perennial_core_worker::worker::start_refusals`]).
+    pub fn serve(&self, stop: CancellationToken) -> EntryFuture<'_, Result<ServeStopped, Refusal>> {
+        Box::pin(self.serve_until_stopped(stop))
+    }
+
+    /// The body of [`Self::serve`].
+    async fn serve_until_stopped(&self, stop: CancellationToken) -> Result<ServeStopped, Refusal> {
         let call = DefectSubject::Call(CallName::Serve);
         if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), CallForm::Async) {
             raise_defect(call, cause);
@@ -183,7 +194,7 @@ impl ClientCore {
         if self.is_closed() {
             raise_defect(call, DefectCause::ClientUsedAfterClose);
         }
-        let mut manifest = match self.checked().config().worker() {
+        let mut manifest = match self.settings().config().worker() {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
@@ -192,17 +203,15 @@ impl ClientCore {
             handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
         warn_of_findings(self.config_findings());
-        let config = self.checked().config();
+        let config = self.settings().config();
         let start = WorkerStart {
             manifest,
-            definitions: (**self.checked().definitions()).clone(),
+            definitions: (**self.settings().definitions()).clone(),
             family: self.family(),
             codec: config.codec.clone(),
             self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),
             app: self.attempt_app(),
             served_app: self.served_app(),
-            #[cfg(test)]
-            loop_fault: Default::default(),
         };
         match run_worker(start, stop.clone()).await {
             Ok(end) => stopped_answer(end, &stop),

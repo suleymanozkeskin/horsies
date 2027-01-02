@@ -58,12 +58,14 @@ async def start_workflow(
 ) -> perennial.AnyWorkflowRunRef:
     """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
 
+    given_deadline: dict[str, timedelta] = {} if deadline is None else {'deadline': deadline}
+
     async def start_once() -> perennial.sets.StartOutcome[perennial.AnyWorkflowRunRef]:
         # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
         return cast(
             'perennial.sets.StartOutcome[perennial.AnyWorkflowRunRef]',
             await app.start(  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
-                workflow, value, deadline=deadline, delay=delay, priority=priority, retention=retention
+                workflow, value, delay=delay, priority=priority, retention=retention, **given_deadline
             ),
         )
 

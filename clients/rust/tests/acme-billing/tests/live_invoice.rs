@@ -32,7 +32,7 @@ const ID_RANGE_WAIT: Duration = Duration::from_secs(10);
 /// The longest wait until Perennial has applied the held start of a run.
 const HELD_START_WAIT: Duration = Duration::from_secs(10);
 /// The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
-/// `core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
+/// `core/model/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
 /// interval after it serves.
 const RECOVERY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest wait until the commit of a caller's transaction has sent the notices that it owes.

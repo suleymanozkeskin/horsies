@@ -13,6 +13,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 const FLOW_OPTIONS = {
@@ -20,7 +21,7 @@ const FLOW_OPTIONS = {
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
   retention: Retention.days(1),
 } as const;
 

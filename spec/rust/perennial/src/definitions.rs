@@ -136,9 +136,21 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputLimit {
     /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
-    AtMost(u64),
+    AtMostBytes(u64),
     /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
     Unlimited,
+}
+
+/// The size limit of one stored value: an input, a result, a signal payload or a published value. A call above the limit
+/// is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredValueLimit {
+    /// At most this many bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value.
+    AtMostBytes(u64),
+    /// The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the
+    /// limit follows the release when a later one can store more. A large value costs memory: several copies of it exist
+    /// at once in the worker, in the child process and in PostgreSQL.
+    LargestStorable,
 }
 
 /// What an isolated task body does at a stop request.
@@ -151,7 +163,8 @@ pub enum OnStopRequest {
     LeaveToBody,
 }
 
-/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+/// The latest end of the runs of a workflow version: a length from the due time of a run, or no deadline (named, so "none"
+/// is a choice). A definition gives it; a start takes only a length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunDeadline {
     After(Duration),
@@ -269,15 +282,32 @@ pub enum BuiltInCode {
     /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
     /// could only roll back.
     StepTransactionAborted,
+    /// The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a
+    /// signal, or an exit code outside the protocol. The attempt is blamed.
     AttemptCrashedItsChildProcess,
+    /// The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// body ran. The attempt is blamed, so its next attempt runs alone.
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    /// The client process could not begin the body: its runtime was ending, or the run could not be handed to the body.
+    /// No body ran. The attempt is not blamed.
+    AttemptLostBeforeBodyStart,
+    /// The body began, and the child process that ran it was ending: the body may have run in part, and no result is
+    /// there. The attempt is not blamed.
+    AttemptLostAsChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped before its result went out. The attempt is not
+    /// blamed. `PROCESS_LOSS_CODES` does not hold this code.
+    AttemptLostAfterBodyReturned,
+    /// A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed.
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -303,6 +333,8 @@ pub enum BuiltInCode {
     ResultRefusedByValueCodec,
     /// The body ran, and PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23).
     ResultRefusedByDatabase,
+    /// The body returned, and the encode of its value raised.
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -323,6 +355,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -399,11 +433,12 @@ pub struct Once {
 }
 
 impl Once {
-    /// Keeps the key for `length` (0 or more) after its run ends.
+    /// Keeps the key for `length` (0 or more) after its run ends, also when the run failed. Inside this time the same
+    /// request starts no new run. `Duration::ZERO` frees the key at each end of the run.
     pub fn keep(key: impl Into<String>, length: Duration) -> Once {
         unimplemented!("API design crate")
     }
-    /// Keeps the key with no end after its run ends.
+    /// Keeps the key with no end after its run ends, also when the run failed: no later call with the key starts a run.
     pub fn forever(key: impl Into<String>) -> Once {
         unimplemented!("API design crate")
     }
@@ -599,7 +634,8 @@ impl<P, R, M> Copy for Signal<P, R, M> {}
 /// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
-/// after `dedup_key` (the same call again, or `app.repeat`).
+/// after `dedup_key` (the same call again, or `app.repeat` for a `signal`; a `signal_or_start` takes only the same call
+/// again).
 // A signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
 pub struct SignalCall<P, R, K = RepairByRepeat> {
@@ -1220,8 +1256,10 @@ where
 macro_rules! workflow_call_options {
     ($name:ident < $($param:ident),* >) => {
         impl<$($param),*> $name<$($param),*> {
-            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-            pub fn deadline(self, deadline: RunDeadline) -> $name<$($param),*> {
+            /// This run ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). It takes
+            /// no `RunDeadline::NoDeadline`: only a definition can say that its runs have no deadline. Refused on
+            /// schedules.
+            pub fn deadline(self, deadline: Duration) -> $name<$($param),*> {
                 unimplemented!("API design crate")
             }
             /// The run begins after this delay or at this time (no call: now). Standalone starts only.
@@ -1305,8 +1343,9 @@ pub struct DurableChildCall<In, T, E> {
 }
 
 impl<In, T, E> DurableChildCall<In, T, E> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(self, deadline: RunDeadline) -> DurableChildCall<In, T, E> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(self, deadline: Duration) -> DurableChildCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).
@@ -1337,8 +1376,9 @@ pub struct GraphChildCall<In, T> {
 }
 
 impl<In, T> GraphChildCall<In, T> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(self, deadline: RunDeadline) -> GraphChildCall<In, T> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(self, deadline: Duration) -> GraphChildCall<In, T> {
         unimplemented!("API design crate")
     }
     /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).

@@ -14,11 +14,12 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import evidence_plan
 import group_verify
 import pytest
 import yaml
@@ -1687,9 +1688,9 @@ def test_a_since_that_is_a_branch_of_origin_resolves(scoped_repository: tuple[Pa
             pytest.fail(error.cause)
 
 
-def test_an_empty_since_uses_the_program_branch(scoped_repository: tuple[Path, str, str]) -> None:
+def test_an_empty_since_uses_the_integration_branch(scoped_repository: tuple[Path, str, str]) -> None:
     repository, first, second = scoped_repository
-    _git(repository, 'update-ref', 'refs/remotes/origin/program/durable-execution', first)
+    _git(repository, 'update-ref', 'refs/remotes/origin/0.9.1', first)
     assert group_verify.resolve_base(repository, '', second) == Ok(first)
 
 
@@ -1705,15 +1706,15 @@ def test_a_since_that_does_not_resolve_fails_with_its_name(
             pytest.fail('an unknown ref resolved')
 
 
-def test_an_empty_since_without_the_program_branch_fails(
+def test_an_empty_since_without_the_integration_branch_fails(
     scoped_repository: tuple[Path, str, str],
 ) -> None:
     repository, _, second = scoped_repository
     match group_verify.resolve_base(repository, '', second):
         case Err(error=error):
-            assert error.subject == 'since origin/program/durable-execution'
+            assert error.subject == 'since origin/0.9.1'
         case Ok():
-            pytest.fail('a missing program branch resolved')
+            pytest.fail('a missing integration branch resolved')
 
 
 def test_scope_full_reads_no_git_data(tmp_path: Path) -> None:
@@ -2016,7 +2017,7 @@ def _simulate(inputs: Mapping[str, Any], outputs: Mapping[str, Mapping[str, str]
             }
             runs = _Expression(
                 _with_implied_success(_condition(jobs[name])),
-                {'inputs': inputs, 'needs': needs},
+                {'inputs': {'evidence': '', **inputs}, 'needs': needs},
                 status,
             ).value()
             results[name] = 'success' if runs else 'skipped'
@@ -2073,6 +2074,7 @@ def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
         'revert-2',
         'revert-3',
         'revert-4',
+        'evidence',
     }
     assert set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])) <= {
         name for name, result in results.items() if result == 'success'
@@ -2173,6 +2175,7 @@ def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
         'revert-2',
         'revert-3',
         'revert-4',
+        'evidence',
     }
 
 
@@ -2323,11 +2326,23 @@ NEWER_FUNCTION_SQL = (
 )
 
 
+def write_chain_source(root: Path, later: Sequence[str]) -> None:
+    """The source of the core with the entries `later` in its constant LATER_MIGRATIONS."""
+    source = root / group_verify.MIGRATIONS_SOURCE
+    source.parent.mkdir(parents=True, exist_ok=True)
+    entries = ', '.join(f'LaterMigration {{ version: 2, sql: {text} }}' for text in later)
+    source.write_text(
+        f'pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[{entries}];\n', encoding='utf-8'
+    )
+
+
 def migration_repository(tmp_path: Path, files: dict[str, str]) -> Path:
-    folder = tmp_path / 'core' / 'migrations'
+    """A repository with an empty baseline and `files` as its later migrations, in their order."""
+    folder = tmp_path / 'core' / 'store' / 'migrations'
     folder.mkdir(parents=True)
     for name, text in files.items():
         (folder / name).write_text(text, encoding='utf-8')
+    write_chain_source(tmp_path, [f'include_str!("../../migrations/{name}")' for name in files])
     return tmp_path
 
 
@@ -2339,7 +2354,7 @@ def test_the_newest_definition_is_accepted(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': 'SELECT 1;', '2_b.sql': OLD_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/2_b.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/2_b.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2349,7 +2364,7 @@ def test_an_older_definition_is_refused_and_names_the_newer_file(
     root = migration_repository(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'stale' in failures[0]
@@ -2366,7 +2381,7 @@ def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None
             '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2384,7 +2399,7 @@ def test_a_function_renamed_without_an_argument_list_and_created_again_is_refuse
             '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2395,7 +2410,7 @@ def test_a_find_outside_any_function_is_accepted(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'CREATE TABLE t')
+    check = migration_check('core/store/migrations/1_a.sql', 'CREATE TABLE t')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2414,7 +2429,7 @@ def test_a_bound_that_is_hit_fails_the_check(
         tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL * 3}
     )
     monkeypatch.setattr(group_verify, 'MAX_FUNCTIONS_PER_MIGRATION', 2)
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'MAX_FUNCTIONS_PER_MIGRATION' in failures[0]
@@ -2429,7 +2444,7 @@ def test_too_many_later_migrations_fail_the_check(
         {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': 'SELECT 1;', '3_c.sql': 'SELECT 2;'},
     )
     monkeypatch.setattr(group_verify, 'MAX_MIGRATION_FILES', 1)
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'MAX_MIGRATION_FILES' in failures[0]
@@ -2450,7 +2465,7 @@ def test_a_function_dropped_in_its_own_migration_is_accepted(tmp_path: Path) -> 
     root = migration_repository(
         tmp_path, {'1_a.sql': HELPER_SQL, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2462,7 +2477,7 @@ def test_a_drop_in_a_target_list_is_read_by_name(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': helper, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     assert group_verify.match_failures(root, [check]) == []
 
 
@@ -2475,7 +2490,7 @@ def test_a_drop_inside_a_function_body_does_not_count(tmp_path: Path) -> None:
     root = migration_repository(
         tmp_path, {'1_a.sql': dropper, '2_b.sql': LATER_HELPER_SQL}
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`h`' in failures[0]
@@ -2492,7 +2507,7 @@ def test_a_drop_in_a_later_migration_keeps_the_older_definition_stale(
             '2_b.sql': 'DROP FUNCTION f(int);\n' + NEWER_FUNCTION_SQL,
         },
     )
-    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    check = migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert '`f`' in failures[0]
@@ -2511,7 +2526,7 @@ HELPER_BODY_SQL = 'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$
 def _stale_failures_of(tmp_path: Path, files: dict[str, str], checked: str) -> list[str]:
     root = migration_repository(tmp_path, files)
     return group_verify.match_failures(
-        root, [migration_check(f'core/migrations/{checked}', 'SELECT a + 1')]
+        root, [migration_check(f'core/store/migrations/{checked}', 'SELECT a + 1')]
     )
 
 
@@ -2558,13 +2573,95 @@ def test_a_baseline_function_is_live_before_the_first_migration(tmp_path: Path) 
             '2_b.sql': LATER_HELPER_SQL,
         },
     )
-    (root / 'core' / 'baseline').mkdir()
-    (root / 'core' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
+    (root / 'core' / 'store' / 'baseline').mkdir()
+    (root / 'core' / 'store' / 'baseline' / '0_base.sql').write_text(HELPER_BODY_SQL, encoding='utf-8')
     failures = group_verify.match_failures(
-        root, [migration_check('core/migrations/1_a.sql', 'SELECT a + 1')]
+        root, [migration_check('core/store/migrations/1_a.sql', 'SELECT a + 1')]
     )
     assert len(failures) == 1
     assert '2_b.sql' in failures[0]
+
+
+def baseline_repository(tmp_path: Path, baseline: dict[str, str], later: dict[str, str]) -> Path:
+    root = migration_repository(tmp_path, later)
+    folder = root / group_verify.BASELINE_DIRECTORY
+    folder.mkdir(parents=True)
+    for name, text in baseline.items():
+        (folder / name).write_text(text, encoding='utf-8')
+    return root
+
+
+@pytest.mark.parametrize(
+    ('baseline', 'later', 'newer'),
+    [
+        ({'0001_a.sql': OLD_FUNCTION_SQL}, {'0002_b.sql': NEWER_FUNCTION_SQL}, '0002_b.sql'),
+        ({'0004_a.sql': OLD_FUNCTION_SQL}, {'0002_b.sql': NEWER_FUNCTION_SQL}, '0002_b.sql'),
+        ({'0001_a.sql': OLD_FUNCTION_SQL, '0002_c.sql': NEWER_FUNCTION_SQL}, {}, '0002_c.sql'),
+    ],
+    ids=['by a later migration', 'by a later migration with a lower number', 'by a later file of the baseline'],
+)
+def test_a_baseline_function_that_is_created_again_is_refused(
+    tmp_path: Path, baseline: dict[str, str], later: dict[str, str], newer: str
+) -> None:
+    root = baseline_repository(tmp_path, baseline, later)
+    check = migration_check(f'core/store/baseline/{next(iter(baseline))}', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert newer in failures[0]
+
+
+@pytest.mark.parametrize(
+    ('source', 'cause'),
+    [
+        ('const OTHER: u8 = 1;\n', 'no constant LATER_MIGRATIONS'),
+        ('const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration { sql: "SELECT 1;" }];\n', 'has no `sql: include_str!'),
+        (None, 'No such file'),
+    ],
+    ids=['no constant', 'a text in the source', 'no source'],
+)
+def test_a_chain_that_cannot_be_read_fails_the_check_of_a_sql_file(
+    tmp_path: Path, source: str | None, cause: str
+) -> None:
+    root = baseline_repository(tmp_path, {'0001_a.sql': OLD_FUNCTION_SQL}, {})
+    path = root / group_verify.MIGRATIONS_SOURCE
+    path.unlink()
+    if source is not None:
+        path.write_text(source, encoding='utf-8')
+    failures = group_verify.match_failures(root, [migration_check('core/store/baseline/0001_a.sql', 'SELECT a + 1')])
+    assert len(failures) == 1
+    assert cause in failures[0]
+
+
+def test_the_checks_of_the_repository_are_judged_against_the_chain_of_the_core(tmp_path: Path) -> None:
+    """The chain of the real core is read, and a migration that creates one of its functions again is seen."""
+    repository = Path(__file__).resolve().parents[2]
+    match group_verify.read_chain(repository):
+        case Ok(value=chain):
+            pass
+        case other:
+            pytest.fail(f'the chain is not read: {other}')
+    assert len(chain) >= 6
+    assert all((repository / path).is_file() for path in chain)
+    match group_verify.load_checks(repository / 'ci' / 'revert-checks.toml'):
+        case Ok(value=checks):
+            pass
+        case other:
+            pytest.fail(f'the checks are not read: {other}')
+    of_the_chain = [check for check in checks if check.file in chain]
+    assert of_the_chain, 'no check of a file of the chain: this test proves nothing'
+    assert group_verify.match_failures(repository, of_the_chain) == []
+
+    texts = {path: (repository / path).read_text(encoding='utf-8') for path in chain}
+    for path, text in texts.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding='utf-8')
+    again = ''.join(text for path, text in texts.items() if path in {check.file for check in of_the_chain})
+    (tmp_path / 'again.sql').write_text(again, encoding='utf-8')
+    names = [f'include_str!("../../../../{path}")' for path in chain if path.parent != group_verify.BASELINE_DIRECTORY]
+    write_chain_source(tmp_path, [*names, 'include_str!("../../../../again.sql")'])
+    failures = group_verify.match_failures(tmp_path, of_the_chain)
+    assert failures
+    assert all('again.sql creates again' in failure for failure in failures)
 
 
 def test_a_drop_in_a_comment_does_not_count(tmp_path: Path) -> None:
@@ -2609,3 +2706,121 @@ def test_a_name_renamed_into_earlier_is_live(tmp_path: Path) -> None:
     )
     assert len(failures) == 1
     assert '4_d.sql' in failures[0]
+
+
+# ---------------------------------------------------------------- the evidence of the guarantees page
+
+EVIDENCE_PATH = WORKFLOW_PATH.with_name('evidence.yml')
+
+
+@pytest.mark.parametrize('only_faults', [False, True])
+@pytest.mark.parametrize('fault_rows', ['', 'all'])
+def test_the_input_evidence_changes_only_the_job_evidence(fault_rows: str, only_faults: bool) -> None:
+    inputs = {'ref': 'r', 'fault_rows': fault_rows, 'fault_profile': 'fast', 'only_faults': only_faults}
+    without, with_it = (_simulate({**inputs, 'evidence': evidence}, PLAN_OUTPUTS) for evidence in ('', 'all'))
+    assert (without.pop('evidence'), with_it.pop('evidence')) == ('skipped', 'success')
+    assert without == with_it
+
+
+def test_no_other_job_reads_the_input_or_the_job_evidence() -> None:
+    for name, job in _workflow_jobs().items():
+        if name != 'evidence':
+            assert 'evidence' not in _needs(job), name
+            assert 'evidence' not in json.dumps(job), name
+
+
+def test_a_run_with_evidence_does_not_cancel_a_run_without_it() -> None:
+    document: Any = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
+    assert document[True]['workflow_dispatch']['inputs']['evidence']['default'] == ''
+    assert document['concurrency']['group'].endswith("${{ inputs.evidence != '' && '-evidence' || '' }}")
+
+
+def test_the_evidence_run_cannot_write_to_the_repository() -> None:
+    document: Any = yaml.safe_load(EVIDENCE_PATH.read_text(encoding='utf-8'))
+    assert document['permissions'] == {}
+    for name, job in document['jobs'].items():
+        assert job['permissions'] == {'contents': 'read'}, name
+    assert _workflow_jobs()['evidence']['permissions'] == {'contents': 'read'}
+
+
+def test_the_evidence_page_is_judged_also_after_a_failed_job() -> None:
+    document: Any = yaml.safe_load(EVIDENCE_PATH.read_text(encoding='utf-8'))
+    page = document['jobs']['page']
+    assert page['if'] == 'always()'
+    assert set(page['needs']) == {'plan', 'proofs'}
+
+
+def _evidence_groups(names: str = 'all') -> dict[str, tuple[evidence_plan.Proof, ...]]:
+    repository = evidence_plan.REPOSITORY
+    proofs = evidence_plan.selected(evidence_plan.read_claimed_proofs(repository), names)
+    return evidence_plan.groups_of(proofs, evidence_plan.files_of_rows(repository))
+
+
+def test_each_claimed_proof_is_in_one_group() -> None:
+    claims = evidence_plan.load_claims(evidence_plan.REPOSITORY / 'spec/model/guarantees.toml')
+    assert not isinstance(claims, evidence_plan.Err)
+    groups = _evidence_groups()
+    planned = [proof for members in groups.values() for proof in members]
+    assert {proof.entry.id for proof in planned} == evidence_plan.claimed_ids(claims.value)
+    assert len({(proof.entry.client, proof.entry.id, proof.entry.requires) for proof in planned}) == len(planned)
+    assert len(groups) <= 256, 'a matrix of GitHub has at most 256 jobs'
+
+
+def test_the_manifest_of_each_group_reads_back_as_its_proofs(tmp_path: Path) -> None:
+    for name, members in _evidence_groups().items():
+        path = tmp_path / f'{name}.toml'
+        path.write_text(evidence_plan.manifest_text(members), encoding='utf-8')
+        manifest = evidence_plan.load_manifest(path)
+        assert not isinstance(manifest, evidence_plan.Err), manifest
+        assert manifest.value.entries == tuple(proof.entry for proof in members)
+
+
+def test_a_trial_selects_rows_by_name_and_tests_by_requirement_or_part() -> None:
+    members = [proof.entry for proofs in _evidence_groups('L2,pgbouncer,death_span_tests').values() for proof in proofs]
+    rows = {entry.id for entry in members if entry.runner is evidence_plan.RunnerKind.HARNESS_ROW}
+    assert rows == {'L2'}
+    pooled = {entry.id for entry in members if 'pgbouncer' in {requirement.value for requirement in entry.requires}}
+    others = {entry.id for entry in members} - rows - pooled
+    assert pooled and others and all('death_span_tests' in name for name in others)
+
+
+@pytest.mark.parametrize('names', ['L2,no_such_proof', ',', ''])
+def test_a_name_that_selects_nothing_is_refused(names: str) -> None:
+    with pytest.raises(evidence_plan.PlanError):
+        _evidence_groups(names)
+
+
+def test_each_rust_program_is_compiled_once() -> None:
+    for name, members in _evidence_groups().items():
+        lines = [line for line in evidence_plan.compile_text(members).splitlines() if line.startswith('cargo test')]
+        assert len(lines) == len(set(lines))
+        assert bool(lines) == name.startswith('rust-'), name
+
+
+@pytest.mark.parametrize(
+    ('verdict', 'amber_allowed', 'passes'),
+    [
+        ('GREEN', False, True),
+        ('AMBER', True, True),
+        ('AMBER', False, False),
+        ('RED', True, False),
+        ('INCONCLUSIVE', True, False),
+        ('NOT_EXERCISED', True, False),
+        ('SETUP_FAILED', True, False),
+        (None, True, False),
+    ],
+)
+def test_a_proof_needs_a_passed_result(verdict: str | None, amber_allowed: bool, passes: bool) -> None:
+    entry = next(
+        proof.entry for proofs in _evidence_groups().values() for proof in proofs if proof.entry.amber_allowed is amber_allowed
+    )
+    result = {'client': entry.client.value, 'cell': entry.cell, 'id': entry.id, 'verdict': verdict}
+    found = evidence_plan.not_passed([entry], [] if verdict is None else [result])  # type: ignore[list-item]
+    assert (found == []) is passes
+
+
+def test_the_judge_is_red_without_a_report(tmp_path: Path) -> None:
+    members = next(iter(_evidence_groups('L2').values()))
+    (tmp_path / 'manifest.toml').write_text(evidence_plan.manifest_text(members), encoding='utf-8')
+    arguments = ['judge', '--manifest', str(tmp_path / 'manifest.toml'), '--report', str(tmp_path / 'report.json')]
+    assert evidence_plan.main(arguments) == 1

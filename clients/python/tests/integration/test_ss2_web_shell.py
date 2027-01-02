@@ -55,7 +55,7 @@ async def _raw(asgi: perennial.AsgiApp, method: str, path: str, *, body: bytes =
 
     scope = {
         'type': 'http', 'method': method, 'path': path, 'raw_path': path.encode('ascii'), 'query_string': b'',
-        'headers': [(b'content-type', b'application/json'), *(headers or [])], 'root_path': '',
+        'headers': [(b'host', b'localhost'), (b'content-type', b'application/json'), *(headers or [])], 'root_path': '',
     }
     await asgi(scope, receive, send)
     return status, response_headers, b''.join(chunks)

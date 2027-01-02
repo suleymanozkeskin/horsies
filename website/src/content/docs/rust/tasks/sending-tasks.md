@@ -52,7 +52,7 @@ pub async fn send_receipt(app: &Client, order_id: String) -> String {
 }
 ```
 
-The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id. Only after that does a call give `NotSent` or `MaybeSent`.
+A call of the client repeats a lost write and retries a passing fault inside the call, within `give_up_after` (5 s by default), always with the same run id. Only after that does it give `NotSent` or `MaybeSent`. A call of `attempt.app()`, from the body of a task, is one try: repair its `MaybeSent` with `attempt.app().repeat(maybe)`.
 
 ## Send Options
 
@@ -84,7 +84,14 @@ pub fn receipt_call(order_id: String) -> TaskCall<String, (), perennial::NoError
 
 A key names one request of one task or workflow. It has 1 to 255 bytes and no NUL character (`TextHasNul`). The same key text of two definitions names two requests. A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue.
 
-While a keyed run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay, the start bound and the deadline as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
+While a keyed run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay and the start bound as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again, or by `app.repeat(maybe)`. Both can answer `AlreadySent` or `KeyConflict`.
+
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(..)`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once::keep(format!("invite-{id}-{round}"), length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once::keep(key, Duration::ZERO)`. Each end of the run frees the key, also a completed one.
+- `app.rerun(&run, reason)` makes a new run of a failed one, also inside the window. The key still names the first run.
 
 ```rust
 use std::time::Duration;

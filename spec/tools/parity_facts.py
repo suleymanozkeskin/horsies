@@ -42,6 +42,8 @@ CATALOG_NAMES = ("TransientCode", "DeployCode", "CallerTransactionCode", "Invali
 FLAT_REASON_CODE_PARTS = ("ReasonCode", "TransientCode", "DeployCode", "CallerTransactionCode", "InvalidCallCode",
                           "BuiltInCode", "WorkflowFailureCause", "CancelCause", "DeadlineCause")
 NO_OUTCOME_FAMILIES = ("progress", "lifecycle")
+PLAIN = "<plain>"
+"""The outcome name that the Rust facts give an answer whose type is no outcome of the model (`plain_answer` of a call)."""
 EXISTENCE_FAMILIES = ("value", "builder")
 LOST_REPLY = "LostReply"
 
@@ -240,8 +242,10 @@ def check_call(model: model_module.Model, language: str, call: model_module.Call
             continue
         if call.family in NO_OUTCOME_FAMILIES:
             for form in mine:
-                if form["outcomes"]:
-                    report.add("outcome", subject, f"gives {sorted(form['outcomes'])}; the model gives nothing")
+                # The TypeScript facts hold no plain answer: the type tests of the client compare it.
+                wanted = {PLAIN} if call.plain_answer is not None and language == "rust" else set[str]()
+                if set(form["outcomes"]) != wanted:
+                    report.add("outcome", subject, f"gives {sorted(form['outcomes'])}; the model gives {call.plain_answer or 'nothing'}")
             continue
         if call.family == "durable_wait":
             # The answers of a durable wait over all its inputs: a member that carries an optional input (Rust

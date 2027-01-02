@@ -15,6 +15,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -113,7 +114,7 @@ export function program(mode: Mode): Program {
     input: h.object({ batchId: h.string(), items: h.array(h.string()) }),
     output: h.object({ count: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

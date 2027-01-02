@@ -90,6 +90,12 @@ impl BlockingRuntime {
 }
 
 /// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`crate::DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
@@ -309,6 +315,13 @@ pub struct Queues {
     runtime: BlockingRuntime,
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    inner: crate::Tasks,
+    runtime: BlockingRuntime,
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -338,6 +351,7 @@ pub struct Client {
     runtime: BlockingRuntime,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -354,6 +368,10 @@ impl Client {
             },
             queues: Queues {
                 inner: inner.queues().clone(),
+                runtime: runtime.clone(),
+            },
+            tasks: Tasks {
+                inner: inner.tasks().clone(),
                 runtime: runtime.clone(),
             },
             limits: Limits {
@@ -838,6 +856,24 @@ impl Queues {
     }
 }
 
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        self.runtime.run("Tasks::state", self.inner.state(name))
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        self.runtime
+            .run("Tasks::run_alone", self.inner.run_alone(name, reason))
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        self.runtime
+            .run("Tasks::share_again", self.inner.share_again(name, reason))
+    }
+}
+
 impl Limits {
     pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         self.runtime.run(
@@ -959,9 +995,10 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         self.inner.on_notice(handler);
     }
-    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        self.inner.web_ui(allow_commands)
+    /// The monitoring web UI. `access` says who reaches it. `allow_commands` false: read only, whatever `access` grants. Its
+    /// other options are builders of [`WebUi`].
+    pub fn web_ui(&self, access: WebAccess, allow_commands: bool) -> WebUi {
+        self.inner.web_ui(access, allow_commands)
     }
 }
 
@@ -979,9 +1016,11 @@ impl Client {
     /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
+    /// When the only caller drops the future, the close rests: the next close of a client that shares the connections
+    /// goes on with it, and the drop of the last such client closes the connections with no wait for the writes.
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub fn close(self) {
-        self.runtime.run("Client::close", self.inner.close());
+    pub fn close(self) -> CloseOutcome {
+        self.runtime.run("Client::close", self.inner.close())
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
     /// one try). It shares the connections.
@@ -991,16 +1030,19 @@ impl Client {
     /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
-    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
-    /// `PerennialDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
-    pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        Client::of(self.inner.with_give_up_after(bound))
+    /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
+    /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
+    pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
+        self.inner.with_give_up_after(bound).map(Client::of)
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -1873,7 +1915,7 @@ impl WorkflowContext {
         )
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
-    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
+    /// (`Cluster::stored_value_limit`) quarantines the run.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime.run(
             "WorkflowContext::publish",

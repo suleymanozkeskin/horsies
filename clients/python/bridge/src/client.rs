@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use perennial_core::catalog::DeployCode;
 use perennial_core::check::{
     check_client, check_definitions as core_check_definitions, format_default_line,
     render_live_check_found_problems, render_live_check_not_run, render_live_check_passed,
@@ -22,9 +23,9 @@ use perennial_core::check::{
     DefinitionInputs, LostWorkerLine, NotRunCause,
 };
 use perennial_core::client::{
-    check_call_guards, CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily,
-    CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
-    WorkerStopCause,
+    check_call_guards, refuse_app_call, CallForm, CallGiveUp, CancellationToken, ClientCore,
+    ClientFamily, CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
+    WorkerExitCode, WorkerStopCause,
 };
 use perennial_core::host::AppCode;
 use perennial_core::operations::wire::refusal_record::refusal_record;
@@ -37,7 +38,9 @@ use pyo3::types::{PyBytes, PyDict};
 use crate::app_code::{add_py_notice_handler, parse_app_code, EventLoopSlot};
 use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound, SIGNAL_CHECK_SLICE};
-use crate::bridge::completion_queue::{call_async, call_service_async};
+use crate::bridge::completion_queue::{
+    call_async, call_async_at_once, call_async_unless_full, call_service_async, full_loop,
+};
 use crate::bridge::service_run::{run_blocking, StopSignal};
 use crate::bridge::{guard, guarded_into_result, read_app_call, CallKind};
 use crate::caller_tx::{
@@ -163,11 +166,15 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
     }
 }
 
-fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
+/// `(kind, unfinished)`: the count is there for the last kind only.
+fn close_outcome_parts(outcome: CloseOutcome) -> (&'static str, Option<usize>) {
     match outcome {
-        CloseOutcome::NeverConnected => "NEVER_CONNECTED",
-        CloseOutcome::AlreadyClosed => "ALREADY_CLOSED",
-        CloseOutcome::Closed { .. } => "CLOSED",
+        CloseOutcome::NeverConnected => ("NEVER_CONNECTED", None),
+        CloseOutcome::AlreadyClosed => ("ALREADY_CLOSED", None),
+        CloseOutcome::Closed => ("CLOSED", None),
+        CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+            ("CLOSED_WITH_WRITES_UNFINISHED", Some(unfinished))
+        }
     }
 }
 
@@ -234,7 +241,7 @@ impl CoreClient {
         meta: &[u8],
         values: &[u8],
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         let give_up = self.give_up;
@@ -243,9 +250,22 @@ impl CoreClient {
             values: values.to_vec(),
         };
         let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
-        call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(Box::pin(client.run_app_call_of(call, CallForm::Async, give_up)).await)
-        })
+        call_async_unless_full(
+            py,
+            core,
+            "CoreClient.run_wire_async",
+            (kind, call),
+            |call, limit| {
+                Some(PyWireReply(refuse_app_call(
+                    call,
+                    ClientFamily::Python,
+                    full_loop(limit),
+                )))
+            },
+            move |call| async move {
+                PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await)
+            },
+        )
     }
 
     fn run_wire_blocking(
@@ -275,7 +295,8 @@ impl CoreClient {
             BlockingBound::UntilTheOperationEnds,
             async move {
                 PyWireReply(
-                    Box::pin(client.run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up))
+                    client
+                        .run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up)
                         .await,
                 )
             },
@@ -289,7 +310,7 @@ impl CoreClient {
         values: &[u8],
         driver_runner: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
@@ -299,7 +320,7 @@ impl CoreClient {
         };
         let mut tx =
             AsyncPyCallerTransaction::new(event_loop.unbind(), driver_runner.clone().unbind());
-        call_async(
+        call_async_at_once(
             py,
             core,
             "CoreClient.run_caller_wire_async",
@@ -407,7 +428,7 @@ impl CoreClient {
 
     /// The line that `check --live` prints about the oldest open transaction of the server.
     fn oldest_transaction_line_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         call_async(
@@ -458,7 +479,7 @@ impl CoreClient {
         py: Python<'py>,
         stop_signal: &Bound<'py, CoreStopSignal>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();
@@ -466,7 +487,7 @@ impl CoreClient {
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
         call_service_async(py, core, "CoreClient.serve_async", stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
+            PyServeOutcome(client.serve(token).await)
         })
     }
 
@@ -487,7 +508,7 @@ impl CoreClient {
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
         run_blocking(py, core, "CoreClient.serve_blocking", &stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
+            PyServeOutcome(client.serve(token).await)
         })
     }
 
@@ -499,7 +520,7 @@ impl CoreClient {
             core,
             "CoreClient.close_async",
             CallKind::Write,
-            async move { close_outcome_str(client.close().await) },
+            async move { close_outcome_parts(client.close().await) },
         )
     }
 
@@ -516,7 +537,7 @@ impl CoreClient {
             "CoreClient.close_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { close_outcome_str(client.close().await) },
+            async move { close_outcome_parts(client.close().await) },
         )
     }
 }
@@ -580,24 +601,9 @@ pub fn check_exit_code_of_listed(problems: usize, findings: usize) -> u8 {
     CheckExitCode::of_listed(problems, findings).number()
 }
 
-/// The exit status of a live check that could not run: `TRANSIENT_FAULT` or
-/// `DEPLOY_REFUSAL`.
-///
-/// Errors: `ValueError` for another cause.
-#[pyfunction]
-pub fn check_exit_code_of_not_run(cause: &str) -> PyResult<u8> {
-    match cause {
-        "TRANSIENT_FAULT" => Ok(CheckExitCode::of_not_run(NotRunCause::TransientFault).number()),
-        "DEPLOY_REFUSAL" => Ok(CheckExitCode::of_not_run(NotRunCause::DeployRefusal).number()),
-        other => Err(PyValueError::new_err(format!(
-            "unknown cause of a check that did not run: {other:?}"
-        ))),
-    }
-}
-
 /// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`,
-/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`,
-/// `CHECK_CRASHED`).
+/// `PROBLEMS`, `DEPLOYMENT_PROBLEM`, `DEPLOYMENT_PROBLEM_MAY_CLEAR`, `TRANSIENT`,
+/// `APP_IMPORT_RAISED`, `USAGE_INVALID`, `CHECK_CRASHED`).
 ///
 /// Errors: `ValueError` for another text.
 #[pyfunction]
@@ -606,6 +612,20 @@ pub fn check_exit_code_named(name: &str) -> PyResult<u8> {
         Some(code) => Ok(code.number()),
         None => Err(PyValueError::new_err(format!(
             "unknown check exit code {name:?}"
+        ))),
+    }
+}
+
+/// The exit status of a worker that the wire text `name` names in the closed
+/// `WorkerExitCode` set of the core (`WORKER_DEFECT`, ...).
+///
+/// Errors: `ValueError` for another text.
+#[pyfunction]
+pub fn worker_exit_code_named(name: &str) -> PyResult<i32> {
+    match WorkerExitCode::from_text(name) {
+        Some(code) => Ok(code.code()),
+        None => Err(PyValueError::new_err(format!(
+            "unknown worker exit code {name:?}"
         ))),
     }
 }
@@ -696,12 +716,18 @@ pub fn render_live_check_report<'py>(
             error_code.unwrap_or(""),
             error_detail.unwrap_or(""),
         ),
-        "DEPLOY_REFUSAL" => render_live_check_not_run(
-            &static_core,
-            NotRunCause::DeployRefusal,
-            error_code.unwrap_or(""),
-            error_detail.unwrap_or(""),
-        ),
+        "DEPLOY_REFUSAL" => {
+            let text = error_code.unwrap_or("");
+            let code: DeployCode = text.parse().map_err(|_unknown| {
+                PyValueError::new_err(format!("unknown deployment code {text:?}"))
+            })?;
+            render_live_check_not_run(
+                &static_core,
+                NotRunCause::DeployRefusal(code.cause_passes()),
+                text,
+                error_detail.unwrap_or(""),
+            )
+        }
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown live check report kind {other:?}"

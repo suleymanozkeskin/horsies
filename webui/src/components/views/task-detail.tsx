@@ -13,6 +13,7 @@ import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { ReadPart } from '@/components/views/read-states';
 import { shortIdText, StateChip } from '@/components/views/shared';
 import { useMeta } from '@/hooks/use-meta';
+import { commandAccess, whenAlone } from '@/lib/command-access';
 import { clockTextFrom } from '@/lib/clock-text';
 import { exitText } from '@/lib/exit-text';
 import { formatTime } from '@/lib/format-duration';
@@ -228,7 +229,7 @@ export function TaskDetailPanel({
 
 function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDetail; isPage: boolean; onOpen: (run: RunToOpen) => void }): ReactNode {
   const { meta } = useMeta();
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
+  const access = commandAccess(meta);
   const state = run.lifecycle.kind === 'live' ? run.lifecycle.state_code : run.lifecycle.outcome;
   return (
     <header className="flex flex-wrap items-center gap-3">
@@ -246,7 +247,7 @@ function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDet
         <CommandButton
           label="Cancel run"
           hint="Cancel this task run. A running body is asked to stop."
-          enabled={canAct && run.workflow_run_id === null}
+          access={whenAlone(run.workflow_run_id === null, access)}
           isFinal
           subject={run.task_name}
           title={`Cancel ${run.task_name}`}

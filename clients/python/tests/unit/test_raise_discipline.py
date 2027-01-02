@@ -52,7 +52,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        'DurableContextEngine._require_open_wake_up',
+        'DurableContextEngine.require_open_wake_up',
         'raises the kept `_UnreadableRecord` or `PerennialDefect` again: a body that took it ends at its next call.',
     ),
     Boundary(
@@ -62,8 +62,8 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        '_keeps_refusal.kept',
-        'a bare `raise` forwards the `PerennialDefect` that the engine kept.',
+        'DurableContextEngine._finish',
+        'a bare `raise` forwards the `_UnreadableRecord` of the decode of an answer that the engine kept.',
     ),
     Boundary(
         'core/codec.py',
@@ -166,6 +166,18 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'core/docs_fetcher.py',
         '_move_back',
         'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_refuse_link',
+        'raises `DocsFetchError`: the downloaded docs hold a symbolic link; `fetch_docs` catches it to fall back from '
+        'git to the tarball and `get_docs_command` prints it. OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_raise',
+        'raises the `OSError` of a folder that `os.walk` cannot read, which it would leave out; '
+        '`get_docs_command` prints it.',
     ),
 )
 

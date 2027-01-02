@@ -6,10 +6,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{task_error_of, vector_file};
-use crate::core::codec::{
+use perennial_core_model::core::codec::{
     from_json_str, task_result_from_json_str, task_result_to_json_string, to_json_string,
 };
-use crate::core::{TaskError, TaskResult};
+use perennial_core_model::core::{TaskError, TaskResult};
 
 #[derive(Deserialize)]
 pub(crate) struct ErrorDataForm {

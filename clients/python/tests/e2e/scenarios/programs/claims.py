@@ -148,7 +148,7 @@ def program() -> Program:
         await ledger.apply_effect_async('block', value.claim_id, facts_of(attempt))
         return perennial.Ok(Blocked(claim_id=value.claim_id))
 
-    @perennial.durable_function('mix01_intake', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('mix01_intake', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def intake(ctx: perennial.AsyncWorkflowContext, claim: Claim) -> perennial.WorkflowResult[Recorded]:
         scan = await ctx.start_step(scan_documents, ScanIn(claim_id=claim.claim_id))
         score = await ctx.start_step(score_claim, ScoreIn(claim_id=claim.claim_id))

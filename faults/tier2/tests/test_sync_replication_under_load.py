@@ -3,7 +3,8 @@
 Steady work runs on live workers while the synchronous standby is lost twice:
 first by stopping ``pg-standby`` and then by disabling the ``pg-repl`` proxy.
 During each hold, staged gated task ends and a gated durable workflow advance
-must cancel their ``SyncRep`` commits inside the stated end-write deadline,
+must wait in ``SyncRep``: no such wait ends without the standby, and one is longer
+than the stated end-write deadline and its worst end,
 producer sends and workflow starts must return typed outcomes inside their
 caller deadline, and live workers must stay alive. After each return the staged
 work completes once. A final fenced failover to the promoted standby checks that
@@ -85,7 +86,6 @@ PROMOTE_WAIT_S: Final = 30
 MARKER_TIMEOUT_S: Final = 45.0
 POLL_S: Final = 0.05
 SAMPLE_POLL_S: Final = 0.05
-WAITER_DEADLINE_CHECK_SLACK_S: Final = 0.2
 WAITER_LOWER_TOLERANCE_S: Final = 0.45
 WORST_END_AFTER_DEADLINE_S: Final = 10.0
 LOAD_CALL_RETURN_ALLOWANCE_S: Final = 10.0
@@ -162,7 +162,7 @@ def _hold_s(timing: ProfileTiming) -> float:
     """
     after_deadline_s = WORST_END_AFTER_DEADLINE_S + HOLD_EXTRA_S
     every_waiter_s = max(timing.runner_heartbeat_s, L27_PRODUCER_STATEMENT_BOUND_S) + after_deadline_s
-    if every_waiter_s < timing.fail_closed_window_s:
+    if every_waiter_s < timing.survivable_outage_s:
         return every_waiter_s
     return timing.runner_heartbeat_s + after_deadline_s
 
@@ -229,18 +229,27 @@ def _waiter_phase_observation(
         lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
         worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
     )
-    waits = (*worker_summary.wait_durations_s, *producer_summary.wait_durations_s)
+    waits = [record.wait_s for summary in (worker_summary, producer_summary) for record in summary.records]
     return SyncReplicationWaiterPhaseObservation(
         worker_samples=worker_summary.sample_count,
-        worker_cancelled_bounded=worker_summary.bounded_cancelled_waiters_count,
-        worker_cancelled_too_early=worker_summary.ended_too_early_count,
-        worker_exceeded_deadline=worker_summary.exceeded_deadline_plus_e_count,
+        worker_ended=worker_summary.cancelled_waiters_count,
+        worker_waits_past_bound=worker_summary.exceeded_deadline_plus_e_count,
         producer_samples=producer_summary.sample_count,
-        producer_cancelled_bounded=producer_summary.bounded_cancelled_waiters_count,
-        producer_cancelled_too_early=producer_summary.ended_too_early_count,
-        producer_exceeded_deadline=producer_summary.exceeded_deadline_plus_e_count,
+        producer_ended=producer_summary.cancelled_waiters_count,
+        producer_waits_past_bound=producer_summary.exceeded_deadline_plus_e_count,
         max_waiter_wait_s=max(waits) if waits else None,
     )
+
+
+NO_WAITER_SEEN: Final = SyncReplicationWaiterPhaseObservation(
+    worker_samples=0,
+    worker_ended=0,
+    worker_waits_past_bound=0,
+    producer_samples=0,
+    producer_ended=0,
+    producer_waits_past_bound=0,
+    max_waiter_wait_s=None,
+)
 
 
 async def _sender_loop(
@@ -576,8 +585,8 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
     proxy_cut_proven = False
     proxy_absent_during_cut_hold = False
     proxy_returned_after_cut = False
-    stopped_phase = SyncReplicationWaiterPhaseObservation(0, 0, 0, 0, 0, 0, 0, 0, None)
-    cut_phase = SyncReplicationWaiterPhaseObservation(0, 0, 0, 0, 0, 0, 0, 0, None)
+    stopped_phase = NO_WAITER_SEEN
+    cut_phase = NO_WAITER_SEEN
     stopped_tasks_done = 0
     stopped_wf_done = False
     cut_tasks_done = 0
@@ -942,8 +951,8 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
             'and failed over'
         ),
         invariant=(
-            'every tracked worker end-write and producer SyncRep waiter cancels within its '
-            'stated deadline bounds or returns a typed outcome after the standby returns, no '
+            'no SyncRep wait of a worker end write or a producer ends while the standby is away, '
+            'each producer call returns a typed outcome inside its deadline, no '
             'worker stalls past its bound, no acknowledged write is lost after failover to the '
             'standby, and the shared invariants and history check pass'
         ),

@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""The dependency graph of the repository: a change gives the test targets that it can turn red.
+
+    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--json]
+
+The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
+- a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
+- the packages, the edges between them and their test programs come from `cargo metadata` in each of the two trees, the files of
+  `include_str!` and the modules behind `#[cfg(test)]` from the sources;
+- an added file selects by its owner in the head, a removed one by its owner in the base, a changed one by both. A renamed file is
+  a removed and an added one.
+A file that no rule owns starts every target, and `faults` names the rule to add. `faults` also names each rule that matches no file
+any more. .github/scripts/test_repository_graph.py is red while there is one.
+Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import Enum
+from functools import cached_property
+from pathlib import Path
+from typing import Any, Final
+
+REPOSITORY: Final[Path] = Path(__file__).resolve().parents[1]
+DECLARED: Final[Path] = Path(__file__).with_suffix('.toml')
+# Each stands for every file of a set of packages, their tests too: those below core/, and all of the workspace. A new package is in
+# them with no edit.
+CORE: Final[str] = '@core'
+WORKSPACE: Final[str] = '@workspace'
+# What a graph needs of a tree: a pathspec of git, and the files that it matches.
+READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
+    ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
+    'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
+}
+MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
+# The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
+ATTRIBUTES_BEFORE: Final[re.Pattern[str]] = re.compile(r'(?:#\[[^\]]*\]\s*)+\Z')
+PATH_OF_A_MODULE: Final[re.Pattern[str]] = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+INCLUDED: Final[re.Pattern[str]] = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*(?:"([^"]+)"|concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/?([^"]+)"\s*,?\s*\))')
+
+
+@dataclass(frozen=True, slots=True)
+class Package:
+    name: str
+    folder: str
+    # The packages that its production code uses, and those that only its tests use.
+    uses: frozenset[str]
+    tests_use: frozenset[str]
+
+
+class Run(Enum):
+    LANDING = 'a landing'
+    RELEASE = 'the release run'
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    # Each chosen target with the first changed path that starts it.
+    targets: Mapping[str, str]
+    # The changed files that start every target: no part owns them, or they reach no target and their part gives no reason.
+    start_everything: tuple[str, ...]
+
+
+def command_of(target: Mapping[str, Any], declared: Mapping[str, Any]) -> tuple[str, ...]:
+    """The words of the command of a guard, with `@pytest` spelled out."""
+    return tuple(word for part in target['command'] for word in (declared['pytest'] if part == '@pytest' else (part,)))
+
+
+def covers(pattern: str, path: str) -> bool:
+    return path.startswith(pattern.rstrip('*')) if pattern.endswith(('/', '*')) else path == pattern
+
+
+def packages_of(metadata: Mapping[str, Any], root: Path) -> tuple[Package, ...]:
+    found: list[Package] = []
+    members = {package['name'] for package in metadata['packages']}
+    for package in metadata['packages']:
+        used = [dependency for dependency in package['dependencies'] if dependency['name'] in members and dependency.get('path')]
+        found.append(Package(
+            package['name'], Path(package['manifest_path']).parent.resolve().relative_to(root.resolve()).as_posix(),
+            frozenset(one['name'] for one in used if one['kind'] != 'dev'), frozenset(one['name'] for one in used if one['kind'] == 'dev'),
+        ))
+    return tuple(found)
+
+
+def files_of_the_tests(source: Path) -> frozenset[Path]:
+    """The files below `source` that stand in the tree only behind `#[cfg(test)]`. What the walk does not find is production code."""
+    production: set[Path] = set()
+    tests: set[Path] = set()
+    waiting = [(source / root, False) for root in ('lib.rs', 'main.rs') if (source / root).is_file()]
+    while waiting:
+        file, is_test = waiting.pop()
+        seen = tests if is_test else production
+        if file in seen:
+            continue
+        seen.add(file)
+        folder = file.parent if file.name in ('lib.rs', 'main.rs', 'mod.rs') else file.with_suffix('')
+        text = file.read_text(encoding='utf-8')
+        for module in MODULE.finditer(text):
+            # No module of the repository has attributes longer than this; a longer row would count as production code.
+            found = ATTRIBUTES_BEFORE.search(text, max(0, module.start() - 600), module.start())
+            attributes = found[0] if found else ''
+            behind = is_test or '#[cfg(test)]' in attributes
+            named = PATH_OF_A_MODULE.search(attributes)
+            places = [file.parent / named[1]] if named else [folder / f'{module["name"]}.rs', folder / module['name'] / 'mod.rs']
+            waiting += [(place.resolve(), behind) for place in places if place.is_file()]
+    return frozenset(tests - production)
+
+
+class GraphRefused(Exception):
+    """The declared file names a node that does not exist, or a target with no way to reach it."""
+
+
+class Graph:
+    """Who owns a file, what a node uses, and which targets a changed file can turn red."""
+
+    def __init__(self, root: Path, packages: Iterable[Package], declared: Mapping[str, Any]) -> None:
+        missing = {'every_package_uses', 'parts', 'packages', 'targets'} - declared.keys()
+        if missing:
+            raise GraphRefused(f'{DECLARED.name} has no {", ".join(sorted(missing))}: it has another form')
+        self.root = root.resolve()
+        self.packages = {package.name: package for package in packages}
+        self.parts: Mapping[str, Mapping[str, Any]] = declared['parts']
+        own = {f'{name}: unit tests': {'runs': [f'{name}:tests']} for name in self.packages}
+        self.targets: dict[str, Mapping[str, Any]] = {**own, **declared['targets']}
+        self.declared = declared
+        self.declared_uses: Mapping[str, Mapping[str, list[str]]] = declared['packages']
+        self.every_package_uses: list[str] = declared['every_package_uses']
+        self.nodes = frozenset({*self.parts, *self.packages, *(f'{name}:tests' for name in self.packages)})
+        self._check_the_names()
+
+    def _check_the_names(self) -> None:
+        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing', 'not_in_a_landing', 'inner_changes_of') for name in target.get(kind, [])]
+        named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
+        named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
+        unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
+        empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
+        unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
+        if unknown or empty or unexplained:
+            raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
+
+    @cached_property
+    def places(self) -> list[tuple[str, str]]:
+        """Each pattern with its owner, the longest first."""
+        declared = [(pattern, name) for name, part in self.parts.items() for pattern in part['files']]
+        owned = [(f'{package.folder}/', package.name) for package in self.packages.values()]
+        return sorted([*declared, *owned], key=lambda one: -len(one[0].rstrip('*')))
+
+    @cached_property
+    def test_files(self) -> frozenset[str]:
+        found = (files_of_the_tests(self.root / package.folder / 'src') for package in self.packages.values())
+        return frozenset(file.relative_to(self.root).as_posix() for files in found for file in files)
+
+    def owner_of(self, path: str) -> str | None:
+        owner = next((name for pattern, name in self.places if covers(pattern, path)), None)
+        return f'{owner}:tests' if owner in self.packages and path in self.test_files else owner
+
+    @cached_property
+    def included(self) -> dict[str, frozenset[str]]:
+        """For each node of a package the owners of the files that its source includes."""
+        found: dict[str, set[str]] = {}
+        for package in self.packages.values():
+            for file in (self.root / package.folder / 'src').rglob('*.rs'):
+                for near, from_the_manifest in INCLUDED.findall(file.read_text(encoding='utf-8')):
+                    place = (file.parent / near if near else self.root / package.folder / from_the_manifest).resolve()
+                    if place.is_relative_to(self.root) and (owner := self.owner_of(place.relative_to(self.root).as_posix())) is not None:
+                        holder = self.owner_of(file.relative_to(self.root).as_posix())
+                        found.setdefault(holder if holder in self.nodes and holder.partition(':')[0] in self.packages else f'{package.name}:tests', set()).add(owner)
+        return {node: frozenset(owners) for node, owners in found.items()}
+
+    def direct_uses(self, node: str) -> frozenset[str]:
+        name, _, kind = node.partition(':')
+        if name not in self.packages:
+            return frozenset(self.parts[node].get('uses', []))
+        package, declared = self.packages[name], self.declared_uses.get(name, {})
+        if kind == 'tests':
+            return frozenset({name, *package.tests_use, *declared.get('tests_use', []), *self.included.get(node, ())})
+        return frozenset({*package.uses, *declared.get('uses', []), *self.every_package_uses, *self.included.get(node, ())})
+
+    def with_all_uses(self, nodes: Iterable[str]) -> frozenset[str]:
+        """`nodes` and everything that they use, over all steps."""
+        found: set[str] = set()
+        waiting = list(nodes)
+        while waiting:
+            if (node := waiting.pop()) not in found:
+                found.add(node)
+                waiting += self.direct_uses(node)
+        return frozenset(found)
+
+    def spelled_out(self, nodes: Iterable[str]) -> frozenset[str]:
+        found: set[str] = set()
+        for node in nodes:
+            match node:
+                case '@core':
+                    packages = [name for name, package in self.packages.items() if package.folder.split('/')[0] == 'core']
+                case '@workspace':
+                    packages = list(self.packages)
+                case _:
+                    found.add(node)
+                    continue
+            found |= {name + kind for name in packages for kind in ('', ':tests')}
+        return frozenset(found)
+
+    def nodes_of(self, target: str, run: Run) -> frozenset[str]:
+        """The nodes whose change starts `target`."""
+        facts = self.targets[target]
+        if run is Run.LANDING and 'in_a_landing' in facts:
+            return self.spelled_out(facts['in_a_landing'])
+        whole = self.with_all_uses(self.spelled_out(facts.get('runs', []))) | self.spelled_out(facts.get('reads', []))
+        return whole - self.spelled_out(facts.get('not_in_a_landing', [])) if run is Run.LANDING else whole
+
+    def targets_of_nodes(self, run: Run) -> dict[str, frozenset[str]]:
+        found: dict[str, set[str]] = {}
+        for target in self.targets:
+            for node in self.nodes_of(target, run):
+                found.setdefault(node, set()).add(target)
+        for name, part in self.parts.items():
+            if 'starts_everything' in part:
+                found[name] = set(self.targets)
+        return {node: frozenset(targets) for node, targets in found.items()}
+
+    def select(self, changed: Iterable[str], run: Run = Run.LANDING) -> Selection:
+        """Each target that a changed path starts, with the first path that does."""
+        reached = self.targets_of_nodes(run)
+        because: dict[str, str] = {}
+        everything: list[str] = []
+        for path in changed:
+            owner = self.owner_of(path)
+            targets = reached.get(owner, frozenset()) if owner is not None else frozenset()
+            if not targets and not (owner in self.parts and 'reaches_no_target' in self.parts[owner]):
+                everything.append(path)
+            for target in targets:
+                because.setdefault(target, path)
+        if everything:
+            because = {target: because.get(target, everything[0]) for target in self.targets}
+        return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
+
+    def faults(self, tracked: Iterable[str], generators: Iterable[str] = ()) -> list[str]:
+        """What is wrong between the rules and the files of the tree. Each line names the rule to add or to take away.
+
+        `generators`: the parts of scripts/write_generated_files.sh that do not always run."""
+        files = list(tracked)
+        reached = self.targets_of_nodes(Run.LANDING)
+        found: list[str] = []
+        for path in files:
+            owner = self.owner_of(path)
+            if owner is None:
+                found.append(f'{path}: no rule owns it. Add its folder to a part of {DECLARED.name}')
+            elif owner not in reached and 'reaches_no_target' not in self.parts.get(owner, {}):
+                found.append(f'{path}: {owner} reaches no target. Name it in a target of {DECLARED.name}')
+        for name, part in self.parts.items():
+            for pattern in part['files']:
+                if not any(covers(pattern, path) for path in files):
+                    found.append(f'[parts.{name}] {pattern}: no file matches it any more. Take it away')
+        declared = {name for name, target in self.targets.items() if target.get('generator')}
+        found += [f'{name}: a generator with no target. Add [targets."{name}"] with generator = true' for name in generators if name not in declared]
+        return found
+
+
+def read_graph(root: Path) -> Graph:
+    """The graph of the tree in the folder `root`.
+
+    Raises GraphRefused when cargo cannot read its packages, or when the declared file does not fit them."""
+    listed = subprocess.run(['cargo', 'metadata', '--offline', '--no-deps', '--format-version', '1'], cwd=root, capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        raise GraphRefused(f'cargo metadata in {root}: {listed.stderr.strip()[-400:]}')
+    declared = root / 'scripts' / DECLARED.name
+    if not declared.is_file():
+        raise GraphRefused(f'{root} has no scripts/{DECLARED.name}')
+    return Graph(root, packages_of(json.loads(listed.stdout), root), tomllib.loads(declared.read_text(encoding='utf-8')))
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(['git', *arguments], cwd=repository, capture_output=True, text=True, check=True).stdout
+
+
+@contextmanager
+def tree_of(repository: Path, commit: str) -> Iterator[Path]:
+    """A folder with the files of `commit` that a graph reads. It goes away at the end."""
+    kept = git(repository, 'ls-tree', '-r', '--name-only', commit).splitlines()
+    # `git archive` fails for a pathspec that matches no file.
+    wanted = [pathspec for pathspec, files in READ_FROM_A_TREE.items() if any(map(files.fullmatch, kept))]
+    with tempfile.TemporaryDirectory() as folder:
+        if wanted:
+            packed = subprocess.run(['git', 'archive', commit, '--', *wanted], cwd=repository, capture_output=True, check=True)
+            with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as archive:
+                archive.extractall(folder, filter='data')
+        yield Path(folder)
+
+
+def select_change(repository: Path, base: str, head: str = 'HEAD', run: Run = Run.LANDING) -> Selection:
+    """The targets of the change from `base` to `head`, from the graphs of both trees.
+
+    Raises GraphRefused when the graph of the head cannot be made. Without a graph of the base each removed path starts everything."""
+    status = git(repository, 'diff', '--name-status', '--no-renames', '-z', base, head).split('\0')
+    changes = list(zip(status[::2], status[1::2]))
+    in_the_head = [path for kind, path in changes if kind != 'D']
+    in_the_base = [path for kind, path in changes if kind != 'A']
+    with tree_of(repository, head) as tree:
+        graph = read_graph(tree)
+        after = graph.select(in_the_head, run)
+    try:
+        with tree_of(repository, base) as tree:
+            before = read_graph(tree).select(in_the_base, run) if in_the_base else Selection({}, ())
+    except GraphRefused:
+        # A base with no graph, or with one that does not fit its packages. The head has the changed files, so only the removed ones are left.
+        before = Selection({}, tuple(path for kind, path in changes if kind == 'D'))
+    everything = (*after.start_everything, *before.start_everything)
+    because = {**before.targets, **after.targets}
+    if everything:
+        because = {**dict.fromkeys(graph.targets, everything[0]), **because}
+    return Selection(because, everything)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='The test targets that a change can turn red.')
+    parser.add_argument('--base', required=True)
+    parser.add_argument('--head', default='HEAD')
+    parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
+    parser.add_argument('--json', action='store_true', help='print one JSON object for landing-turn: the chosen targets, and the facts of every target')
+    given = parser.parse_args()
+    found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
+    if found.returncode != 0:
+        print(f'git finds no merge base of {given.base} and {given.head}', file=sys.stderr)
+        return 2
+    try:
+        chosen = select_change(REPOSITORY, found.stdout.strip(), given.head, Run.RELEASE if given.release else Run.LANDING)
+    except GraphRefused as refused:
+        print(refused, file=sys.stderr)
+        return 2
+    for path in chosen.start_everything:
+        print(f'no rule owns it, so every target: {path}', file=sys.stderr)
+    if given.json:
+        # The facts of the declared file here, which is the one of the head: landing-turn runs on a clean head.
+        declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))
+        kept = ('check', 'server', 'first_stage', 'generator')
+        facts = {name: {key: target[key] for key in kept if key in target} for name, target in declared['targets'].items()}
+        for name, target in declared['targets'].items():
+            if 'command' in target:
+                facts[name]['command'] = command_of(target, declared)
+        print(json.dumps({'chosen': dict(chosen.targets), 'start_everything': chosen.start_everything, 'targets': facts}))
+        return 0
+    for target, path in chosen.targets.items():
+        print(f'{target}\t{path}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -10,6 +10,7 @@ import {
   Duration,
   Once,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -61,7 +62,7 @@ const flow = defineDurableFunction({
   input: h.object({ id: h.string() }),
   output: h.object({ id: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
   signals: [nudge],
 });
@@ -75,7 +76,7 @@ const newerFlow = defineDurableFunction({
   input: h.object({ id: h.string() }),
   output: h.object({ id: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
   signals: [nudge],
 });
@@ -86,7 +87,7 @@ const otherFlow = defineDurableFunction({
   input: h.object({ id: h.string() }),
   output: h.object({ id: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
 });
 

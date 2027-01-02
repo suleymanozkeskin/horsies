@@ -23,6 +23,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 export const TX_QUEUE = Queue("tx_main", { priority: 50 });
@@ -68,7 +69,7 @@ export const GO = defineSignal({ name: "tx_go", payload: h.object({ note: h.stri
 const FLOW_OPTIONS = {
   execution: "SHARED_ASYNC",
   queue: TX_WF_QUEUE,
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   retention: Retention.days(7),
 } as const;
 

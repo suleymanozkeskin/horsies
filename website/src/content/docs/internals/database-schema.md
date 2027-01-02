@@ -1,26 +1,26 @@
 ---
 title: Database Schema
 section: shared
-summary: The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
+summary: The PostgreSQL schema of Perennial - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
 related: [performance, operational-indexes, serialization, ../concepts/architecture]
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
+The schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`.
 
-The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
+The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
 Code values are `smallint` codes. A CHECK constraint fixes each closed set. The Meaning column lists the codes.
 
 ## Schema Creation
 
-A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/baseline/` in name order, the bookkeeping row of version 1 and the client family row.
+A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/store/baseline/` in name order, the bookkeeping row of version 2 and the client family row.
 
 | File | Holds |
 |------|-------|
 | `0000_bookkeeping.sql` | The migration chain, the client family, the replication wait helper, the installation identity |
 | `0001_schema.sql` | The tables, the indexes, the sequences and the CHECK constraints |
-| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into one function, and the table keeps one CHECK that calls the function ([Rules of the Schema](#rules-of-the-schema)) |
+| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into two functions, and the table keeps one CHECK that calls the first ([Rules of the Schema](#rules-of-the-schema)) |
 | `0003_bookkeeping_helpers.sql` | The owed-notice functions |
 | `0004_task_functions.sql` | The functions of task runs: attempts, claims, ends, limits |
 | `0005_workflow_functions.sql` | The functions of workflow runs: wake-ups, steps, signals, quarantine |
@@ -43,6 +43,7 @@ The refusals are:
 | `DATABASE_SCHEMA_OBJECT_MISSING` | A process that installs nothing (a producer) meets a database with no schema, or with a missing schema object |
 | `DATABASE_SCHEMA_OLDER_THAN_CLIENT` | A process that installs nothing (a producer) meets a database whose schema is older than the build |
 | `DATABASE_SCHEMA_NOT_OWN_CHAIN` | The schema exists and holds no chain of this build: no chain table, other versions, or no client family row |
+| `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` | An older release installed the schema, and this build has no migration from its version. Use a new database. Or stop every process of the old release and drop the schema with `DROP SCHEMA perennial CASCADE`, which deletes every run, result and schedule in it. Then start a worker of this release |
 | `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The checksum of a stored row differs from the text of the build |
 | `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS` | A migration needs a newer schema version than a live worker has. Stop the named workers, then install again |
 | `DATABASE_OF_OTHER_CLIENT_FAMILY` | The database was installed by another client family |
@@ -59,7 +60,7 @@ SELECT version, description, min_compatible_version FROM perennial.perennial_mig
 ```text
  version |   description   | min_compatible_version 
 ---------+-----------------+------------------------
-       1 | baseline schema |                      1
+       2 | baseline schema |                      2
 (1 row)
 ```
 
@@ -69,12 +70,12 @@ A restored copy of a database has the installation id of the original. `perennia
 
 ## Rules of the Schema
 
-- Two columns have a default: `perennial_run_limits.scope` (`1`) and `perennial_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
+- These columns have a default: `perennial_run_limits.scope` (`1`), `perennial_cluster_settings.suspected_tasks` (`1`), `perennial_attempt_queue.failed_begins` (`0`), `perennial_workflow_run_steps.recorded_at` (`now()`), and in `perennial_task_names` the columns `placement` (`1`), `tests_owed`, `tests_open`, `incident_streak` and `runs_without_crash` (`0`). No other column has one. An insert of the engine names every other column that has a value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `perennial_task_run_ends`.
-- Each table of `0001_schema.sql` that has a CHECK constraint (57 tables) holds its CHECK constraints as the rules of one function, `<table>_row_rules`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the function with the columns that a rule reads. The function refuses a row that breaks a rule with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. For `perennial_task_runs` and `perennial_attempt_queue` it has short tests before that, for the rows that the engine writes most: the task run and the queue entry of a send of an app and of a workflow step, and the entry after its first claim and its begin. A row that passes a short test breaks no rule of the table, and every other row goes on to the test of all rules. The function gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
-- Each function binds `search_path` to `perennial, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names no object of the schema and binds no search path.
+- A function binds `search_path` to `perennial, pg_temp`, or it binds no search path. A function that binds none names each object of the schema with `perennial.` and each built-in function with `pg_catalog.`, so an object of the same name in another schema of the session does not take its place. These functions bind none: the ones that the planner inlines, the helpers `perennial_owe_notice`, `perennial_owe_permit_notice`, `perennial_task_fact_leaf_name` and `perennial_workflow_fact_leaf_name`, and the `<table>_row_rules` and `<table>_refuse_row` functions.
 - Every statement reads time through `perennial_now()` and `perennial_clock_timestamp()`.
 - The run-locked time: an operation that takes the lock of a workflow run reads its time with `perennial_clock_timestamp()` after it holds the lock, once, and writes it in every row. The times of one run follow the order in which its writers held the lock.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
@@ -85,8 +86,8 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 
 | Bound | Value |
 |-------|-------|
-| Stored value (input, output, signal payload, published value): schema ceiling | 268,435,456 bytes (256 MiB) |
-| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 256 MiB). A writer refuses a larger value |
+| Stored value (input, output, signal payload, published value): schema ceiling | 267,386,880 bytes (255 MiB) |
+| Stored value: writer limit | The cluster setting `stored_value_limit`: 8,388,608 bytes (8 MiB) by default (1 KiB to 255 MiB), or the largest storable value. A writer refuses a larger value |
 | Engine wrapper columns (error data, envelopes, caller command payloads) | The value bound plus 1,048,576 bytes |
 | Idempotency key text, plain / stored | 255 / 1,024 bytes |
 | Signal match key text, plain / stored | 255 / 1,024 bytes |
@@ -98,7 +99,7 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 | `max_open` of a run limit | 10,000 |
 | Items of one batch | 1,000 |
 
-Source: the header of `0001_schema.sql` and `core/src/core/defaults.rs`.
+Source: the header of `0001_schema.sql` and `core/model/src/core/defaults.rs`.
 
 ## Live Tables and Fact Tables
 
@@ -112,10 +113,10 @@ A fact table is partitioned by `LIST (retention_class_id)`, then by `RANGE` of i
 | Level | Relation | Example |
 |-------|----------|---------|
 | Table | `perennial_<table>` | `perennial_task_runs` |
-| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c1` |
-| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c1_20261218` |
+| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c15` |
+| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c15_20261218` |
 
-A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days.
+A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days. The class gives its own id: `1` and `2` for the forever class of the tasks and of the workflows, and `2 × days + family` for a period up to 16,000 days. A longer period takes the next free id from 32,003 on.
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
@@ -144,7 +145,7 @@ SELECT * FROM perennial.perennial_retention_classes;
 ```text
  retention_class_id | family | kind | period_days | leaf_days 
 --------------------+--------+------+-------------+-----------
-                  1 |      1 |    1 |           7 |         1
+                 15 |      1 |    1 |           7 |         1
 (1 row)
 ```
 
@@ -239,9 +240,32 @@ CHECK constraints: 2.
 | `deleted_below` | `timestamp with time zone` | no |  |
 | `record_kind` | `smallint` | no | 1 applied caller commands, 2 operator commands |
 
+#### `perennial_retention_clock`
+
+The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
+
+CHECK constraints: 1.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `seen_at` | `timestamp with time zone` | no | The server time of the last pass. It goes back with the clock |
+| `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
+| `last_gap` | `interval` | no | The time between the last two passes. Below zero when the clock stepped back |
+
+#### `perennial_retention_clock_gaps`
+
+One gap between two passes that retention does not count: the server clock stepped ahead, or no worker ran. The row is deleted when it moves no cutoff any more.
+
+CHECK constraints: 1.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `ended_at` | `timestamp with time zone` | no | The server time of the pass that found the gap |
+| `length` | `interval` | no |  |
+
 ### Registries
 
-Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache.
+Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache. A send reads one digest of them in place of the rows: `perennial_registry_digest()` covers each row and column from which a send takes an id or an option, and the last step of each registration stores it in `perennial_cluster_settings.registry_digest`. A send writes the ids that its process read with a digest, and nothing when the registry has another digest. Two equal digests mean equal rows, so an id never means another task, also after a failover that lost a registration. Only a registration may change these rows: it also gives each route the priority that its sends need. After a change by hand, the clients send with the ids and the options of before.
 
 #### `perennial_queues`
 
@@ -262,9 +286,9 @@ Indexes:
 
 #### `perennial_task_names`
 
-One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row.
+One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row. A send takes them from its process, while the registry has the digest that they were read with.
 
-CHECK constraints: 4.
+CHECK constraints: 6.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -278,6 +302,15 @@ CHECK constraints: 4.
 | `run_limit_scope` | `smallint` | yes | with run_limit_id: 1 one key for the whole limit, 2 the value of one top-level field of the input; 3 the creating run (the key is the id of the run that created the limited run, computed by the engine). Always the scope of the limit (perennial_run_limits.scope): the composite key of the limit refuses another, and so does the registration. The column is a copy that the send, start and step statements read from the binding row without a join |
 | `name` | `text` | no |  |
 | `retention_class_id` | `smallint` | yes | kind 1: the task's registered retention class (its own value, or the app's default_retention as registered); kind 2: NULL |
+| `placement` | `smallint` | no | 1 shares a process; 2 on test: the next tests_owed attempts run alone; 3 runs alone, found as a culprit; 4 runs alone, by an operator |
+| `tests_owed` | `smallint` | no | placement 2: the attempts that still have to be sent alone |
+| `tests_open` | `integer` | no | the live queue entries of the task with sent_alone |
+| `incident_streak` | `smallint` | no | the incidents that the task stood in since it last proved itself, counted up to 6 |
+| `runs_without_crash` | `smallint` | no | placement 3: the attempts alone in sequence that ended no process |
+| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck, 4 it passed the memory limit of its child alone |
+| `found_in_task_run_id` | `uuid` | yes | placement 3: the task run that proved it |
+| `placed_at` | `timestamp with time zone` | yes | placements 2, 3 and 4: since when |
+| `placed_reason` | `text` | yes | placement 4: the reason of the operator |
 
 Foreign keys: `FOREIGN KEY (options_id) REFERENCES perennial.perennial_task_options(options_id)`; `FOREIGN KEY (queue_id) REFERENCES perennial.perennial_queues(queue_id)`; `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`; `FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES perennial.perennial_run_limits(run_limit_id, scope)`.
 
@@ -427,7 +460,7 @@ Indexes:
 
 #### `perennial_route_priorities`
 
-The priorities present on a claim route. The claim reads these rows instead of probing the claim index.
+The priorities present on a claim route. The claim reads these rows instead of probing the claim index. Each registration gives the route of every registered task the priority of its queue, so a send with that priority looks for no row.
 
 CHECK constraints: 1.
 
@@ -591,18 +624,21 @@ Indexes:
 
 The settings that act on the whole cluster. One row. Each worker writes its declared values at registration, and the newest registration wins.
 
-CHECK constraints: 4.
+CHECK constraints: 7.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `registered_at` | `timestamp with time zone` | no |  |
-| `stored_value_limit` | `bigint` | no | bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
+| `stored_value_limit_kind` | `smallint` | no | 1 at most stored_value_limit bytes, 2 the largest storable value: STORED_VALUE_MAXIMUM of the build that reads the row |
+| `stored_value_limit` | `bigint` | yes | set exactly with kind 1; bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
 | `registered_by` | `integer` | no | the worker that wrote the registry last: each write of a whole declaration writes this row. When that worker is not live, the newest live worker writes its declaration again |
 | `cluster_cap` | `integer` | yes | the cluster cap in queue permits; NULL: no cluster cap |
 | `worker_snapshot_days` | `smallint` | no | the window of perennial_worker_states |
 | `incident_record_days` | `smallint` | no | the window of perennial_child_process_incidents |
 | `request_record_days` | `smallint` | no | the window of every side record of a request: perennial_operator_commands, applied perennial_caller_commands and perennial_idempotency_keys whose keep window passed |
 | `batches_at_once` | `integer` | no | 0 to 10,000 (`Cluster(batches_at_once=)`) |
+| `registry_digest` | `uuid` | no | `perennial_registry_digest()` at the end of the last write of the registry. A send writes the ids that its process read with this digest, and nothing when the row holds another one |
+| `suspected_tasks` | `smallint` | no | a task that stood in a child process incident: 1 its next attempts are tested alone, 2 it keeps sharing a process |
 
 Foreign keys: `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`.
 
@@ -794,7 +830,7 @@ Small rows that change and that are deleted when the work ends.
 
 One entry for the next attempt of a live task run. The claim, lease, begin, stop and park states of an attempt live here.
 
-Fillfactor: 80. CHECK constraints: 16.
+Fillfactor: 80. CHECK constraints: 17.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -827,6 +863,7 @@ Fillfactor: 80. CHECK constraints: 16.
 | `retention_class_id` | `smallint` | no | the retention class of the task run |
 | `queue_stripe` | `smallint` | yes | the stripe of the queue permit (queue pool) this entry holds |
 | `cluster_stripe` | `smallint` | yes | the stripe of the queue permit (cluster pool) this entry holds |
+| `sent_alone` | `smallint` | yes | the claim moved this attempt to the ISOLATED route because of its task: 1 a test (placement 2), 2 a counted attempt (placement 3). The end of the attempt settles it on the row of the task name, and a parked attempt gives it back. A retry entry starts with NULL |
 
 Indexes:
 
@@ -1174,15 +1211,15 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 | `task_name_id` | `integer` | no | the task of the task run (from its entry or its step) |
 | `final_attempt` | `smallint` | yes | the attempt that ended the task run; NULL when another path ended it |
 | `claims` | `smallint` | yes | the claims of the final attempt (more than 1: a lease expired or a release) |
-| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
+| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31, 32 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
 | `retention_class_id` | `smallint` | no |  |
 | `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
-| `error_message` | `text` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome row) |
-| `result` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its result on its outcome row) |
-| `error_data` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH); written by the end batch only; NULL on every other end path. Not a feed column |
+| `error_message` | `text` | yes | an end with an error: its message, when it has one |
+| `result` | `bytea` | yes | a completed end: its result. A step (origin 4) always has one here: a result of no value is the stored null |
+| `error_data` | `bytea` | yes | a failed end: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH); written by the end batch only; NULL on every other end path. Not a feed column |
 
 Indexes:
 
@@ -1241,7 +1278,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 7.
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
 | `attempt` | `smallint` | no |  |
 | `claims` | `smallint` | no | the claims of this attempt |
-| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27 (20 ends the task run, so it is never superseded; 23 is never retried) |
+| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31, 32 (20 ends the task run, so it is never superseded; 23 is never retried) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt) |
 | `retention_class_id` | `smallint` | no |  |
@@ -1307,9 +1344,9 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `workflow_version_id` | `integer` | no |  |
 | `shape_id` | `integer` | yes | graph, once built |
 | `parent_step_seq` | `integer` | yes |  |
-| `open_steps` | `integer` | no | steps not ended (released child steps count as ended) |
+| `open_steps` | `integer` | no | steps not ended that have no live inline attempt (released child steps count as ended). A reader adds the last step when its inline attempt is live |
 | `failed_steps` | `integer` | no |  |
-| `next_ended_rank` | `integer` | no | the rank the next ended step gets |
+| `next_ended_rank` | `integer` | no | a lower bound of the rank that the next ended step gets: the end of an inline step that succeeds does not store it. The rank is the greatest of this value and the ended rank plus 1 of each of the last two steps |
 | `segment` | `integer` | yes | durable: the current segment |
 | `segment_first_seq` | `integer` | yes | durable: the first step_seq of the current segment |
 | `wake_up_worker_id` | `integer` | yes | set exactly while a wake-up runs |
@@ -1334,7 +1371,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
 | `wake_up_state` | `smallint` | no | 1 idle, 2 running |
-| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
+| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30, 32) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
 | `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule). A wake-up that runs no code of the run (an ending, or the deadline of a quarantined run) takes the declared route |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |
@@ -1365,7 +1402,7 @@ Indexes:
 
 One step of a workflow run: a graph node, or one recorded call of a durable function.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 29.
+Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1382,10 +1419,12 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 | `inline_attempt_claimed_at` | `timestamp with time zone` | yes | the claim time of the wake-up entry of the wake-up that began it |
 | `inline_attempt_began_at` | `timestamp with time zone` | yes | greatest(the run-locked time, the claim time) of the begin |
 | `inline_attempt_claim_generation` | `bigint` | yes | the wake-up generation that began it |
+| `outcome_signal_seq` | `bigint` | yes | the value of the step is a signal: kind 6 resolved by it, or kind 13 or 14 answered by a signal arrival member; the signal row holds the payload |
 | `step_seq` | `integer` | no | 1-based step number (graph: node index + 1; durable: call order) |
 | `span_id` | `bigint` | no | the span id of this step or wait span, nonzero |
 | `wake_up_span_id` | `bigint` | no | the span id of the wake-up that opened this step or wait, nonzero |
 | `ended_rank` | `integer` | yes | the order in which the wake-up recorded the end (every ended step) |
+| `outcome_error_code_id` | `integer` | yes | set exactly when the envelope holds an error |
 | `input_rank_bound` | `integer` | yes | a started graph task step: its input uses only dependencies with a lower ended rank (the next_ended_rank at the start) |
 | `segment` | `integer` | yes | durable: the segment of the call |
 | `remaining_members` | `integer` | yes | kinds 14, 15: the work members not ended yet; kind 14 also counts its other-run members that have not answered |
@@ -1403,23 +1442,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 | `change_fact_kinds` | `smallint[]` | yes | the fact of each other-run member, by position: 1 end, 2 state, 3 one published value |
 | `change_value_name_ids` | `integer[]` | yes | the published value name of each other-run member, by position; 0 for facts 1 and 2 |
 | `signal_match_key_digests` | `uuid[]` | yes | kinds 6, 13 and 14: the match key digest of each signal member, by position of signal_name_ids; a NULL element: the member has no match key |
-
-#### `perennial_workflow_run_step_outcomes`
-
-The outcome of a step. It is the only store of it. Written once.
-
-Partitioned by LIST (retention_class_id). CHECK constraints: 4.
-
-| Column | Type | Null | Meaning |
-|---|---|---|---|
-| `workflow_run_id` | `uuid` | no |  |
-| `recorded_at` | `timestamp with time zone` | no |  |
-| `signal_seq` | `bigint` | yes | kind 6 resolved by a signal, or kind 13 or 14 answered by a signal arrival member: the signal row holds the payload |
-| `step_seq` | `integer` | no |  |
-| `error_code_id` | `integer` | yes | set exactly for a failed outcome |
-| `outcome_kind` | `smallint` | no | 1 succeeded, 2 failed |
-| `retention_class_id` | `smallint` | no |  |
-| `envelope` | `bytea` | yes | the stored envelope, byte for byte; NULL when signal_seq names it |
+| `envelope` | `bytea` | yes | the value of the ended step, byte for byte: a result, an answer or an error. A step of kind 1, 2 or 3 with a task run of its own has it on the end row of that task run, and the three value columns are NULL here |
 
 #### `perennial_workflow_run_signals`
 
@@ -1656,9 +1679,13 @@ Fillfactor: 100. CHECK constraints: 1.
 | `event_count` | `smallint` | no | 1 to FEED_GROUP_EVENTS_MAXIMUM |
 | `events` | `bytea` | no | packed events in the writing statement's order (58..2,106 bytes each) |
 
+Indexes:
+
+- `perennial_feed_pending_pages`: BRIN `((xact_id >> 13))` with `pages_per_range = 8`. The sequencer skips the pages whose rows are all moved
+
 #### `perennial_feed_counter`
 
-One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone.
+One row. `next_position` is the position of the next sequenced group. `dropped_below` is the position below which events may be gone. `pending_from` is the transaction id from which the next sequencer transaction looks for pending groups. `open_xact_ids` are the lower ids whose transactions were still open at the last one: it looks at their groups too.
 
 Fillfactor: 50. CHECK constraints: 1.
 
@@ -1666,6 +1693,9 @@ Fillfactor: 50. CHECK constraints: 1.
 |---|---|---|---|
 | `next_position` | `bigint` | no |  |
 | `dropped_below` | `bigint` | no |  |
+| `pending_from` | `bigint` | no |  |
+| `open_xact_ids` | `bigint[]` | no |  |
+| `whole_look_at` | `timestamp with time zone` | no | the last claim of a look at the whole pending table |
 
 Indexes:
 
@@ -1800,7 +1830,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 131 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 73 are:
+The schema has 205 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 87 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1808,6 +1838,7 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_clock_timestamp`
 - `perennial_commit_waits_for_replication`
 - `perennial_count_failed_begin`
+- `perennial_count_refused_wake_up`
 - `perennial_crash_limit_detail`
 - `perennial_crash_limit_event_data`
 - `perennial_database_failure_delay`
@@ -1816,11 +1847,16 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_end_workflow_run`
 - `perennial_enter_workflow_ending`
 - `perennial_failed_wake_ups_in_a_row`
+- `perennial_feed_claim_whole_look`
 - `perennial_feed_drop_decision`
 - `perennial_feed_event`
 - `perennial_feed_make_leaf`
 - `perennial_feed_sequence`
+- `perennial_feed_summarise_pages`
+- `perennial_feed_task_placement`
+- `perennial_feed_waiting`
 - `perennial_feed_workflow_event_data`
+- `perennial_give_back_sent_alone`
 - `perennial_give_back_unbegun_wake_up`
 - `perennial_hold_claim_of_attempt`
 - `perennial_hold_claim_of_inline_step`
@@ -1840,7 +1876,10 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_owe_permit_notice`
 - `perennial_owe_run_change`
 - `perennial_owed_permit_returns_of`
+- `perennial_park_waiting_step_tasks`
+- `perennial_place_task`
 - `perennial_quarantine_workflow_run`
+- `perennial_registry_digest`
 - `perennial_release_attempt`
 - `perennial_release_attempt_to_isolated_route`
 - `perennial_release_begun_attempt`
@@ -1849,6 +1888,7 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_release_wake_up`
 - `perennial_renew_attempt_leases`
 - `perennial_reset_installation`
+- `perennial_retention_cutoff`
 - `perennial_return_attempt_permits`
 - `perennial_return_owed_permits`
 - `perennial_return_permits`
@@ -1864,11 +1904,15 @@ The schema has 131 functions. A function that a client calls is part of the inst
 - `perennial_run_limit_next_place`
 - `perennial_run_limit_remove_waiter_locked`
 - `perennial_run_limit_shrink_free`
+- `perennial_send_attempts_alone`
+- `perennial_send_one_task_run`
 - `perennial_send_owed_notices`
+- `perennial_settle_sent_alone`
 - `perennial_span_carrier`
 - `perennial_span_id_from_text`
 - `perennial_step_span_id`
 - `perennial_steps_recorded_since`
+- `perennial_suspect_tasks`
 - `perennial_task_fact_leaf_name`
 - `perennial_uuid_time`
 - `perennial_wait_for_held_lock`
@@ -1882,6 +1926,6 @@ Treat database write access as task-execution privilege. A role that writes the 
 
 ## File Location
 
-- `core/baseline/`: the baseline files.
-- `core/src/broker/migrations.rs`: the install.
-- `core/src/broker/migrations/chain.rs`: the rule that compares the stored chain with the chain of a build.
+- `core/store/baseline/`: the baseline files.
+- `core/store/src/broker/migrations.rs`: the install.
+- `core/store/src/broker/migrations/chain.rs`: the rule that compares the stored chain with the chain of a build.

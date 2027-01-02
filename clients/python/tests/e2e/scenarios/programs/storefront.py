@@ -84,7 +84,7 @@ def program() -> Program:
         return perennial.Ok(Done(effect='email', cart_id=value.cart_id))
 
     @perennial.durable_function(
-        'txn02_checkout', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+        'txn02_checkout', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     )
     async def checkout(ctx: perennial.AsyncWorkflowContext, value: CartRef) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.run_step(checkout_step, value):
@@ -97,7 +97,7 @@ def program() -> Program:
         'txn02_cart_session',
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(GoSignal,),
     )
     async def cart_session(ctx: perennial.AsyncWorkflowContext, value: CartRef) -> perennial.WorkflowResult[str, Any]:

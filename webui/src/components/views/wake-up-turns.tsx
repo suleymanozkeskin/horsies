@@ -36,7 +36,7 @@ const TURN_MARKS: Record<TurnOutcome, KeyItem> = {
   blamed: {
     label: 'crash',
     color: 'var(--error)',
-    hint: 'The code of the run stopped the turn: a crash, a time limit, a blocked event loop or a stuck body. It counts against the crash limit.',
+    hint: 'The code of the run stopped the turn: a crash, a memory limit, a time limit, a blocked event loop or a stuck body. It counts against the crash limit.',
   },
   cannot_go_on: {
     label: 'cannot go on',
@@ -62,6 +62,7 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
     case 'QUARANTINED_WORKFLOW_RUN':
       return 'quarantined';
     case 'CRASHED_ALONE_IN_FRESH_CHILD_PROCESS':
+    case 'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS':
     case 'TIME_LIMIT_ALONE_IN_OWN_CODE':
     case 'BLOCKED_SHARED_EVENT_LOOP':
     case 'STUCK_CHILD_KILLED':
@@ -72,6 +73,7 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
       return 'cannot_go_on';
     case 'WORKER_SHUTDOWN_DRAIN_BOUND':
     case 'WORKER_LOST':
+    case 'NOT_HELD_BY_WORKER':
     case 'LOST_WITH_SHARED_CHILD_PROCESS':
     case 'KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP':
     case 'END_NOT_RECORDED':

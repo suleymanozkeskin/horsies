@@ -2,7 +2,8 @@
 // client's `perennial` command has them: the same flags and the same output lines. `bin.ts` routes these arguments here and
 // the others (`check`, `worker`, the child process mode) to its own code. No module of this tool loads the native addon.
 //
-// Exit codes: 0 when a command succeeds; 1 when a command fails; 2 for arguments that do not parse.
+// Exit codes: `TOOL_PASSED` when a command succeeds; `TOOL_FAILED` when a command fails; `TOOL_USAGE` for arguments
+// that do not parse.
 
 import type { CommandExitCode } from "./result.ts";
 import { processToolOutput, reportUsageError, TOOL_FAILED, TOOL_PASSED, TOOL_USAGE, type ToolOutput } from "./command-line.ts";
@@ -21,10 +22,13 @@ export const TOOL_HELP: readonly string[] = [
   "The Perennial command of the TypeScript client.",
   "",
   "commands:",
-  "  check MODULE    Check the definitions exported by MODULE",
-  "  worker MODULE   Run app.serve() on the app exported by MODULE",
-  "  get-docs        Fetch the docs of this release for AI agents: the shared pages and the TypeScript pages",
-  "  skills install  Copy the skill folder of this release to <target>/perennial/",
+  "  check MODULE [--live]  Check the definitions of MODULE; --live also checks the database",
+  "  worker MODULE          Run app.serve() on the app of MODULE",
+  "  get-docs               Fetch the docs of this release for AI agents: the shared pages and the TypeScript pages",
+  "  skills install         Copy the skill folder of this release to <target>/perennial/",
+  "",
+  "MODULE is a module path (app.ts), or a module path with an export: app.ts:buildApp. The export is an app,",
+  "or a function that returns the result of Perennial.create.",
   "",
   "options:",
   "  -h, --help      show this help message and exit",

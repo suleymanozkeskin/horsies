@@ -229,7 +229,12 @@ async fn assert_the_web_ui_under_a_mount(app: &perennial::Client) {
     let link: perennial::TraceLink = TEMPLATE.parse().expect("a trace link");
     let web = app
         .ops()
-        .web_ui(true)
+        .web_ui(
+            perennial::WebAccess::checked_by(|_| async {
+                Ok(perennial::WebAccessLevel::ViewAndCommand)
+            }),
+            true,
+        )
         .trace_link(&link)
         .style_sheet_url("/brand.css");
     let get = |path: &str| WebUiRequest {
@@ -280,6 +285,44 @@ async fn assert_the_web_ui_under_a_mount(app: &perennial::Client) {
     };
     let resumed = web.handle(with_header(resume)).await;
     assert_eq!(resumed.status, 200, "{}", text(&resumed));
+}
+
+/// The status of the health route, and the names of the checks that fail.
+async fn health_of(app: &perennial::Client) -> (u16, Vec<String>) {
+    let access =
+        perennial::WebAccess::checked_by(|_| async { Ok(perennial::WebAccessLevel::View) });
+    let web = app.ops().web_ui(access, false);
+    let answer = web
+        .handle(perennial::WebUiRequest::get("/api/health"))
+        .await;
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("the checks");
+    let checks = body["checks"].as_array().expect("a list of checks");
+    let failing = checks.iter().filter(|check| check["status"] == "FAILING");
+    let names = failing.map(|check| check["name"].as_str().expect("a name").to_owned());
+    (answer.status, names.collect())
+}
+
+/// A run waits and no worker serves it, so the check `UNSERVED_ROUTES` fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_health_route_answers_503_with_its_checks_when_one_fails() {
+    let database = ScratchDatabase::create("surface_health");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let app = runtime.app();
+            assert_eq!(health_of(app).await, (200, Vec::new()));
+            let _waits = sent(
+                app.send(EchoTask::call("waits".to_owned())).await,
+                "send EchoTask",
+            );
+            let failing = vec!["UNSERVED_ROUTES".to_owned()];
+            assert_eq!(health_of(app).await, (503, failing));
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -392,7 +435,12 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 matches!(replay, perennial::ReplayAnswer::ReplayClean { .. }),
                 "{replay:?}"
             );
-            let web = app.ops().web_ui(false);
+            let web = app.ops().web_ui(
+                perennial::WebAccess::checked_by(|_| async {
+                    Ok(perennial::WebAccessLevel::ViewAndCommand)
+                }),
+                false,
+            );
             let answer = web.handle(perennial::WebUiRequest::get("/api/meta")).await;
             let body = String::from_utf8_lossy(&answer.body);
             assert_eq!(answer.status, 200, "unexpected /api/meta body: {body}");

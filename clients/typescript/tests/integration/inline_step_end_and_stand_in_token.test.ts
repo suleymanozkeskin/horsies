@@ -13,6 +13,7 @@ import {
   Duration,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -66,7 +67,7 @@ const Flow = defineDurableFunction({
   input: h.string(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [ReturnsRefusedSend],
 });
@@ -87,7 +88,7 @@ const HoldFlow = defineDurableFunction({
   input: h.string(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [Hold],
 });

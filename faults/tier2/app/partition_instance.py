@@ -93,7 +93,7 @@ _PARTITION_HELD_CHECK_INPUT: Final = PartitionHeldInput(run_id='check', label='c
     PARTITION_HELD_GRAPH_NAME,
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=_LONG_TIMEOUT,
+    deadline=perennial.RunDeadline.after(_LONG_TIMEOUT),
     retention=_ONE_DAY_RETENTION,
     check_inputs=(_PARTITION_HELD_CHECK_INPUT,),
 )

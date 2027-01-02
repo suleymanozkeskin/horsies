@@ -78,9 +78,9 @@ rs = "impl DatabaseStepTask (StepConnection)"
 ts = "defineDatabaseStepTask({ name, signature, timeout, retry? }) + implement"
 
 [row.DEF-20]
-py = "deadline=timedelta | None (required; None is a written choice)"
-rs = "Option<Duration>"
-ts = "deadline: Duration | null"
+py = "deadline=RunDeadline.after(timedelta) | RunDeadline.NO_DEADLINE (required)"
+rs = "RunDeadline::After(Duration) | RunDeadline::NoDeadline (required)"
+ts = "deadline: RunDeadline.after(Duration) | RunDeadline.NO_DEADLINE (required)"
 
 [row.DEF-22]
 py = "max_steps_per_segment=1_000 (1 to 10,000)"

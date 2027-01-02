@@ -19,7 +19,7 @@ use super::run_table::{
 };
 use super::run_world::{end_of, ends_as_of, RunWorld};
 use super::standing::{Ending, PausedBy, RunningSteps, Standing};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 /// The run, its entry, its one open step and what that step waits for. The
 /// body of the walk makes one call at a time, so at most one step is open.

@@ -37,8 +37,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use perennial_core::telemetry::logs::logger_name;
+use perennial_core_telemetry::telemetry::logs::logger_name;
 use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
+
+use crate::core_crates::{core_crates, place_in_the_core};
 
 /// The deepest directory level under `src/` that the file walk enters.
 const MAX_DIRECTORY_DEPTH: usize = 16;
@@ -459,15 +461,12 @@ fn findings(events: &[Event]) -> Vec<Finding> {
 
 #[test]
 fn every_error_field_of_an_event_of_the_core_is_written_in_its_message() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let known_site = src.join("worker").join("finalize_batch.rs");
-    let mut files = Vec::new();
-    rust_files(&src, 0, &mut files);
-    files.sort();
+    let known_site = place_in_the_core("worker/finalize_batch.rs");
+    let files = files_of_the_core();
     let mut error_events = 0;
     let mut known_site_found = false;
     let mut report = Vec::new();
-    for path in &files {
+    for CoreFile { path, relative } in &files {
         let source = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         let events =
@@ -482,7 +481,6 @@ fn every_error_field_of_an_event_of_the_core_is_written_in_its_message() {
                             if text.starts_with("the finalize batch write failed")
                     )
             });
-        let relative = path.strip_prefix(&src).expect("a file under src/");
         report.extend(findings(&events).into_iter().map(|finding| {
             format!(
                 "{}:{}: error = {}",
@@ -653,15 +651,19 @@ const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 6] = [
 ];
 
 /// The events that name a workflow run and are about no wake-up of it: a wait
-/// of a client, a background pass over runs, a caller command, a replay test, and the
+/// of a client, a background pass over runs, a caller command, a start, a replay test, and the
 /// spans of a run and of a step.
-const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
+const NAMES_NO_WAKE_UP: [(&str, &str); 9] = [
     (
-        "operations/ops/replay_test.rs",
+        "workflow_engine/start_statement/one_statement.rs",
+        "the statement that rings the doorbell of a start failed",
+    ),
+    (
+        "live_check/replay_test.rs",
         "the replay test changed nothing and found: the run",
     ),
     (
-        "operations/ops/replay_test.rs",
+        "live_check/replay_test.rs",
         "the replay test could not read the run",
     ),
     (
@@ -672,22 +674,13 @@ const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
         "worker/relay/app_databases.rs",
         "the signal of caller command {command_id}",
     ),
+    ("db/commit_spans.rs", "the run has more signal events than"),
     (
-        "telemetry/hierarchy/commit.rs",
-        "the run has more signal events than",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
+        "db/commit_spans.rs",
         "the wait step has more signal events than",
     ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a run span could not be built",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a step span could not be built",
-    ),
+    ("db/commit_spans.rs", "a run span could not be built"),
+    ("db/commit_spans.rs", "a step span could not be built"),
 ];
 
 /// The events of one file under `src/`.
@@ -706,22 +699,44 @@ fn is_test_file(relative: &Path) -> bool {
     name == "tests.rs"
         || name.ends_with("_tests.rs")
         || relative.components().any(|component| {
-            ["tests", "test_support"]
-                .iter()
-                .any(|directory| component.as_os_str() == *directory)
+            let folder = component.as_os_str().to_str().unwrap_or_default();
+            folder == "tests" || folder.ends_with("test_support")
         })
 }
 
-/// The events of each file under `src/` that is no code of a test, by path.
+/// A Rust file below the source folder of a crate of the core.
+struct CoreFile {
+    path: PathBuf,
+    /// The path from the source folder.
+    relative: PathBuf,
+}
+
+/// Every Rust file of the core, by crate and path.
+fn files_of_the_core() -> Vec<CoreFile> {
+    let mut found = Vec::new();
+    for one in core_crates() {
+        let source = one.source();
+        let mut paths = Vec::new();
+        rust_files(&source, 0, &mut paths);
+        paths.sort();
+        found.extend(paths.into_iter().map(|path| {
+            CoreFile {
+                relative: path
+                    .strip_prefix(&source)
+                    .expect("a file under src/")
+                    .to_path_buf(),
+                path,
+            }
+        }));
+    }
+    found
+}
+
+/// The events of each file of the core that is no code of a test, by path.
 fn events_of_the_core() -> Vec<FileEvents> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, 0, &mut files);
-    files.sort();
-    files
+    files_of_the_core()
         .iter()
-        .filter_map(|path| {
-            let relative = path.strip_prefix(&src).expect("a file under src/");
+        .filter_map(|CoreFile { path, relative }| {
             if is_test_file(relative) {
                 return None;
             }
@@ -1068,35 +1083,33 @@ fn dropped_events(events: &[Event], constants: &StringConstants) -> Vec<(usize, 
 
 #[test]
 fn every_named_target_of_an_event_of_the_core_is_a_logger_of_the_clients() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let boot_step_site = src.join("worker").join("from_manifest.rs");
-    let mut files = Vec::new();
-    rust_files(&src, 0, &mut files);
-    files.retain(|path| !is_test_file(path.strip_prefix(&src).expect("a file under src/")));
-    files.sort();
+    let boot_step_site = place_in_the_core("worker/from_manifest.rs");
+    let mut files = files_of_the_core();
+    files.retain(|file| !is_test_file(&file.relative));
     let mut constants = StringConstants::new();
     let mut events_of_files = Vec::new();
-    for path in &files {
+    for file in &files {
+        let path = &file.path;
         let source = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         add_string_constants(&source, &mut constants)
             .unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
         let events =
             events_of(&source).unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
-        events_of_files.push((path, events));
+        events_of_files.push((file, events));
     }
     let report: Vec<String> = events_of_files
         .iter()
-        .flat_map(|(path, events)| {
-            let relative = path.strip_prefix(&src).expect("a file under src/");
+        .flat_map(|(file, events)| {
+            let relative = &file.relative;
             dropped_events(events, &constants)
                 .into_iter()
                 .map(move |(line, target)| format!("{}:{line}: {target:?}", relative.display()))
         })
         .collect();
     // A known positive: the scan reads the target of the boot step records.
-    let boot_steps_read = events_of_files.iter().any(|(path, events)| {
-        **path == boot_step_site
+    let boot_steps_read = events_of_files.iter().any(|(file, events)| {
+        file.path == boot_step_site
             && events
                 .iter()
                 .any(|event| event.target == Target::Constant("WORKER_BOOT".to_owned()))
@@ -1160,7 +1173,7 @@ fn the_files_of_the_tests_are_not_scanned() {
         "worker/execution/finalize_spec_tests.rs",
         "worker/executor/slots/tests.rs",
         "worker/executor/slots/tests/settle_tests.rs",
-        "test_support/log_capture.rs",
+        "model_test_support/log_capture.rs",
     ] {
         assert!(is_test_file(Path::new(test)), "{test}");
     }

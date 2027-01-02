@@ -75,6 +75,10 @@ With `ChildPreload.APP`:
 
 On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
+### Child Processes on macOS
+
+On macOS a child process can go on for a while after its worker ended. macOS has no signal that ends a child with its parent, so a child ends when its socket to the worker closes. The worker makes this socket in two steps: the socket, and then the mark that no other program gets it. A program that another thread of the worker process starts between the two steps gets a copy of the socket, and the child ends only when that program ends too. On Linux both steps are one, and the kernel ends each child with its worker.
+
 ### The Files of a Running Worker
 
 A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the Perennial library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
@@ -136,6 +140,8 @@ One worker opens at most these connections to the Perennial database:
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
 
+- The table gives the most. A shared child process with async seats opens 1 connection for each 20 seats (at least 2) at once, and follows its need above that. It opens 1 more after each second in which its calls waited for a connection for more than half of the time. It closes 1 when all of them were in use for less than an eighth of the time, for 10 seconds in a row. So a worker near its database holds fewer connections than one on a slow network.
+- Behind PgBouncer in transaction mode (`pooler_session_url`) such a child opens its connections at once, up to the most: there they are connections to the pooler, and not sessions of the server.
 - An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
 - `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
 - `perennial check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
@@ -149,7 +155,7 @@ Example: the `Definitions` hold a workflow, and the worker has 2 shared async ch
 | `beat_interval` | 30 s | The interval of the heartbeat. |
 | `self_stop_after` | 120 s | A worker that has not confirmed a beat for this time stops itself. It is greater than `beat_interval`. |
 | `liveness_margin` | 30 s | The reaper waits this extra time before it declares a worker dead. |
-| `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
+| `shutdown_wait_limit` | 25 s | The longest wait of a stopping worker for its running work. |
 
 | Python | TypeScript (key of `worker`) | Rust (method of `Worker`) |
 |--------|------------------------------|---------------------------|
@@ -171,16 +177,18 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
-| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
+| `Cluster(stored_value_limit=)` | 8 MiB | 1 KiB to 255 MiB, or `StoredValueLimit.LARGEST_STORABLE` | The size limit of one stored value: see [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value). |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
+| `Cluster(suspected_tasks=)` | `SuspectedTasks.TEST_ALONE` | `TEST_ALONE`, `KEEP_SHARED` | What becomes of a task that was in a crash of a shared child process. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes). |
 
 | Python | TypeScript | Rust |
 |--------|------------|------|
 | `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
 | `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
-| `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+| `Cluster(stored_value_limit=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimit, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+| `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` | `Definitions({ cluster: { suspectedTasks: "KEEP_SHARED" } })` | `Cluster::new().suspected_tasks(SuspectedTasks::KeepShared)` |
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
 
@@ -233,8 +241,41 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
-- Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
+- Start the worker again after the exit codes 4 (`TRANSIENT_ERROR`), 5 (`SELF_STOPPED_BY_LIVENESS`), 9 (`DEPLOYMENT_PROBLEM_MAY_CLEAR`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. In systemd that is `RestartPreventExitStatus=1 2 3 6 64`. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s. See [CLI Reference](/perennial/cli/).
+- Give the worker at least the stop time that it logs at its start, and let the supervisor start it again for as long as an outage of the database lasts. See [Restart Settings](#restart-settings).
+
+### Restart Settings
+
+The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A new start tries the database again by itself: 16 times, with waits from 0.5 s to 30 s, 331.5 s in all before a jitter of up to 25 %. A start that still fails then exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts. A worker that is in a start when the database is back connects within one wait: at most 30 s before its jitter, 37.5 s with it, and the time of one connect.
+
+The longest stop is the sum of `shutdown_wait_limit` (25 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 287 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. One of two rules must hold for the stop time of the supervisor:
+
+- **Rule A:** the stop time is at least the stop time that the worker logs. A body that runs past `shutdown_wait_limit` is ended by the worker itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
+- **Rule B,** for a platform whose stop time is shorter: `shutdown_wait_limit` and the steps of the stop after the drain fit inside the stop time. Then the worker ends each body that still runs itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and writes its own stop before the supervisor kills it. After the drain, the worker kills the child processes that still run and waits for them (up to 10 s), writes the ends, stops the spawner (up to 10 s), writes its own stop, and closes its pools (up to 5 s and 5 s). The writes wait for the database, so leave a margin for them. With a database that answers, all these steps together took under 0.5 s in our measurement, so the default of 25 s fits a stop time of 30 s: see [Rolling Deploys](/perennial/operations/rolling-deploys/).
+
+When neither rule holds, the supervisor kills the worker in its stop. The running work is then lost (`ATTEMPT_LOST_WITH_WORKER`), and another worker recovers it only after the death span and the settle span. By default such an attempt does not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
+
+**systemd**, in the unit of the worker ([systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html), [systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), [systemd-system.conf](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html)):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `Restart=` | `on-failure` | systemd starts the worker again after an exit code other than 0, and after a signal other than a clean stop signal. A stop with the exit code 0 stays stopped. |
+| `StartLimitIntervalSec=`, `StartLimitBurst=` | the defaults | A unit that starts more than 5 times in 10 s is not started any more (`DefaultStartLimitBurst=5`, `DefaultStartLimitIntervalSec=10s`). An outage does not reach this limit, because each start with no database lasts about 331.5 s. The limit stops a start that fails at once again and again, for example after a wrong setting: the unit then stays failed until an operator starts it. |
+| `RestartSec=` | the default | The wait before each new start, 100 ms by default. A start with no database waits by itself. |
+| `KillMode=` | `mixed` | systemd sends `SIGTERM` to the worker only, and the worker drains its child processes. With the default `control-group`, each process of the unit gets `SIGTERM` at the stop. The child processes of all three clients ignore it, so the worker drains them too. A process that a body started itself ends at once, unless it handles the signal. With both values, `SIGKILL` ends each process that is left when `TimeoutStopSec=` has passed. |
+| `TimeoutStopSec=` | by rule A or rule B | The default is 90 s. At its end systemd sends `SIGKILL`. |
+
+**Kubernetes**, in the pod of the worker ([Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `terminationGracePeriodSeconds` | by rule A or rule B | The default is 30 s. The kubelet sends `SIGTERM` to process 1 of each container, and `SIGKILL` to each process that is left when the time has passed. |
+
+The kubelet starts a container that exited again after a wait that doubles: 10 s, 20 s, 40 s and so on, at most 300 s (5 minutes). The wait goes back to 10 s after the container ran for 10 minutes. A start with no database lasts about 331.5 s, so in a long outage the wait grows by one step for each failed start. The wait of 300 s comes after the stop for the outage and five failed starts, about 35 minutes into the outage. A worker that waits between two starts when the database is back first waits for the rest of that wait.
+
+**Docker and Docker Compose**: give the stop time with `docker stop --timeout` or `stop_grace_period`, by rule A or rule B. The default is 10 s.
+
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ### Out-of-Memory Kills on Linux
 
@@ -247,16 +288,6 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 - `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
 
 Other platforms have no `oom_score_adj`.
-
-Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
-
-| Supervisor | Setting | Its default |
-|---|---|---|
-| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
-| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
-| systemd | `TimeoutStopSec` | 90 s |
-
-In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ## Read the State of a Worker
 

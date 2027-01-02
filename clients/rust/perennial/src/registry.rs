@@ -504,7 +504,7 @@ pub(crate) struct WorkflowCallSpec {
 
 /// The stored value limit of the cluster as the bodies of an app and the graph builders read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoredValueLimit {
+pub(crate) enum CallValueLimit {
     /// The declared limit, in bytes.
     Bytes(usize),
     /// The declared limit does not fit `usize` on this target, so it is above `STORED_VALUE_MAXIMUM`: the check
@@ -519,33 +519,71 @@ pub(crate) enum StoredValueLimit {
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Debug, Clone)]
 pub struct CallSpecs {
-    pub(crate) tasks: Vec<TaskCallSpec>,
-    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
-    pub(crate) workflows: Vec<WorkflowCallSpec>,
-    pub(crate) stored_value_limit: StoredValueLimit,
+    tasks: Vec<TaskCallSpec>,
+    database_steps: Vec<DatabaseStepCallSpec>,
+    workflows: Vec<WorkflowCallSpec>,
+    task_index: std::collections::HashMap<&'static str, usize>,
+    database_step_index: std::collections::HashMap<&'static str, usize>,
+    workflow_index: std::collections::HashMap<(&'static str, u16), usize>,
+    pub(crate) stored_value_limit: CallValueLimit,
 }
 
 impl CallSpecs {
-    /// These specs for a graph builder that runs on a check input ([`StoredValueLimit::JudgedByTheCheck`]). Pure.
+    /// Builds an indexed lookup table over `tasks`, `database_steps`, and `workflows`.
+    pub(crate) fn new(
+        tasks: Vec<TaskCallSpec>,
+        database_steps: Vec<DatabaseStepCallSpec>,
+        workflows: Vec<WorkflowCallSpec>,
+        stored_value_limit: CallValueLimit,
+    ) -> CallSpecs {
+        let mut task_index = std::collections::HashMap::with_capacity(tasks.len());
+        for (idx, entry) in tasks.iter().enumerate() {
+            let _ = task_index.entry(entry.name).or_insert(idx);
+        }
+        let mut database_step_index =
+            std::collections::HashMap::with_capacity(database_steps.len());
+        for (idx, entry) in database_steps.iter().enumerate() {
+            let _ = database_step_index.entry(entry.name).or_insert(idx);
+        }
+        let mut workflow_index = std::collections::HashMap::with_capacity(workflows.len());
+        for (idx, entry) in workflows.iter().enumerate() {
+            let _ = workflow_index
+                .entry((entry.name, entry.version))
+                .or_insert(idx);
+        }
+        CallSpecs {
+            tasks,
+            database_steps,
+            workflows,
+            task_index,
+            database_step_index,
+            workflow_index,
+            stored_value_limit,
+        }
+    }
+
+    /// These specs for a graph builder that runs on a check input ([`CallValueLimit::JudgedByTheCheck`]). Pure.
     pub(crate) fn for_check_inputs(&self) -> CallSpecs {
         CallSpecs {
-            stored_value_limit: StoredValueLimit::JudgedByTheCheck,
+            stored_value_limit: CallValueLimit::JudgedByTheCheck,
             ..self.clone()
         }
     }
 
     pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
-        self.tasks.iter().find(|entry| entry.name == name)
+        self.task_index.get(name).map(|&idx| &self.tasks[idx])
     }
 
     pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepCallSpec> {
-        self.database_steps.iter().find(|entry| entry.name == name)
+        self.database_step_index
+            .get(name)
+            .map(|&idx| &self.database_steps[idx])
     }
 
     pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
-        self.workflows
-            .iter()
-            .find(|entry| entry.name == name && entry.version == version)
+        self.workflow_index
+            .get(&(name, version))
+            .map(|&idx| &self.workflows[idx])
     }
 }
 
@@ -660,7 +698,7 @@ impl Registry {
 
     /// Lightweight, body-free call metadata for building sends, starts, and graph nodes, under the stored value limit
     /// `stored_value_limit` of the cluster; no stored options of the steps.
-    pub(crate) fn call_specs(&self, stored_value_limit: StoredValueLimit) -> Arc<CallSpecs> {
+    pub(crate) fn call_specs(&self, stored_value_limit: CallValueLimit) -> Arc<CallSpecs> {
         Arc::new(self.call_specs_with(
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
@@ -673,7 +711,7 @@ impl Registry {
         &self,
         task_options: &std::collections::HashMap<&'static str, String>,
         db_step_options: &std::collections::HashMap<&'static str, String>,
-        stored_value_limit: StoredValueLimit,
+        stored_value_limit: CallValueLimit,
     ) -> CallSpecs {
         let tasks = self
             .tasks
@@ -705,19 +743,14 @@ impl Registry {
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();
-        CallSpecs {
-            tasks,
-            database_steps,
-            workflows,
-            stored_value_limit,
-        }
+        CallSpecs::new(tasks, database_steps, workflows, stored_value_limit)
     }
 }
 
 /// The options that a workflow call sets.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCallOptions {
-    pub(crate) deadline: Option<crate::definitions::RunDeadline>,
+    pub(crate) deadline: Option<Duration>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) retention: Option<Retention>,

@@ -26,6 +26,7 @@ use perennial_core::client::{
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
 };
+use perennial_core::db::IdleClose;
 use perennial_core::host::{AppCodec, ChildCommand};
 use perennial_core::manifest::core_database_url;
 use perennial_core::telemetry::listen::{ListenHost, ListenPort};
@@ -175,9 +176,21 @@ pub fn parse_database_settings(dict: &Bound<'_, PyDict>) -> PyResult<DatabaseSet
         pool_size: req_u32(dict, "pool_size")?,
         acquire_timeout: micros_duration(req_u64(dict, "acquire_timeout_us")?),
         recycle_after: micros_duration(req_u64(dict, "recycle_after_us")?),
+        close_idle_after: parse_idle_close(&req_dict(dict, "close_idle_after")?)?,
         tcp_user_timeout: micros_duration(req_u64(dict, "tcp_user_timeout_us")?),
         log_statements,
     })
+}
+
+/// When a pool closes an idle connection.
+fn parse_idle_close(dict: &Bound<'_, PyDict>) -> PyResult<IdleClose> {
+    match req_str(dict, "kind")?.as_str() {
+        "NEVER" => Ok(IdleClose::Never),
+        "AFTER" => Ok(IdleClose::After(micros_duration(req_u64(dict, "wait_us")?))),
+        other => Err(PyValueError::new_err(format!(
+            "unknown close_idle_after kind {other:?}"
+        ))),
+    }
 }
 
 /// The app databases as the app declares them. The check of the core refuses

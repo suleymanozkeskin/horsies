@@ -48,6 +48,11 @@ export default defineConfig({
       // `typeof`.
       files: [
         "perennial/src/engine/schema.ts",
+        "perennial/src/engine/schema_plan.ts",
+        "perennial/src/engine/schema_plan_compile.ts",
+        "perennial/src/engine/schema_plan_revive.ts",
+        "perennial/src/engine/parse_hazards.ts",
+        "perennial/src/engine/parse_ranges.ts",
         "perennial/src/engine/caller_site.ts",
         "perennial/src/engine/json_text.ts",
         "perennial/src/engine/value_kinds.ts",
@@ -78,6 +83,10 @@ export default defineConfig({
         "perennial/src/engine/body_end.ts",
         "perennial/src/check/body_scan.ts",
         "perennial/src/api/write_outcomes.ts",
+        // The exports of a user module and the answer of its function have any type: this file is where they enter.
+        "perennial/src/engine/created_app.ts",
+        // An untyped web access rule can return any value inside ok(...) or err(...).
+        "perennial/src/engine/web_access.ts",
         // Tests narrow the outcomes and the caught values that the code under test gives.
         "tests/**",
       ],

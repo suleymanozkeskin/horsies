@@ -29,30 +29,32 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::crash::{crash_pending, crash_site};
 use super::faults::AttemptFaults;
 use super::stepping::{broker_error, StepError, Stepper};
 use super::CrashPoint;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::client::connect_stage::value_codec_of;
-use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, Connected, FaultSeam};
-use crate::db::{CheckoutClass, ParameterType, TypedStatement};
-use crate::worker::cancel_router::PoolAttemptStopPoller;
-use crate::worker::claim_pass::{BegunForChild, PreparedBegunAttempt};
-use crate::worker::executor::slots::child_exit::{trigger_of_loss, SlotOccupant};
-use crate::worker::executor::slots::in_process::{
+use perennial_core_db::db::{CheckoutClass, ParameterType, TypedStatement};
+use perennial_core_model::core::crash_points::{crash_pending, crash_site};
+use perennial_core_operations::client_calls::connect_stage::value_codec_of;
+use perennial_core_store::broker::connected::ConnectedScope;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_worker::worker::cancel_router::PoolAttemptStopPoller;
+use perennial_core_worker::worker::claim_pass::{BegunForChild, PreparedBegunAttempt};
+use perennial_core_worker::worker::executor::slots::child_exit::{trigger_of_loss, SlotOccupant};
+use perennial_core_worker::worker::executor::slots::in_process::{
     child_ended_by_signal, ChildNotStarted, InProcessAttempt,
 };
-use crate::worker::executor::slots::{
+use perennial_core_worker::worker::executor::slots::{
     AttemptEnd, ChildExitReport, Claimed, ClaimedTask, NotRunCause, Settlement,
 };
-use crate::worker::executor::supervisor::{AttemptCalls, WorkerAttemptCalls};
-use crate::worker::from_manifest::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
-use crate::worker::from_manifest::claimed::{child_run_of, ChildRun};
-use crate::worker::from_manifest::log_settlement;
-use crate::worker::worker::{EndBeforeLaunch, NoLaunchCause};
+use perennial_core_worker::worker::executor::supervisor::{AttemptCalls, WorkerAttemptCalls};
+use perennial_core_worker::worker::from_manifest::child_exits::{
+    settle_exit_share, Dispatched, DispatchedAttempt,
+};
+use perennial_core_worker::worker::from_manifest::claimed::{child_run_of, ChildRun};
+use perennial_core_worker::worker::from_manifest::log_settlement;
+use perennial_core_worker::worker::worker::{EndBeforeLaunch, NoLaunchCause};
 
 /// How often the runtime reads whether the workflow run of a running body is
 /// ending. Engine tuning: a longer time only stops the body later.
@@ -90,7 +92,8 @@ impl Stepper<'_> {
             task: task.clone(),
         });
         let child_dies = crash_pending(CrashPoint::ChildProcessDiesInBody);
-        let of_body = self.end_of_body(&attempt, claimed).await?;
+        // On the heap: the run of a body is the largest part of this future.
+        let of_body = Box::pin(self.end_of_body(&attempt, claimed)).await?;
         // The body ran to its end first: a child that dies takes back no effect of
         // its body, and the next attempt makes each one again.
         let end = match child_dies {
@@ -203,7 +206,7 @@ impl Stepper<'_> {
     async fn is_ending(&self, run: Uuid) -> Result<bool, StepError> {
         let pool = &self.worker.pool;
         let rows = pool
-            .query(
+            .read(
                 CheckoutClass::Reserved,
                 &WORKFLOW_RUN_IS_ENDING.bind().value(&run).finish(),
                 pool.worker_parent_work_deadline(),
@@ -251,7 +254,6 @@ impl Stepper<'_> {
                 log: StatementLog::Off,
             },
             value_codec_of(self.code.codec()),
-            0,
         );
         Arc::new(WorkerAttemptCalls::new(
             Arc::new(connected),
@@ -273,7 +275,7 @@ fn end_of_dead_child(task: &ClaimedTask) -> AttemptEnd {
         trigger_of_loss(&lost),
         vec![SlotOccupant {
             task_run_id: task.task_id,
-            stuck: crate::worker::probation::AttemptStuck::NotStuck,
+            stuck: perennial_core_worker::worker::probation::AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         }],

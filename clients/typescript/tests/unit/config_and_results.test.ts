@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   Cap,
+  IdleClose,
   ChangeOf,
   check,
   defineDurableFunction,
@@ -19,11 +20,13 @@ import {
   Retention,
   Retry,
   NOT_COMPLETED_ENDS,
+  RunDeadline,
   RunFilter,
   TaskRunId,
   TaskRunRef,
   WorkflowRunId,
   DurableRunRef,
+  StoredValueLimit,
 } from "../../perennial/src/index.ts";
 import type { Cluster, SignalAwaitingReply } from "../../perennial/src/index.ts";
 import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
@@ -55,7 +58,7 @@ const sampleWorkflow = defineDurableFunction({
   version: 1,
   input: h.string(), output: h.string(),
   execution: "SHARED_ASYNC", queue: defaultQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   published: [statusPub],
 });
@@ -101,7 +104,7 @@ describe("Perennial.create pure configuration validation", () => {
 
   it("accepts a full worker configuration with sharedAsync, isolated, childProcessStart, workflows, cluster, scheduler, appDatabases, telemetry, and valueCodec", async () => {
     const res = Perennial.create(createBundle(true, {
-      storedValueLimitBytes: 4 * 1024 * 1024,
+      storedValueLimit: StoredValueLimit.atMostBytes(4 * 1024 * 1024),
       repeatRecords: Duration.days(2),
       workerSnapshots: Duration.days(7),
       incidentRecords: Duration.days(30),
@@ -115,6 +118,7 @@ describe("Perennial.create pure configuration validation", () => {
         poolSize: 10,
         acquireTimeout: Duration.seconds(15),
         recycleAfter: Duration.minutes(30),
+        closeIdleAfter: IdleClose.after(Duration.minutes(5)),
         tcpUserTimeout: Duration.seconds(20),
       },
       worker: {
@@ -686,7 +690,7 @@ describe("ok, err, PerennialDefect, and refusalFromRecord exhaustive coverage", 
     );
 
     assert.equal(feedGap.kind, "FEED_GAP");
-    assert.equal(feedGap.retry, "NEVER");
+    assert.equal(feedGap.retry, "AFTER_CALL_CHANGE");
 
     if (feedGap.kind === "FEED_GAP") {
       assert.equal(feedGap.lowestPosition.toText(), fpText);

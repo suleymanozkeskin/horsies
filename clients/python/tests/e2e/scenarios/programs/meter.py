@@ -175,7 +175,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'dur05_meter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
+            'dur05_meter', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Usage,),
         )
         def meter_v2(ctx: perennial.WorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
@@ -201,7 +201,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
             return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
         @perennial.durable_function(
-            'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
+            'dur05_meter', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
         def meter_v1(ctx: perennial.WorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
@@ -248,7 +248,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
             return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
         @perennial.durable_function(
-            'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'dur05_greedy', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             max_steps_per_segment=greedy_limit,
         )
         def greedy(ctx: perennial.WorkflowContext, value: GreedyIn) -> perennial.WorkflowResult[GreedyOut]:
@@ -256,7 +256,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                 perennial.ignore(ctx.record(lambda number=number: number))
             return perennial.Ok(GreedyOut(steps=GREEDY_STEPS))
 
-        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def steps_left_probe(ctx: perennial.WorkflowContext, value: ProbeIn) -> perennial.WorkflowResult[ProbeOut]:
             left = ctx.segment_steps_left()
             if left == DEFAULT_SEGMENT_STEPS:
@@ -268,7 +268,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
     else:
 
         @perennial.durable_function(
-            'dur05_meter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
+            'dur05_meter', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Usage,),
         )
         async def meter_v2(ctx: perennial.AsyncWorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
@@ -294,7 +294,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
             return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
         @perennial.durable_function(
-            'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
+            'dur05_meter', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
         async def meter_v1(ctx: perennial.AsyncWorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
@@ -341,7 +341,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
             return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
         @perennial.durable_function(
-            'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'dur05_greedy', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             max_steps_per_segment=greedy_limit,
         )
         async def greedy(ctx: perennial.AsyncWorkflowContext, value: GreedyIn) -> perennial.WorkflowResult[GreedyOut]:
@@ -349,7 +349,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                 perennial.ignore(await ctx.record(lambda number=number: number))
             return perennial.Ok(GreedyOut(steps=GREEDY_STEPS))
 
-        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def steps_left_probe(ctx: perennial.AsyncWorkflowContext, value: ProbeIn) -> perennial.WorkflowResult[ProbeOut]:
             left = ctx.segment_steps_left()
             if left == DEFAULT_SEGMENT_STEPS:

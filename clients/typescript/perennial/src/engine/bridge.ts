@@ -3,10 +3,11 @@
 // and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
 
 import { loadAddon } from "../native/load.ts";
-import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
+import type { CloseOutcome, LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
+import { LoopTurns, type TurnUse } from "./loop_turns.ts";
 import { PerennialDefect } from "./results.ts";
 
 /** The largest count that the bridge reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number
@@ -274,6 +275,20 @@ export type NativeLoopOccupant =
   | { readonly kind: "taskRun"; readonly taskRunId: string }
   | { readonly kind: "wakeUp"; readonly workflowRunId: string };
 
+/** The mark of whose code the loop runs, as the package writes it (`loop_holder.ts`): the memory and the numbers of core
+ * `HolderCell`. */
+export interface NativeLoopHolderCell {
+  /** Words of 32 bits: the state, then the id of the run or the wake-up in four words. */
+  readonly memory: ArrayBuffer;
+  /** The codes of a state. */
+  readonly noRun: number;
+  readonly run: number;
+  readonly wakeUp: number;
+  readonly beingWritten: number;
+  /** What a state grows by for each new id. */
+  readonly versionStep: number;
+}
+
 /** The place of a body in its process. */
 export interface NativeBodyPlace {
   readonly occupant: NativeLoopOccupant;
@@ -482,7 +497,7 @@ export interface NativeCoreClient {
   oldestTransactionLine(): Promise<NativeEnvelope<string>>;
   configFindings(): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
-  close(): Promise<NativeEnvelope<string>>;
+  close(): Promise<NativeEnvelope<CloseOutcome>>;
 }
 
 export interface NativeClientCreateOutcome {
@@ -563,6 +578,7 @@ export interface NativeWebRequest {
   readonly rawQuery?: string;
   readonly intentHeader?: string;
   readonly contentType?: string;
+  readonly host?: string;
   readonly body: Uint8Array;
   readonly basePath: string;
   readonly viewVerdict: NativeWebVerdict;
@@ -593,8 +609,12 @@ export interface NativeWebPage {
 
 export interface NativeCoreWebHandler {
   maxRequestBodyBytes(): NativeEnvelope<number>;
+  /** The headers of an answer that the client gives itself. */
+  headersOfOwnAnswers(): NativeEnvelope<ReadonlyArray<NativeWebHeader>>;
   pathBelowMount(path: string, basePath: string): NativeEnvelope<string>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
+  /** The answer to a request whose access rule could not decide. The log gets `cause`. */
+  answerToAFailedRule(cause: string): Promise<NativeEnvelope<NativeWebResponse>>;
   handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;
 }
 
@@ -603,6 +623,8 @@ export interface NativeChildMode {
   readonly socketFd?: number | null;
   readonly workerPid?: number | null;
   readonly error?: string | null;
+  /** The exit code of a child that cannot use its arguments. */
+  readonly badArgumentsExitCode: number;
 }
 
 /** What became of the report of a child that cannot serve (`reportBootFailure`). */
@@ -611,6 +633,14 @@ export interface NativeBootFailureReport {
   readonly exitCode: number;
   /** Why the worker gets no cause. Absent: the worker gets it. */
   readonly notSent?: string | null;
+}
+
+/** The codes with which the package ends a child itself (`childExitCodes`). */
+export interface NativeChildExitCodes {
+  /** A child that cannot serve: its boot failed. */
+  readonly bootFailed: number;
+  /** A defect of Perennial beside the child host. It depends on whether a body of a run began in this child. */
+  readonly hostDefect: number;
 }
 
 /** What a run answered to the registration of one piece of host-held work. */
@@ -645,8 +675,8 @@ export interface BridgeAddon {
     registeredGraphKeys: ReadonlyArray<string>,
   ): NativeEnvelope<NativeCheckOutcome>;
   checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
-  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
   checkExitCodeNamed(name: string): NativeEnvelope<number>;
+  workerExitCodeNamed(name: string): NativeEnvelope<number>;
   renderStaticCheckReport(
     ok: boolean,
     definitions: number,
@@ -678,8 +708,10 @@ export interface BridgeAddon {
     wakeUpCrashLimit?: number | null,
     giveUpAfterMicros?: number | null,
   ): Promise<NativeEnvelope<NativeTestRuntimeCreateOutcome>>;
+  /** `hosts`: the host names that the web UI serves; `null`: every host. */
   createWebHandler(
     client: NativeCoreClient,
+    hosts: readonly string[] | null,
     allowCommands: boolean,
     page: NativeWebPage,
     segmentLimits: ReadonlyArray<NativeSegmentLimit>,
@@ -739,6 +771,7 @@ export interface BridgeAddon {
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
   markChildProcess(): NativeEnvelope<undefined>;
   childHostStarted(): NativeEnvelope<boolean>;
+  childExitCodes(): NativeEnvelope<NativeChildExitCodes>;
   reportBootFailure(socketFd: number, errno: string | null, errorName: string, detail: string): NativeEnvelope<NativeBootFailureReport>;
   setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
   setLogLevels(levels: NativeLogLevels): NativeEnvelope<undefined>;
@@ -757,9 +790,8 @@ export interface BridgeAddon {
     hostname?: string | null,
   ): Promise<NativeEnvelope<number>>;
   loopTurned(): NativeEnvelope<undefined>;
-  loopHold(taskId: string): NativeEnvelope<undefined>;
-  loopHoldWakeUp(workflowRunId: string): NativeEnvelope<undefined>;
-  loopRelease(): NativeEnvelope<undefined>;
+  /** The memory of the mark of whose code the loop runs. `CLIENT_DEFECT` before the serve, which makes the loop. */
+  loopHolder(): NativeEnvelope<NativeLoopHolderCell>;
   setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
   hostWorkBound(): NativeEnvelope<number>;
   hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<NativeHostWorkRegistration>;
@@ -771,10 +803,100 @@ export interface BridgeAddon {
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
   /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
   endAtSeatLoss(cause: string): never;
+  /** Ends this child at once with the core's code `CORE_STOPPED` (80): the seat protocol broke while a seat held a run, a
+   * defect that blames no run. */
+  endAtSeatDefect(cause: string): never;
   /** Takes a lost idle seat out of the count of the ready seats. */
   idleSeatLost(): NativeEnvelope<undefined>;
+  /** Notes that a run is posted to a seat of this child, so a body begins here: a later defect of Perennial ends the
+   * child with its own code and blames a lone run of a fresh child; before it, the child ends with
+   * `DEFECT_BEFORE_ANY_BODY` (86) and blames none. */
+  noteABodyBegan(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
   endAtSeatSetupRefused(cause: string): never;
+  /** Shared compiled type plan and byte checker in the core. */
+  readonly NativeTypePlan: NativeTypePlanStatic;
+}
+
+/** A check that passed. */
+export interface NativeCheckPassed {
+  readonly ok: true;
+  /** The places that `JSON.parse` does not keep. Absent when there is none. */
+  readonly hazardsBuf?: Uint8Array;
+  /** The member names that `hazardsBuf` and `splits` name by index. Absent when both are. */
+  readonly pathKeys?: readonly string[];
+  /** The split points for a parse in ranges. Absent when there is none. */
+  readonly splits?: Uint32Array;
+  /** Present when an object of the text has its members in another order than its schema. */
+  readonly otherMemberOrder?: true;
+}
+
+/** The bytes are no strict JSON text. */
+export type NativeStrictJsonRefusal =
+  | {
+      readonly ok: false;
+      readonly code:
+        | "NOT_UTF8"
+        | "BYTES_NOT_JSON"
+        | "LONE_SURROGATE"
+        | "NON_STANDARD_CONSTANT"
+        | "NON_FINITE_FLOAT"
+        | "INTEGER_TOO_LONG"
+        | "TOO_DEEP"
+        | "ENGINE_KEY";
+      readonly reason: string;
+    }
+  | { readonly ok: false; readonly code: "DUPLICATE_KEY"; readonly reason: string; readonly byteOffset: number };
+
+/** The bytes are strict JSON text that does not fit the plan. `nodeId` is the node of the plan that refused. */
+export type NativeTypeRefusal =
+  | {
+      readonly ok: false;
+      readonly code: "MEMBER_MISSING";
+      readonly path: string;
+      readonly nodeId: number;
+      readonly member: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "NO_UNION_BRANCH";
+      readonly path: string;
+      readonly nodeId: number;
+      readonly ambiguous: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "WRONG_KIND" | "VALUE_REFUSED" | "MEMBER_NOT_IN_TYPE";
+      readonly path: string;
+      readonly nodeId: number;
+    };
+
+/** Compact answer of `NativeTypePlan.checkBytesPacked` and `NativeCheckStepper.step`. */
+export type NativePackedCheckResult = NativeCheckPassed | NativeStrictJsonRefusal | NativeTypeRefusal;
+
+/** Time-budgeted resumable byte checker over a caller-held `Uint8Array`. */
+export interface NativeCheckStepperHandle {
+  step(stored: Uint8Array, budgetUs?: number | null): NativePackedCheckResult | null;
+}
+
+/** Immutable compiled type plan handle held per TypeScript `Schema`. */
+export interface NativeTypePlanHandle {
+  readonly nodeCount: number;
+  checkBytesPacked(
+    stored: Uint8Array,
+    mode?: string | null,
+    emitIntegralFloatInAny?: boolean | null,
+  ): NativePackedCheckResult;
+  startCheckPacked(
+    expectedLen: number,
+    rangeMaximum: number,
+    mode?: string | null,
+    emitIntegralFloatInAny?: boolean | null,
+  ): NativeCheckStepperHandle;
+}
+
+export interface NativeTypePlanStatic {
+  compile(descJson: string): NativeTypePlanHandle;
 }
 
 /** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */
@@ -838,8 +960,6 @@ function defectFromThrown(thrown: NativeThrown): PerennialDefect {
       return new PerennialDefect(thrown.subject, `core stopped: ${thrown.cause}`);
     case "RUNTIME_START_FAILED":
       return new PerennialDefect("perennial.runtime", thrown.cause);
-    case "TOO_MANY_PENDING_CALLS":
-      return new PerennialDefect(thrown.subject, `too many pending calls (bound ${thrown.bound})`);
     case "FORKED_AFTER_CORE_START":
       return new PerennialDefect(
         "perennial.process",
@@ -873,19 +993,46 @@ export function unwrapSync<T>(subject: string, call: () => NativeEnvelope<T>): T
   throw defectFromThrown(envelope.thrown);
 }
 
-/** Unwrap an asynchronous `NativeEnvelope<T>`, throwing `PerennialDefect` on thrown codes. The call starts at once. */
+/**
+ * The value of an async call of the addon. In a served child the answer takes a turn of the event loop: the answers that come
+ * together set one body going in each turn. An answer that comes alone goes on at once.
+ */
 export async function unwrapAsync<T>(
   subject: string,
   call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
 ): Promise<T> {
-  let envelope: NativeEnvelope<T>;
+  const envelope = await envelopeOf(subject, call);
+  const turn = answersTakeTurns ? loopTurns.take() : undefined;
 
+  if (turn !== undefined) {
+    await turn;
+  }
+
+  return valueOf(envelope);
+}
+
+/** `unwrapAsync` for an answer that never waits for a turn: a stop request, the end of a body, the end of the serve, and a call
+ * on an open transaction. A wait would hold that transaction and its connection; the connections bound how many of these
+ * answers come together. */
+export async function unwrapAsyncAtOnce<T>(
+  subject: string,
+  call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
+): Promise<T> {
+  return valueOf(await envelopeOf(subject, call));
+}
+
+async function envelopeOf<T>(
+  subject: string,
+  call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
+): Promise<NativeEnvelope<T>> {
   try {
-    envelope = await call();
+    return await call();
   } catch (err) {
     throw new PerennialDefect(subject, err instanceof Error ? err.message : String(err));
   }
+}
 
+function valueOf<T>(envelope: NativeEnvelope<T>): T {
   if (envelope.kind === "value") {
     return envelope.value;
   }
@@ -902,9 +1049,51 @@ export async function unwrapAsync<T>(
 export function wrapNativeCallback<Arg, Ans>(
   fn: (arg: Arg) => Ans | PromiseLike<Ans>,
 ): (callId: bigint, arg: Arg) => void {
-  const addon = getAddon();
+  const call = settledCall(fn);
 
   return (callId: bigint, arg: Arg): void => {
+    call(callId, arg);
+  };
+}
+
+/** The turns of the event loop of this thread. */
+const loopTurns = new LoopTurns();
+
+/** A later turn of the event loop of this thread, behind the bodies that wait to begin or to go on. */
+export function laterLoopTurn(showProgress?: () => void): Promise<void> {
+  return loopTurns.later(showProgress);
+}
+
+/** Whether the answers of calls take turns of the loop: only on the main thread of a served child, where the worker watches the
+ * loop. The code of an app beside it gets its answers as they come. */
+let answersTakeTurns = false;
+
+/** This thread serves a child from now on: each answer to a call of a body takes a turn of the loop (`unwrapAsync`). */
+export function takeTurnsForAnswers(): void {
+  answersTakeTurns = true;
+}
+
+/**
+ * `wrapNativeCallback` for the code of an app that the core starts for a run: `fn` starts in a turn of the event loop in which
+ * no other body starts. A call that the core ended while it waited for its turn does not run `fn`.
+ */
+export function wrapBodyCallback<Arg, Ans>(
+  fn: (arg: Arg) => Ans | PromiseLike<Ans>,
+): (callId: bigint, arg: Arg) => void {
+  const call = settledCall(fn);
+
+  return (callId: bigint, arg: Arg): void => {
+    loopTurns.add(() => call(callId, arg));
+  };
+}
+
+/** The call of `fn` for `wrapNativeCallback`, which says whether it started `fn`. */
+function settledCall<Arg, Ans>(
+  fn: (arg: Arg) => Ans | PromiseLike<Ans>,
+): (callId: bigint, arg: Arg) => TurnUse {
+  const addon = getAddon();
+
+  return (callId: bigint, arg: Arg): TurnUse => {
     const settleErr = (cause: unknown): void => {
       // Both are texts for every thrown value: a settle call that fails would leave the core waiting with no bound.
       const { name, message } = thrownFacts(cause);
@@ -920,14 +1109,14 @@ export function wrapNativeCallback<Arg, Ans>(
 
     try {
       if (unwrapSync("takeCallback", () => addon.takeCallback(callId)) === "unknownCall") {
-        return;
+        return "NOT_TAKEN";
       }
 
       result = fn(arg);
     } catch (cause) {
       settleErr(cause);
 
-      return;
+      return "TAKEN";
     }
 
     if (
@@ -949,7 +1138,7 @@ export function wrapNativeCallback<Arg, Ans>(
         },
       );
 
-      return;
+      return "TAKEN";
     }
 
     try {
@@ -957,5 +1146,7 @@ export function wrapNativeCallback<Arg, Ans>(
     } catch (cause) {
       settleErr(cause);
     }
+
+    return "TAKEN";
   };
 }

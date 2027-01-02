@@ -49,6 +49,7 @@ use ScheduleTargetSpec
 use SegmentStepLimit
 use SegmentStepLimitOutOfRange
 use SignalDeclaration
+use SuspectedTasks
 use TaskDeclaration
 use TaskKind
 use TaskOptionsSpec

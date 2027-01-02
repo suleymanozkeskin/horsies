@@ -117,8 +117,8 @@ class StepEndKind(Enum):
     CHILD_KEPT_RUNNING = "CHILD_KEPT_RUNNING"
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]
-"""Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
-`NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy."""
+"""The codes of an attempt that was lost with its process and that did not cause the loss; pass with
+`on=(..., *PROCESS_LOSS_CODES)` in a retry policy."""
 
 TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]]
 """The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not stop.
@@ -849,6 +849,65 @@ class QueueState:
 
 @final
 @dataclass(frozen=True)
+class CrashedAlone:
+    """This run was alone in a new child process, and the process died."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class BlockedEventLoop:
+    """This run held the event loop of its child process."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class Stuck:
+    """The body of this run did not stop."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class SetByOperator:
+    """An operator decided it, with this reason."""
+    reason: str
+
+@final
+@dataclass(frozen=True)
+class RanWithoutCrash:
+    """100 attempts of the task in sequence ran alone and ended without a crash."""
+
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
+
+@final
+@dataclass(frozen=True)
+class SharesProcess:
+    """The attempts of the task run on the seats of its declared execution."""
+
+@final
+@dataclass(frozen=True)
+class OnTest:
+    """The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone without a
+    crash; its other attempts share a process."""
+    runs_left: int
+    since: datetime
+
+@final
+@dataclass(frozen=True)
+class RunsAlone:
+    """Each attempt of the task runs alone. A task that the engine found shares a process again when `runs_without_crash`
+    reaches 100; for `SetByOperator` it is 0 and is not counted, and only `share_again` ends it."""
+    cause: RunsAloneCause
+    since: datetime
+    runs_without_crash: int
+
+@final
+@dataclass(frozen=True)
 class RunLimitState:
     """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`). `initial_max_open` is the seed that the database stored when the limit was first registered; every reader sees the same value."""
     max_open: int
@@ -1017,7 +1076,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 64 and 70)."""
+    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 9, 64 and 70)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -1025,13 +1084,18 @@ class WorkerExitCode(Enum):
     WORKER_CONFIG_MISSING = "WORKER_CONFIG_MISSING"
     """Exit code 2: no `Worker` profile configured."""
     DEPLOYMENT_PROBLEM = "DEPLOYMENT_PROBLEM"
-    """Exit code 3: incompatible schema, registration, or permissions."""
-    DATABASE_UNREACHABLE = "DATABASE_UNREACHABLE"
-    """Exit code 4: database unreachable at startup."""
+    """Exit code 3: the deployment refused the worker (schema, registration, permissions). A new start alone is refused
+    again."""
+    TRANSIENT_ERROR = "TRANSIENT_ERROR"
+    """Exit code 4: a cause that may clear stopped the start or the serve, for example a database that cannot be
+    reached, a deadlock or a serialization conflict. The code in the line on stderr tells which."""
     SELF_STOPPED_BY_LIVENESS = "SELF_STOPPED_BY_LIVENESS"
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = "MODULE_IMPORT_FAILED"
     """Exit code 6: importing the module of the app raised."""
+    DEPLOYMENT_PROBLEM_MAY_CLEAR = "DEPLOYMENT_PROBLEM_MAY_CLEAR"
+    """Exit code 9: the deployment refused the worker for a cause that can pass with no change of the deployment, for
+    example an older worker that still runs or a start hook that failed. Start the worker again."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
     WORKER_DEFECT = "WORKER_DEFECT"
@@ -1162,6 +1226,10 @@ class WakeUpEndCode(Enum):
     """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
     RESULT_REFUSED_BY_VALUE_CODEC = "RESULT_REFUSED_BY_VALUE_CODEC"
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+    NOT_HELD_BY_WORKER = "NOT_HELD_BY_WORKER"
+    """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS"
+    """The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed."""
 
 @final
 @dataclass(frozen=True)
@@ -1314,6 +1382,19 @@ class ScheduleFireRefusedEvent:
     schedule: str
     fire: FireRefused
 
+class TaskPlacementCode(Enum):
+    RUNS_ALONE = "RUNS_ALONE"
+    SHARES_PROCESS = "SHARES_PROCESS"
+
+@final
+@dataclass(frozen=True)
+class TaskPlacementChangedEvent:
+    """The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    `ChildProcessIncidentEvent` before it names the suspects."""
+    task: str
+    placement: TaskPlacementCode
+    cause: RunsAloneCause | RanWithoutCrash
+
 @final
 @dataclass(frozen=True)
 class HeldCallRunsOfBatch:
@@ -1425,6 +1506,7 @@ type WorkflowRunEvent = (
 )
 type FeedEvent = (
     TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent | HeldCallRefusedEvent
+    | TaskPlacementChangedEvent
 )
 
 @final

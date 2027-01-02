@@ -61,9 +61,8 @@ pub async fn run_case(case: &Case) -> Result<Value, CaseError> {
     ledger_gen::install(&url)
         .await
         .map_err(|cause| CaseError::Ledger(cause.to_string()))?;
-    unsafe {
-        std::env::set_var(ledger_gen::DATABASE_URL_VARIABLE, &url);
-    }
+    // The bodies run on the test runtime in this process.
+    crate::ledger::use_database_in_this_process(&url);
     let ops = palette::ops(case.mode);
     let definitions = (ops.definitions)();
     let settings = TestSettings::new(url.clone());

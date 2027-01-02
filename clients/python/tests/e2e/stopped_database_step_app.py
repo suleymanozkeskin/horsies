@@ -32,7 +32,7 @@ async def _run_the_step(ctx: perennial.AsyncWorkflowContext, number: int) -> per
     'stopped_step_on_a_shared_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(long_step,),
 )
@@ -44,7 +44,7 @@ async def on_a_shared_child(ctx: perennial.AsyncWorkflowContext, number: int) ->
     'stopped_step_on_an_isolated_child',
     version=1,
     execution=perennial.Execution.ISOLATED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(long_step,),
 )

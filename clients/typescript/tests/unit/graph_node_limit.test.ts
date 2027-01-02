@@ -15,6 +15,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 
@@ -38,7 +39,7 @@ const TOO_MANY_NODES_GRAPH = defineGraph({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

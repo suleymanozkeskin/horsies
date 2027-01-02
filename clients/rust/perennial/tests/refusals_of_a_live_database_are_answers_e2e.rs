@@ -245,7 +245,7 @@ where
 
 /// A client of the runtime that a spawned task can own.
 fn client_of(rt: &TestRuntime) -> Client {
-    rt.app().with_give_up_after(TRY_FOR)
+    rt.app().with_give_up_after(TRY_FOR).expect("a whole bound")
 }
 
 async fn idle(rt: &TestRuntime) {
@@ -584,7 +584,8 @@ async fn a_send_in_a_caller_transaction_of_a_client_that_is_older_than_the_schem
                     "INSERT INTO perennial.perennial_migrations \
                      (version, description, installed_on, checksum, execution_time, \
                       min_compatible_version) \
-                     VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)",
+                     SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) + 1 \
+                     FROM perennial.perennial_migrations",
                     &[],
                 )
                 .await
@@ -607,7 +608,7 @@ async fn a_send_in_a_caller_transaction_of_a_client_that_is_older_than_the_schem
             .await;
             let removed = bookkeeping
                 .execute(
-                    "DELETE FROM perennial.perennial_migrations WHERE version = 2",
+                    "DELETE FROM perennial.perennial_migrations WHERE description = 'later'",
                     &[],
                 )
                 .await

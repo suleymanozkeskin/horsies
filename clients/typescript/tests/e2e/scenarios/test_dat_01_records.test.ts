@@ -651,7 +651,7 @@ describe("DAT-01 records cross every edge unchanged and a value over the limit i
 
   test("dat_01_a_task_result_over_the_registered_limit_fails_as_result_too_large", async () => {
     // The Python original marks this test strict xfail for BUG: a task result over the registered
-    // stored_value_limit_bytes is stored, not failed as RESULT_TOO_LARGE (promise T03). On this TypeScript branch the
+    // storedValueLimit is stored, not failed as RESULT_TOO_LARGE (promise T03). On this TypeScript branch the
     // check holds: the result of 64 KiB + 1 stored bytes ends NOT_COMPLETED with BUILT_IN_FAILURE RESULT_TOO_LARGE, so
     // the same test is a plain passing test here (no check is removed).
     await harness.withScenario("dat01_result_too_large", async ({ url, workers }) => {

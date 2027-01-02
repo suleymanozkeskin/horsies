@@ -15,7 +15,7 @@ Each pattern is a durable function. The graph patterns (fan-out and fan-in, quor
 `patterns.py` has three durable functions and the tasks that they run.
 
 - `order_saga` reserves stock, charges a card and ships. A declined card releases the stock before the run ends with the declared error. This is a **saga**: every step that has an effect has a compensating step, and the body runs the compensation in code.
-- `expense_approval` notifies the manager and waits for a decision for two seconds, then notifies the director and waits again. The wait of a real approval is hours or days. The run holds no seat while it waits.
+- `expense_approval` notifies the manager and waits for a decision for two seconds, then notifies the director and waits again. The wait of a real approval is hours or days. The run holds no seat while it waits, after the linger of the worker (`WorkflowPolicy(linger=)`, 2 s by default).
 - `poll_job` checks a job, sleeps, and checks again. After two rounds it starts a **new segment**, so that the record of the run never grows without end.
 
 ```python title="patterns.py"
@@ -106,7 +106,7 @@ async def release_stock(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResul
     "order_saga",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     published=(STAGE,),
 )
 async def order_saga(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[str, CardDeclined]:
@@ -173,7 +173,7 @@ APPROVERS = (("manager", timedelta(seconds=2)), ("director", timedelta(seconds=2
     "expense_approval",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=3),
+    deadline=perennial.RunDeadline.after(timedelta(days=3)),
     signals=(Decision,),
     published=(STAGE,),
 )
@@ -219,7 +219,7 @@ async def check_job(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[bool
 ROUNDS_PER_SEGMENT = 2
 
 
-@perennial.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
 async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResult[str]:
     round_number = input.rounds_done
     for _ in range(ROUNDS_PER_SEGMENT):

@@ -106,12 +106,12 @@ def program(mode: Mode) -> Program:
 
     check_sync = (SyncIn(key='check'),)
 
-    @perennial.graph('flt03_leaf_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_sync)
+    @perennial.graph('flt03_leaf_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check_sync)
     def leaf_graph(g: perennial.GraphBuilder, value: SyncIn) -> perennial.GraphEnd[Synced]:
         node = g.task('sync', sync, value)
         return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @perennial.durable_function('flt03_leaf_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('flt03_leaf_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def leaf_durable(ctx: perennial.AsyncWorkflowContext, value: SyncIn) -> perennial.WorkflowResult[Synced]:
         match await ctx.run_step(sync, value):
             case perennial.Completed(done):
@@ -119,7 +119,7 @@ def program(mode: Mode) -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('flt03_region_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('flt03_region_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def region_durable(ctx: perennial.AsyncWorkflowContext, value: RegionIn) -> perennial.WorkflowResult[RegionDone]:
         cancel = perennial.ChildAtParentEnd.CANCEL
         step = await ctx.start_step(sync, SyncIn(key=REGION_A_KEY))
@@ -140,7 +140,7 @@ def program(mode: Mode) -> Program:
                 return failure
 
     @perennial.graph(
-        'flt03_region_sync', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt03_region_sync', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(RegionIn(region_id='check'),),
     )
     def region_sync(g: perennial.GraphBuilder, value: RegionIn) -> perennial.GraphEnd[RegionDone]:

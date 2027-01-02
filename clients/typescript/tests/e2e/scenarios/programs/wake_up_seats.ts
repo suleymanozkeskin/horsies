@@ -14,6 +14,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type Worker,
   type WorkflowImplementation,
 } from "../../../../perennial/src/index.ts";
@@ -63,7 +64,7 @@ function tellSeatsOf(mode: PortedMode): { readonly definition: TellSeats; readon
     input: h.object({ key: h.string() }),
     output: h.object({ first: h.int(), second: h.int() }),
     execution: executionOf(mode),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

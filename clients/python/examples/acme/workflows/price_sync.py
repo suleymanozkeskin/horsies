@@ -36,7 +36,7 @@ _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
     'price_sync',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_PARAMS,),
 )
 def price_sync(g: GraphBuilder, params: CampaignParams) -> GraphEnd[CacheWarm]:

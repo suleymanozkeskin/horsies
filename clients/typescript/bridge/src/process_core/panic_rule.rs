@@ -33,8 +33,8 @@
 //! A chained panic hook keeps the cause of each panic, with its source
 //! location, on its thread, so the catch site can report it.
 
+use perennial_core::telemetry::logs::write_line;
 use std::cell::RefCell;
-use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::sync::{Once, OnceLock};
 use std::time::Duration;
@@ -268,10 +268,12 @@ pub fn background_task_panicked(report: PanicReport) {
 
 /// The first step of an abort: one line on stderr.
 fn write_abort_line(what: &str) {
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: worker process {} aborts: {what}",
-        std::process::id()
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!(
+            "perennial: worker process {} aborts: {what}",
+            std::process::id()
+        ),
     );
 }
 
@@ -313,9 +315,9 @@ fn flush_log_before_abort(log: &LogBridge) {
             ABORT_LOG_DRAIN_BOUND.as_millis()
         ),
     };
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: {unsent} did not reach the log sink before the abort"
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!("perennial: {unsent} did not reach the log sink before the abort"),
     );
 }
 
@@ -594,15 +596,17 @@ mod tests {
             HostCoreState::Running => panic!("the core stopped"),
         }
         let _never = core_for_call().is_ok();
-        // A refused call ends the child with 80; the parent test fails on
-        // any other end.
+        // A refused call ends the child with 86: no body began in it. The
+        // parent test fails on any other end.
     }
 
     #[test]
-    fn a_task_child_stops_its_core_after_the_first_read_and_ends_with_80_at_a_refused_call() {
+    fn a_task_child_stops_its_core_after_the_first_read_and_ends_with_86_at_a_refused_call_before_any_body(
+    ) {
         let output = run_child("process_core::panic_rule::tests::task_child_after_read_child");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(80), "{stderr}");
+        // No body began in the child: the defect is one of Perennial alone.
+        assert_eq!(output.status.code(), Some(86), "{stderr}");
         assert!(
             stderr.contains("perennial: the core stopped in process "),
             "{stderr}"
@@ -615,7 +619,7 @@ mod tests {
             "{stderr}"
         );
         assert!(
-            stderr.contains("the child ends itself with exit code 80"),
+            stderr.contains("the child ends itself with exit code 86"),
             "{stderr}"
         );
     }

@@ -1,4 +1,4 @@
-//! Basic task definitions for the Rust E2E worker suite (v0.9.0).
+//! Basic task definitions for the Rust E2E worker suite.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -380,6 +380,8 @@ const CRASH_AND_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];

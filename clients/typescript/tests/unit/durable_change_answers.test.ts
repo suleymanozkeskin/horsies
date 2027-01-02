@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 
 import type { WireJson, WireJsonObject, WireSlot } from "../../perennial/src/_catalog/wire_common.ts";
 import { ChangeOf } from "../../perennial/src/engine/context.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { ChangeToken, DurableRunRef, makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, TaskRunRef } from "../../perennial/src/engine/ids.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
 import { Duration } from "../../perennial/src/engine/units.ts";
@@ -40,7 +40,7 @@ const settle = defineDurableFunction({
   output: h.int(),
   errors: [DECLINED],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   published: [STAGE],
 });
 

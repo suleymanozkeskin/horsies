@@ -1,4 +1,4 @@
-//! Workflow node tasks, graphs, and durable functions for Layers 4, 5, and 6 (v0.9.0).
+//! Workflow node tasks, graphs, and durable functions for Layers 4, 5, and 6.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

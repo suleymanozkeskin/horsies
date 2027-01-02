@@ -8,9 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
 use napi_derive::napi;
 use perennial_core::catalog::BuiltInCode;
 use perennial_core::client::{AttemptHandle, ClientFamily};
@@ -19,11 +17,11 @@ use perennial_core::host::step_statements::run_step_statement;
 use perennial_core::host::{
     current_attempt, end_path_latch, refused_return, returned_step_output,
     returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
-    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
-    EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    AsyncBodyStart, AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure,
+    ChildStartFacts, ChildStartFuture, ChildStartHook, ClientEnd, CodeRegistrationRefused,
+    CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx,
+    DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum,
+    EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
     HostBodyEnd, HostSeat, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
     ResultBlocks, ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError,
@@ -45,11 +43,12 @@ use crate::child::host_seats::{return_seat, take_seat, SeatStarter};
 use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::run_work::body_answer;
+use crate::run_work::{body_answer, client_end_of_callback, step_body_answer};
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
 };
+use crate::values::js_bytes::JsBytes;
 
 /// JSON descriptor of which code registrations exist in the TypeScript app.
 #[derive(Debug, Deserialize)]
@@ -127,6 +126,7 @@ pub struct NativeBodyPlace {
 }
 
 /// Argument passed to JS for a task body or stand-in invocation (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeTaskInvocation {
     pub task_name: String,
     pub attempt: CoreAttempt,
@@ -134,21 +134,8 @@ pub struct NativeTaskInvocation {
     pub place: NativeBodyPlace,
 }
 
-impl ToNapiValue for NativeTaskInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("taskName", val.task_name)?;
-        obj.set("attempt", val.attempt)?;
-        obj.set("input", val.input)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
-}
-
 /// Argument passed to JS for a database step body or stand-in invocation (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeDbStepInvocation {
     pub task_name: String,
     pub tx: CoreStepTx,
@@ -156,28 +143,16 @@ pub struct NativeDbStepInvocation {
     pub place: NativeBodyPlace,
 }
 
-impl ToNapiValue for NativeDbStepInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("taskName", val.task_name)?;
-        obj.set("tx", val.tx)?;
-        obj.set("input", val.input)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
-}
-
 /// Answer settled by JS for a task body, database step, or stand-in.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeTaskAnswer {
     pub kind: String,
-    pub output: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub output: Option<JsBytes>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    pub error_data: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub error_data: Option<JsBytes>,
     pub message: Option<String>,
     /// The call and the outcome kind of a kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`
     /// or `FAILED_OUTCOME_RETURNED`. The core builds the code and the message. Absent for every
@@ -190,6 +165,7 @@ pub struct NativeTaskAnswer {
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeDurableInvocation {
     pub workflow_name: String,
     pub version: i32,
@@ -197,29 +173,18 @@ pub struct NativeDurableInvocation {
     pub place: NativeBodyPlace,
 }
 
-impl ToNapiValue for NativeDurableInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("workflowName", val.workflow_name)?;
-        obj.set("version", val.version)?;
-        obj.set("context", val.context)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
-}
-
 /// Answer settled by JS for a durable function wake-up.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeDurableAnswer {
     pub kind: String,
-    pub output: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub output: Option<JsBytes>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    pub error_data: Option<Uint8Array>,
-    pub carry: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub error_data: Option<JsBytes>,
+    #[napi(ts_type = "Uint8Array")]
+    pub carry: Option<JsBytes>,
     pub target_version: Option<i32>,
     pub command_id: Option<String>,
     pub error_type: Option<String>,
@@ -475,6 +440,15 @@ pub fn build_app_code_parts(
     let dto: CodeManifestDto = serde_json::from_str(manifest_json)
         .map_err(|err| format!("invalid code manifest JSON: {err}"))?;
 
+    build_app_code_parts_from_dto(dto, callbacks)
+}
+
+/// Build `AppCodeParts` from a parsed `CodeManifestDto`: a caller that parsed the manifest already parses it no second
+/// time.
+pub fn build_app_code_parts_from_dto(
+    dto: CodeManifestDto,
+    callbacks: &RegisteredHostCallbacks,
+) -> Result<AppCodeParts, String> {
     let tasks = build_task_registry(
         dto.tasks,
         &dto.blocking_tasks,
@@ -577,6 +551,16 @@ pub fn build_child_start_hooks(
         });
     }
     Ok(ChildStartHook::Run(hooks))
+}
+
+/// The key of the code of a workflow version with its name borrowed: the rules of [`workflow_code_key`], and no copy
+/// of the name. `None`: the name or the version is outside the code key.
+pub fn borrowed_workflow_code_key<'a>(
+    name: &'a str,
+    version: &WideNumber,
+) -> Option<(&'a str, perennial_core::host::WorkflowVersionNumber)> {
+    RegisteredName::check(name).ok()?;
+    Some((name, code_key_version(&version.0)?))
 }
 
 /// The key of the code of a workflow version, or none when the code key
@@ -745,22 +729,16 @@ pub fn make_async_stand_in(
         let cb = Arc::clone(&callback);
         let name = task_name.clone();
         Box::pin(async move {
-            let input = view.input.clone();
             let attempt = CoreAttempt::from_test_view(&view, handle);
+            let input = view.input;
             let occupant = attempt.occupant();
-            let answer = body_answer(&cb, &name, |run_work_token| NativeTaskInvocation {
-                task_name: name.clone(),
-                attempt,
-                input: Uint8Array::new(input),
-                place: NativeBodyPlace {
-                    occupant,
-                    run_work_token,
-                },
+            let answer = body_answer(&cb, &name, |run_work_token| {
+                task_invocation(name.clone(), attempt, input, occupant, run_work_token)
             })
             .await;
             match answer {
                 Ok(ans) => decode_stand_in_answer(ans),
-                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure}")),
+                Err(failure) => stand_in_client_end(failure.client_end(), &failure.to_string()),
             }
         })
     })
@@ -777,14 +755,37 @@ pub fn make_db_step_stand_in(
     })
 }
 
+fn task_invocation(
+    task_name: String,
+    attempt: CoreAttempt,
+    input: Vec<u8>,
+    occupant: LoopOccupant,
+    run_work_token: Option<BigInt>,
+) -> NativeTaskInvocation {
+    NativeTaskInvocation {
+        task_name,
+        attempt,
+        input: Uint8Array::new(input),
+        place: NativeBodyPlace {
+            occupant,
+            run_work_token,
+        },
+    }
+}
+
 struct JsAsyncTask {
     task_name: String,
     dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
 }
 
 impl AsyncTaskFn for JsAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    /// The call of the body waits in the queue of the JavaScript thread, and the
+    /// thread begins it ([`crate::call::callback`] notes it at the take of the call).
+    fn body_start(&self) -> AsyncBodyStart {
+        AsyncBodyStart::OnTheHostLoop
+    }
+
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let Ok(attempt_handle) = current_attempt() else {
                 panic!("client defect: no AttemptHandle in task scope");
@@ -800,20 +801,18 @@ impl AsyncTaskFn for JsAsyncTask {
             let occupant = attempt.occupant();
             // The body reads a stop through its attempt; the core drops this future after the cancel grace.
             let answer = body_answer(&self.dispatcher, &self.task_name, |run_work_token| {
-                NativeTaskInvocation {
-                    task_name: self.task_name.clone(),
+                task_invocation(
+                    self.task_name.clone(),
                     attempt,
-                    input: Uint8Array::new(input),
-                    place: NativeBodyPlace {
-                        occupant,
-                        run_work_token,
-                    },
-                }
+                    args,
+                    occupant,
+                    run_work_token,
+                )
             })
             .await;
             match answer {
                 Ok(ans) => decode_raw_task_answer(ans),
-                Err(failure) => task_unhandled(&failure.to_string()),
+                Err(failure) => task_client_end(failure.client_end(), &failure.to_string()),
             }
         })
     }
@@ -830,7 +829,7 @@ struct JsBlockingTask {
 }
 
 impl BlockingTaskFn for JsBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let Ok(attempt_handle) = current_attempt() else {
             panic!("client defect: no AttemptHandle in blocking task scope");
         };
@@ -843,18 +842,13 @@ impl BlockingTaskFn for JsBlockingTask {
             end_path_latch().ok(),
         );
         let occupant = attempt.occupant();
-        let inv = NativeTaskInvocation {
-            task_name: self.task_name.clone(),
-            attempt,
-            input: Uint8Array::new(args.to_vec()),
-            place: NativeBodyPlace {
-                occupant,
-                run_work_token: None,
-            },
-        };
+        let inv = task_invocation(self.task_name.clone(), attempt, args, occupant, None);
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
-            Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+            Err(failure) => task_client_end(
+                client_end_of_callback(&failure),
+                &format!("task callback failed: {failure:?}"),
+            ),
         }
     }
 
@@ -901,8 +895,12 @@ fn run_js_db_step<'a, 'tx>(
     Box::pin(async move {
         let (step_tx, mut stmt_rx) = CoreStepTx::pair();
         let occupant = code_of_wake_up(tx.workflow_run_id());
-        let mut host_fut = Box::pin(body_answer(&dispatcher, &task_name, |run_work_token| {
-            NativeDbStepInvocation {
+        let host_wait = tx.waits_for_its_host();
+        let mut host_fut = Box::pin(step_body_answer(
+            &dispatcher,
+            &task_name,
+            host_wait,
+            |run_work_token| NativeDbStepInvocation {
                 task_name: task_name.clone(),
                 tx: step_tx,
                 input: Uint8Array::new(plain_input),
@@ -910,20 +908,20 @@ fn run_js_db_step<'a, 'tx>(
                     occupant,
                     run_work_token,
                 },
-            }
-        }));
+            },
+        ));
         let raw_outcome = loop {
             tokio::select! {
                 biased;
                 done = &mut host_fut => break done,
                 msg = stmt_rx.recv() => match msg {
                     Some(StepTxMsg::Statement { statement, reply }) => {
-                        let outcome = Box::pin(run_step_statement(&mut tx, &statement)).await;
+                        let outcome = run_step_statement(&mut tx, &statement).await;
                         let _ignored = reply.send(outcome);
                     }
                     Some(StepTxMsg::CallerWire { call, reply }) => {
                         let wire_reply =
-                            Box::pin(tx.run_caller_wire(call, ClientFamily::TypeScript)).await;
+                            tx.run_caller_wire(call, ClientFamily::TypeScript).await;
                         let _ignored = reply.send(wire_reply);
                     }
                     None => break host_fut.await,
@@ -932,7 +930,7 @@ fn run_js_db_step<'a, 'tx>(
         };
         match raw_outcome {
             Ok(ans) => decode_db_step_answer(ans),
-            Err(failure) => Err(DatabaseStepBodyError::Unhandled(failure.to_string())),
+            Err(failure) => Err(step_client_end(failure.client_end(), &failure.to_string())),
         }
     })
 }
@@ -1162,21 +1160,21 @@ fn answer_text(value: Option<String>, subject: &str, member: &str) -> String {
 }
 
 /// Required bytes of a body answer. A missing member is a client defect, not empty bytes.
-fn answer_bytes(value: Option<Uint8Array>, subject: &str, member: &str) -> Vec<u8> {
+fn answer_bytes(value: Option<JsBytes>, subject: &str, member: &str) -> Vec<u8> {
     match value {
-        Some(bytes) => bytes.to_vec(),
+        Some(bytes) => bytes.into_vec(),
         None => panic!("client defect: {subject} names no {member}"),
     }
 }
 
 /// The declared-error data of a task answer as strict JSON text. Malformed bytes are a client defect and are never
 /// dropped.
-fn declared_error_data(bytes: Option<Uint8Array>) -> Option<JsonText> {
-    let text = match String::from_utf8(bytes?.to_vec()) {
+fn declared_error_data(bytes: Option<JsBytes>) -> Option<JsonText> {
+    let text = match String::from_utf8(bytes?.into_vec()) {
         Ok(text) => text,
         Err(err) => panic!("client defect: the error_data of a task answer is not UTF-8: {err}"),
     };
-    match JsonText::parse(&text) {
+    match JsonText::parse_owned(text) {
         Ok(parsed) => Some(parsed),
         Err(err) => panic!("client defect: the error_data of a task answer is not JSON: {err}"),
     }
@@ -1214,6 +1212,14 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
             "task answer UNHANDLED",
             "message",
         )),
+        "SEAT_NOT_STARTED" => RawTaskResult::Err(TaskError::from_built_in_code(
+            BuiltInCode::AttemptLostSeatStartFailed,
+            answer_text(ans.message, "task answer SEAT_NOT_STARTED", "message"),
+        )),
+        "NOT_STARTED" => answered_client_end(ClientEnd::BeforeBodyStart, ans.message),
+        "CHILD_PROCESS_ENDED" => answered_client_end(ClientEnd::ChildProcessEnded, ans.message),
+        "ENCODE_RAISED" => answered_client_end(ClientEnd::ResultEncodeRaised, ans.message),
+        "CLIENT_DEFECT" => answered_client_end(ClientEnd::ClientDefect, ans.message),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1222,14 +1228,38 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(JsBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => RawTaskResult::Err(end.into_task_error()),
-                Err(refused) => task_unhandled(&refused),
+                Err(refused) => task_client_end(ClientEnd::ClientDefect, &refused),
             }
         }
-        other => task_unhandled(&format!("unknown task answer kind {other:?}")),
+        other => task_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown task answer kind {other:?}"),
+        ),
+    }
+}
+
+/// The end of a task answer of the client end `end`, whose cause is `message`.
+fn answered_client_end(end: ClientEnd, message: Option<String>) -> RawTaskResult {
+    task_client_end(
+        end,
+        &answer_text(message, "task answer of a client end", "message"),
+    )
+}
+
+/// The end of a task attempt that the client gives as `end`, with `message`.
+fn task_client_end(end: ClientEnd, message: &str) -> RawTaskResult {
+    RawTaskResult::Err(TaskError::of_client_end(end, message))
+}
+
+/// The end of a database step that the client gives as `end`, with `message`.
+fn step_client_end(end: ClientEnd, message: &str) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::ClientEnd {
+        end,
+        message: message.to_owned(),
     }
 }
 
@@ -1243,7 +1273,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 "error_code",
             ),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(JsBytes::into_vec),
         }),
         "UNHANDLED" => stand_in_unhandled(&answer_text(
             ans.message,
@@ -1258,7 +1288,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(JsBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => StandInResult::Failed(StandInFailure {
@@ -1266,12 +1296,33 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                     error_message: Some(end.message()),
                     error_data: end.error_data(),
                 }),
-                Err(refused) => stand_in_unhandled(&refused),
+                Err(refused) => stand_in_client_end(ClientEnd::ClientDefect, &refused),
             }
         }
+        "ENCODE_RAISED" => stand_in_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &answer_text(ans.message, "stand-in answer ENCODE_RAISED", "message"),
+        ),
+        "CLIENT_DEFECT" => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &answer_text(ans.message, "stand-in answer CLIENT_DEFECT", "message"),
+        ),
         "STOP_REQUESTED" => StandInResult::StopRequested,
-        other => stand_in_unhandled(&format!("unknown stand-in answer kind {other:?}")),
+        other => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown stand-in answer kind {other:?}"),
+        ),
     }
+}
+
+/// The end of a stand-in attempt that the client gives as `end`, with
+/// `message`: the code of the end, as a registered body ends. Pure.
+fn stand_in_client_end(end: ClientEnd, message: &str) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: end.code().as_str().to_owned(),
+        error_message: Some(message.to_owned()),
+        error_data: None,
+    })
 }
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
@@ -1288,13 +1339,21 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 "error_code",
             ),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(JsBytes::into_vec),
         }),
         "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(answer_text(
             ans.message,
             "database step answer UNHANDLED",
             "message",
         ))),
+        "ENCODE_RAISED" => Err(step_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &answer_text(ans.message, "database step answer ENCODE_RAISED", "message"),
+        )),
+        "CLIENT_DEFECT" => Err(step_client_end(
+            ClientEnd::ClientDefect,
+            &answer_text(ans.message, "database step answer CLIENT_DEFECT", "message"),
+        )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1303,7 +1362,7 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(JsBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => Err(DatabaseStepBodyError::Declared {
@@ -1311,17 +1370,18 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                     error_message: Some(end.message()),
                     error_data: end.error_data(),
                 }),
-                Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+                Err(refused) => Err(step_client_end(ClientEnd::ClientDefect, &refused)),
             }
         }
-        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+        "STOP_REQUESTED" => Err(step_client_end(
+            ClientEnd::ClientDefect,
             "a database step body returned StopRequested: only the body of a task attempt can \
-             stop at a stop request"
-                .to_owned(),
+             stop at a stop request",
         )),
-        other => Err(DatabaseStepBodyError::Unhandled(format!(
-            "unknown database step answer kind {other:?}"
-        ))),
+        other => Err(step_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown database step answer kind {other:?}"),
+        )),
     }
 }
 
@@ -1379,7 +1439,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
         "FAILED" => HostBodyEnd::Returned(DurableBodyResult::Failed {
             error_code: answer_text(ans.error_code, "durable answer FAILED", "error_code"),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(JsBytes::into_vec),
         }),
         "OUTPUT_ABOVE_STORED_MAXIMUM" => {
             HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
@@ -1417,7 +1477,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(JsBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
@@ -1587,13 +1647,118 @@ mod tests {
         );
     }
 
+    /// The code of the end of a task answer. Pure.
+    fn code_of(end: &RawTaskResult) -> Option<BuiltInCode> {
+        match end {
+            RawTaskResult::Err(error) => error.error_code.as_built_in_code(),
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+                None
+            }
+        }
+    }
+
+    /// Each answer kind of a client end gives its own code, and an answer of a
+    /// kind that the bridge does not know is a defect of the client. Before,
+    /// each of them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_task_answer_gives_its_own_code() {
+        for (kind, code) in [
+            ("NOT_STARTED", BuiltInCode::AttemptLostBeforeBodyStart),
+            (
+                "CHILD_PROCESS_ENDED",
+                BuiltInCode::AttemptLostAsChildProcessEnded,
+            ),
+            ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
+            ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
+        ] {
+            let mut answer = task_answer(kind);
+            answer.message = Some("why".to_owned());
+            assert_eq!(
+                code_of(&decode_raw_task_answer(answer)),
+                Some(code),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            code_of(&decode_raw_task_answer(task_answer("NOT_A_KIND"))),
+            Some(BuiltInCode::AttemptLostClientDefect)
+        );
+    }
+
+    /// A stand-in of the test runtime ends as the registered body does: each
+    /// client end gives its own code, and an outcome end that does not read or
+    /// a kind that the bridge does not know is a defect of the client. Before,
+    /// each of them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_stand_in_answer_gives_its_own_code() {
+        let code_of = |result: StandInResult| match result {
+            StandInResult::Failed(failure) => failure.error_code,
+            StandInResult::Completed(_) | StandInResult::StopRequested => String::new(),
+        };
+        for (kind, code) in [
+            ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
+            ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
+            ("NOT_A_KIND", BuiltInCode::AttemptLostClientDefect),
+            (
+                "FAILED_OUTCOME_RETURNED",
+                BuiltInCode::AttemptLostClientDefect,
+            ),
+        ] {
+            let mut answer = task_answer(kind);
+            answer.message = Some("why".to_owned());
+            assert_eq!(
+                code_of(decode_stand_in_answer(answer)),
+                code.as_str(),
+                "{kind}"
+            );
+        }
+        let mut raised = task_answer("ENCODE_RAISED");
+        raised.message = Some("the encode of the returned value threw TypeError: x".to_owned());
+        let StandInResult::Failed(failure) = decode_stand_in_answer(raised) else {
+            panic!("a raised encode is a failure");
+        };
+        assert_eq!(
+            failure.error_message.as_deref(),
+            Some("the encode of the returned value threw TypeError: x")
+        );
+    }
+
+    /// A call of a body that never reached JavaScript ran no body; one whose
+    /// environment ended may have ended a body that ran; every other failure of
+    /// the call is a defect of the package or the bridge.
+    #[test]
+    fn a_body_call_with_no_answer_ends_by_its_cause() {
+        use crate::call::callback::{CallbackFailure, NotRunCause};
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::NotRun {
+                cause: NotRunCause::QueueFull,
+            }),
+            ClientEnd::BeforeBodyStart
+        );
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::NotRun {
+                cause: NotRunCause::EnvClosing,
+            }),
+            ClientEnd::ChildProcessEnded
+        );
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::Panicked {
+                cause: "the read broke".to_owned(),
+            }),
+            ClientEnd::ClientDefect
+        );
+    }
+
     #[test]
     fn a_database_step_that_returns_a_stop_is_told_that_no_stop_request_reaches_it() {
         match decode_db_step_answer(task_answer("STOP_REQUESTED")) {
-            Err(DatabaseStepBodyError::Unhandled(text)) => {
-                assert!(text.contains("returned StopRequested"), "{text}");
+            Err(DatabaseStepBodyError::ClientEnd {
+                end: ClientEnd::ClientDefect,
+                message,
+            }) => {
+                assert!(message.contains("returned StopRequested"), "{message}");
             }
-            other => panic!("the step does not fail as unhandled: {other:?}"),
+            other => panic!("the step does not end as a client defect: {other:?}"),
         }
     }
 
@@ -1602,7 +1767,7 @@ mod tests {
     fn a_task_declared_error_answer_with_malformed_data_is_a_defect() {
         let mut answer = task_answer("DECLARED_ERROR");
         answer.error_code = Some("DECLARED".to_owned());
-        answer.error_data = Some(Uint8Array::new(b"{not json".to_vec()));
+        answer.error_data = Some(JsBytes::of(b"{not json"));
         let _ = decode_raw_task_answer(answer);
     }
 
@@ -1640,5 +1805,104 @@ mod tests {
     #[should_panic(expected = "durable answer FAILED names no error_code")]
     fn a_durable_failed_answer_without_error_code_is_a_defect() {
         let _ = decode_durable_answer(durable_answer("FAILED"));
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn declared_error_data_makes_no_large_copy() {
+        let mut json = String::with_capacity(66_000);
+        json.push('"');
+        for _ in 0..65_536 {
+            json.push('a');
+        }
+        json.push('"');
+        let input = JsBytes::of(json.as_bytes());
+        let (parsed, counts) =
+            crate::efficiency_alloc::measure_allocs(|| declared_error_data(Some(input)));
+        assert!(parsed.is_some());
+        assert!(
+            counts.large_allocs <= 1,
+            "declared_error_data: expected <= 1 large (>=64 KiB) allocation, observed {} ({} total allocs, {} bytes)",
+            counts.large_allocs, counts.allocs, counts.bytes
+        );
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn task_fn_execute_moves_its_input_into_the_uint8_array() {
+        use std::sync::Mutex;
+
+        struct CapturingTask {
+            captured: Mutex<Option<Uint8Array>>,
+        }
+
+        impl AsyncTaskFn for CapturingTask {
+            fn execute(
+                &self,
+                args: Vec<u8>,
+            ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+                Box::pin(async move {
+                    *self.captured.lock().expect("lock") = Some(Uint8Array::new(args));
+                    RawTaskResult::StopRequested
+                })
+            }
+        }
+
+        impl BlockingTaskFn for CapturingTask {
+            fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+                *self.captured.lock().expect("lock") = Some(Uint8Array::new(args));
+                RawTaskResult::StopRequested
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+
+        let async_input = vec![b'a'; 65_536];
+        let async_ptr = async_input.as_ptr();
+        let async_task = CapturingTask {
+            captured: Mutex::new(None),
+        };
+        let async_dyn: &dyn AsyncTaskFn = &async_task;
+        let (async_res, async_counts) =
+            crate::efficiency_alloc::measure_allocs(|| rt.block_on(async_dyn.execute(async_input)));
+        assert!(matches!(async_res, RawTaskResult::StopRequested));
+        let captured_async = async_task
+            .captured
+            .lock()
+            .expect("lock")
+            .take()
+            .expect("captured async input");
+        assert_eq!(captured_async.as_ptr(), async_ptr);
+        assert_eq!(captured_async.len(), 65_536);
+        assert_eq!(
+            async_counts.large_allocs, 0,
+            "AsyncTaskFn::execute: expected 0 large (>=64 KiB) copies moving input to Uint8Array, observed {} ({} total allocs, {} bytes)",
+            async_counts.large_allocs, async_counts.allocs, async_counts.bytes
+        );
+
+        let blocking_input = vec![b'b'; 65_536];
+        let blocking_ptr = blocking_input.as_ptr();
+        let blocking_task = CapturingTask {
+            captured: Mutex::new(None),
+        };
+        let blocking_dyn: &dyn BlockingTaskFn = &blocking_task;
+        let (blocking_res, blocking_counts) =
+            crate::efficiency_alloc::measure_allocs(|| blocking_dyn.execute(blocking_input));
+        assert!(matches!(blocking_res, RawTaskResult::StopRequested));
+        let captured_blocking = blocking_task
+            .captured
+            .lock()
+            .expect("lock")
+            .take()
+            .expect("captured blocking input");
+        assert_eq!(captured_blocking.as_ptr(), blocking_ptr);
+        assert_eq!(captured_blocking.len(), 65_536);
+        assert_eq!(
+            blocking_counts.large_allocs, 0,
+            "BlockingTaskFn::execute: expected 0 large (>=64 KiB) copies moving input to Uint8Array, observed {} ({} total allocs, {} bytes)",
+            blocking_counts.large_allocs, blocking_counts.allocs, blocking_counts.bytes
+        );
     }
 }

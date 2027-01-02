@@ -47,6 +47,9 @@ class LookedAtLedger:
     def mark_looked_at(self, outcome: object) -> None:
         _ = self._open.pop(id(outcome), None)
 
+    def has_open(self) -> bool:
+        return bool(self._open)
+
     def not_looked_at(self) -> tuple[OpenFailedOutcome, ...]:
         return tuple(self._open.values())
 
@@ -354,9 +357,10 @@ def track_if_failed[O](value: O, call: str) -> O:
             _ = track_if_failed(member, call)
         # SAFETY: `value` is the argument itself (narrowed by `isinstance(value, tuple)`); its static type is `O`.
         return typing_cast('O', value)
-    inner = getattr(value, 'answer', None)
-    if inner is not None and type(value).__name__ in _FIRST_ANSWERS:
-        _ = track_if_failed(inner, call)
+    if type(value).__name__ in _FIRST_ANSWERS:
+        inner = getattr(value, 'answer', None)
+        if inner is not None:
+            _ = track_if_failed(inner, call)
     return value
 
 
@@ -370,9 +374,10 @@ def discard_outcome(value: object) -> None:
         for member in typing_cast('tuple[object, ...]', value):
             discard_outcome(member)
         return
-    inner = getattr(value, 'answer', None)
-    if inner is not None and type(value).__name__ in _FIRST_ANSWERS:
-        discard_outcome(inner)
+    if type(value).__name__ in _FIRST_ANSWERS:
+        inner = getattr(value, 'answer', None)
+        if inner is not None:
+            discard_outcome(inner)
 
 
 _FIRST_ANSWERS: Final[frozenset[str]] = frozenset({'First', 'FirstOfList'})
@@ -473,17 +478,18 @@ def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
     outcome. The first one of each kind is named. A returned failed outcome, and a declared error that the body returns
     in an `Err`, count as looked at (they are the answer of the body). The core gives the end codes
     (`UNHANDLED_MAYBE_OUTCOME`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) and their messages."""
-    answers = _answers_of_the_body(returned)
-    open_outcomes = [
-        entry for entry in ledger.not_looked_at() if all(entry.outcome is not answer for answer in answers)
-    ]
-    open_maybes = [entry for entry in open_outcomes if is_maybe_outcome(entry.outcome)]
-    if open_maybes:
-        first_maybe = open_maybes[0]
-        return UnhandledMaybeOutcome(call=first_maybe.call, outcome_type=type(first_maybe.outcome).__name__)
-    if open_outcomes:
-        first = open_outcomes[0]
-        return UnhandledFailedOutcome(call=first.call, outcome_type=type(first.outcome).__name__)
+    if ledger.has_open():
+        answers = _answers_of_the_body(returned)
+        open_outcomes = [
+            entry for entry in ledger.not_looked_at() if all(entry.outcome is not answer for answer in answers)
+        ]
+        open_maybes = [entry for entry in open_outcomes if is_maybe_outcome(entry.outcome)]
+        if open_maybes:
+            first_maybe = open_maybes[0]
+            return UnhandledMaybeOutcome(call=first_maybe.call, outcome_type=type(first_maybe.outcome).__name__)
+        if open_outcomes:
+            first = open_outcomes[0]
+            return UnhandledFailedOutcome(call=first.call, outcome_type=type(first.outcome).__name__)
     if is_failed_outcome(returned):
         return FailedOutcomeReturned(
             call=ledger.call_of(returned) or type(returned).__name__,

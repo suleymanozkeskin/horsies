@@ -24,21 +24,25 @@ use super::task_support::{
     end_row, entry_state, key_rows, limited_item, place_holder, register_built_in_codes, sent,
     take_entry, KeyRows,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
     apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
 };
-use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
-use crate::broker::task_run_cancel::test_cancels::cancel_of;
-use crate::broker::task_run_cancel::{
+use perennial_core_store::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
-use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendDeadline};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::DeadlineScope;
-use crate::db::IsolationLevel;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::broker::terminalization::{
+    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The largest batch of one pass in these races.
 const PASS_BATCH: i32 = 64;
@@ -121,7 +125,7 @@ fn completed(fx: &TaskSendFixture, fence: AttemptFence) -> EndTaskRunItem {
 #[tokio::test]
 async fn a_batch_that_ends_a_holder_and_a_waiter_gives_the_place_to_a_run_that_still_waits() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     register_built_in_codes(&observer).await;
     let (holder, _holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     let (first, _waits) = sent(&fx, &limited_item(&fx, "first")).await;
@@ -180,7 +184,7 @@ async fn end_batch(fx: &TaskSendFixture, items: &[EndTaskRunItem]) {
 #[tokio::test]
 async fn an_arrival_that_waits_for_a_held_end_joins_the_line_behind_the_promoted_waiter() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, waiter) = holder_and_waiter(&fx, &observer, true).await;
     let waiter = waiter.expect("a waiter");
     let (arrived, waits) =
@@ -210,7 +214,7 @@ async fn an_arrival_that_waits_for_a_held_end_joins_the_line_behind_the_promoted
 async fn a_cancel_of_a_waiter_that_waits_for_a_held_end_cancels_the_promoted_run_and_frees_the_key()
 {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, waiter) = holder_and_waiter(&fx, &observer, true).await;
     let waiter = waiter.expect("a waiter");
     let cancel = cancel_of(
@@ -246,7 +250,7 @@ async fn a_cancel_of_a_waiter_that_waits_for_a_held_end_cancels_the_promoted_run
 #[tokio::test]
 async fn an_arrival_that_waits_for_a_held_end_of_the_only_holder_takes_the_freed_place() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, _no_waiter) = holder_and_waiter(&fx, &observer, false).await;
     let (arrived, holds) =
         beside_a_held_end(&fx, &observer, &completed(&fx, holder), arrival(&fx)).await;
@@ -269,7 +273,7 @@ async fn an_arrival_that_waits_for_a_held_end_of_the_only_holder_takes_the_freed
 async fn a_deadline_pass_that_waits_for_a_held_reaper_end_expires_the_promoted_waiter_and_frees_the_key(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     assert!(
         matches!(holds, SendLimitDisposition::HoldsPlace { .. }),
@@ -296,7 +300,7 @@ async fn a_deadline_pass_that_waits_for_a_held_reaper_end_expires_the_promoted_w
         run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
     )
@@ -322,7 +326,7 @@ async fn a_deadline_pass_that_waits_for_a_held_reaper_end_expires_the_promoted_w
 async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting_for_a_held_key_lock(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (holder, holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     assert!(
         matches!(holds, SendLimitDisposition::HoldsPlace { .. }),
@@ -365,7 +369,7 @@ async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting
         run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
     )

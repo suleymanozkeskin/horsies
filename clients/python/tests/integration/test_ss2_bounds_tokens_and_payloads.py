@@ -146,7 +146,7 @@ def _text(attempt: perennial.Attempt, value: str) -> perennial.TaskResult[int]:
 
 
 STORED_VALUE_LIMIT_BYTES = 8 * 1024 * 1024
-"""`Cluster.stored_value_limit_bytes`: 8,388,608 by default (stub of `Cluster`)."""
+"""`Cluster.stored_value_limit`: 8,388,608 by default (stub of `Cluster`)."""
 
 
 @pytest.mark.integration

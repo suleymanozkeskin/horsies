@@ -1,4 +1,4 @@
-"""Worker application for Tier 2 Fault Row L19 (``schedule-slot-once/clock``).
+"""Worker application for Tier 2 Fault Row L19 (``SC3/clock``).
 
 Defines two distinct 5-second interval schedules that target the L19 echo tasks. The
 redesigned worker owns the scheduler: starting this app as ``worker-l19`` both registers

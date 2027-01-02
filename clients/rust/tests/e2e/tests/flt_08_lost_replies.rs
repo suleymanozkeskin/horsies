@@ -12,6 +12,7 @@ use perennial::{
 };
 use perennial_e2e::harness::Scenario;
 use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::ledger;
 use perennial_e2e::programs::lost_replies::{self as program, Done, Label, NUDGE};
 
 const IDLE_STEPS: u32 = 2_000;
@@ -69,11 +70,6 @@ impl AnyWorkflow {
             AnyWorkflow::Graph(run) => invariants::read_text(app, run).await,
         }
     }
-}
-
-fn set_database_url(url: &str) {
-    // SAFETY: the scenario holds the serial guard, so no other test sets or reads this variable now.
-    unsafe { std::env::set_var("DATABASE_URL", url) };
 }
 
 fn label(text: &str) -> Label {
@@ -157,7 +153,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
         .expect("the scenario starts");
     let url = scenario.url.clone();
     let width = url.clone();
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
         TestSettings::new(width),
@@ -235,6 +231,9 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 other => panic!("a repaired keyed start: {other:?}"),
             };
             // The same keyed start made later is another call: it names the run of the earlier one.
+            // Every call of a name has an arm of its own, so a call that lost no reply leaves an arm, and the end of
+            // the runtime reports it.
+            rt.lose_next_reply(CallName::Start);
             match start_keyed().await {
                 KeyedStartOutcome::AlreadyStarted(later) => {
                     assert_eq!(later.run, started_keyed.run)
@@ -291,6 +290,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 other => panic!("second signal: {other:?}"),
             };
             assert_eq!(&second_signal.run_id, collector.id());
+            rt.lose_next_reply(CallName::Signal);
             let repeated = match app
                 .signal(
                     &collector,
@@ -389,7 +389,7 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
         TestSettings::new(url.clone()),
@@ -572,7 +572,7 @@ async fn flt_08_repro_a_reply_lost_until_give_up_gives_the_maybe_outcome() {
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
         TestSettings::new(url.clone()).give_up_after(Duration::from_secs(2)),
@@ -609,7 +609,7 @@ async fn repro_stored_text(case: ParseCase) {
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
         TestSettings::new(url.clone()),
@@ -691,7 +691,7 @@ async fn flt_08_the_same_schedule_create_after_a_lost_reply_finds_the_schedule_o
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let hourly = || {
         Schedule::new(
             "lost_create",

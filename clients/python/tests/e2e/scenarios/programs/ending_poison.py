@@ -91,7 +91,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Done(label=value.input.label))
 
     @perennial.durable_function(
-        'ver02_ending_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'ver02_ending_poison', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         end_hooks=(perennial.EndHook.task(hook),), signals=(EndingNote,),
     )
     async def poison(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:

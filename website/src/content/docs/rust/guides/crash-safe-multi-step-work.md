@@ -9,8 +9,8 @@ tags: [rust, guide, durable function, DurableFunction, WorkflowContext, RunStop,
 
 A durable function records every call that it makes on `WorkflowContext`. When the process that drives the wake-up
 dies, a new wake-up replays the body from the record: each recorded call gives the answer that it gave before, and
-the body goes on from the first call that has no answer yet. Put each side effect in a task step, because a task
-attempt can run again after a crash.
+the body goes on from the first call that has no answer yet. Put each side effect in a task step: a task
+attempt runs again after a crash when the retry policy of the task names the code of that loss.
 
 ## Define the Steps and the Flow
 
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use perennial::{
     Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, PerennialError, NoError,
-    RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
+    PROCESS_LOSS_CODES, Retry, RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,7 @@ impl Task for ChargeCard {
 
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .retry(Retry::fixed(3, Duration::from_secs(1)).on_built_in(PROCESS_LOSS_CODES))
     }
 
     async fn run(attempt: Attempt, input: Order) -> Result<Receipt, AttemptStop<PaymentError>> {
@@ -74,6 +75,7 @@ impl Task for EmailReceipt {
 
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .retry(Retry::fixed(3, Duration::from_secs(1)).on_built_in(PROCESS_LOSS_CODES))
     }
 
     async fn run(_attempt: Attempt, _input: Receipt) -> Result<(), AttemptStop<NoError>> {
@@ -109,7 +111,7 @@ impl DurableFunction for Checkout {
 ```
 
 - The impl of a durable function carries `#[perennial::workflow]`, which is required. It scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O. Do the side effects in tasks.
-- A body returns `Result<T, RunStop<E>>`. `Err(error.into())` ends the run with the declared error. `Err(failure.into())` ends it failed with a step that did not complete as its cause. `?` works on a step with no declared error; a step with a declared error must be matched or converted to the error of the run.
+- A body returns `Result<T, RunStop<E>>`. `Err(error.into())` ends the run with the declared error. `Err(failure.into())` ends it failed with a step that did not complete as its cause. `?` works on a step with no declared error, and on a step whose declared error is the error of the run; a step with another declared error must be matched or converted to the error of the run.
 - `ctx.sleep(until).await` suspends with no worker seat. A durable function has no cancel grace; cleanup time belongs on the tasks that do the work.
 - A replay that differs from the record quarantines the run. Declare a `Patch::new("name")` and branch on `ctx.patch_applies(PATCH).await` for a small change of a deployed body. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
@@ -137,8 +139,10 @@ pub async fn start_checkout(app: &Client, order: Order) -> String {
 ```
 
 An outside system with its own idempotency key must use a stable key of the effect. `attempt.operation_key()` is the
-same in every attempt of the run and in every rerun of it: pass it to the outside system as its key. A task attempt may run again after a
-lost process, a lost claim or a retry policy; the key makes the repeated call safe there.
+same in every attempt of the run and in every rerun of it: pass it to the outside system as its key. A task attempt runs again after a
+lost process or a lost claim only when its retry policy names the code of that loss, as the two tasks above do with
+`PROCESS_LOSS_CODES`. With no `retry`, a task has at most one attempt. `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in
+`PROCESS_LOSS_CODES`: its body has normally run to its end. The key makes the repeated call safe there.
 
 ## Test the Failure Paths
 

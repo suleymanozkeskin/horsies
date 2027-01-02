@@ -31,21 +31,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
-use crate::core::codec::JsonText;
-use crate::core::task::lineage::{AttemptOrigin, RerunEpoch};
-use crate::core::task::{
-    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
-    RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
-};
-use crate::events::AttemptNumber;
-use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
-use crate::refusal::RunId;
-use crate::worker::executor::child_host::{
+use perennial_core_durable::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use perennial_core_durable::host::running_body::run_work::{
     run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
 };
-use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use perennial_core_durable::host::{
+    current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture,
+};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::codec::JsonText;
+use perennial_core_model::core::task::lineage::{AttemptOrigin, RerunEpoch};
+use perennial_core_model::core::task::{
+    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, ClientEnd, FencingToken,
+    RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
+};
+use perennial_core_model::events::AttemptNumber;
+use perennial_core_model::refusal::RunId;
 
 /// What a stand-in body sees of its attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,13 +242,12 @@ struct OverridableAsyncTask {
 }
 
 impl AsyncTaskFn for OverridableAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
             return self.registered.execute(args);
         };
-        let input = args.to_vec();
         Box::pin(async move {
-            let (handle, view) = attempt_in_scope(&self.task_name, input);
+            let (handle, view) = attempt_in_scope(&self.task_name, args);
             match stand_in {
                 TaskStandIn::Async(body) => raw_result_of(body(handle, view).await),
                 TaskStandIn::Blocking(body) => on_another_thread(body, handle, view).await,
@@ -265,11 +266,11 @@ struct OverridableBlockingTask {
 }
 
 impl BlockingTaskFn for OverridableBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
             return self.registered.execute(args);
         };
-        let (handle, view) = attempt_in_scope(&self.task_name, args.to_vec());
+        let (handle, view) = attempt_in_scope(&self.task_name, args);
         raw_result_of(match stand_in {
             TaskStandIn::Blocking(body) => body(handle, view),
             TaskStandIn::Async(body) => self.runtime.block_on(body(handle, view)),
@@ -299,8 +300,9 @@ async fn on_another_thread(
     match thread.await.map_err(tokio::task::JoinError::try_into_panic) {
         Ok(result) => raw_result_of(result),
         Err(Ok(panic)) => std::panic::resume_unwind(panic),
-        Err(Err(not_run)) => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
+        // A blocking thread is never cancelled once it runs: the runtime ended before it began.
+        Err(Err(not_run)) => RawTaskResult::Err(TaskError::of_client_end(
+            ClientEnd::BeforeBodyStart,
             format!("the thread of a blocking stand-in ended with no result: {not_run}"),
         )),
     }
@@ -441,7 +443,13 @@ impl DatabaseStepBody for OverridableDatabaseStep {
                     "the app registers no body for the database step `{}`",
                     self.task_name
                 );
-                Box::pin(async move { Err(DatabaseStepBodyError::Unhandled(message)) })
+                // The worker serves only a step that the app registered: no body ran.
+                Box::pin(async move {
+                    Err(DatabaseStepBodyError::ClientEnd {
+                        end: ClientEnd::ClientDefect,
+                        message,
+                    })
+                })
             }
         }
     }

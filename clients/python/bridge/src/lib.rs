@@ -18,6 +18,9 @@
 //!   `attempt`, `durable_context`, `test_runtime`).
 //! - Child processes serve through `serve_child_blocking` (`child`) and Linux
 //!   preload parents speak the preload frame protocol (`frames`).
+//! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
+//!   lint `clippy::undocumented_unsafe_blocks` of the workspace (`Cargo.toml`
+//!   at the root) refuses one without it.
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
@@ -32,11 +35,15 @@ mod child;
 mod client;
 mod defect;
 mod durable_context;
+#[cfg(test)]
+mod efficiency_counts;
 mod encode;
 mod errors;
 mod frames;
+mod known_tasks;
 mod logging;
 mod loop_occupant;
+mod loop_turns;
 mod parse_config;
 mod parse_definitions;
 mod process_core;
@@ -45,6 +52,7 @@ mod run_tasks;
 mod shared_object;
 mod stop_waits;
 mod test_runtime;
+mod thread_state;
 mod value_codec;
 mod web_handler;
 
@@ -57,6 +65,11 @@ use crate::process_core::{CoreStatus, PanicRule};
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Thread-local counting allocator for the exact count tests.
+#[cfg(all(test, not(target_env = "musl")))]
+#[global_allocator]
+static TEST_ALLOCATOR: efficiency_counts::CountingAllocator = efficiency_counts::CountingAllocator;
 
 /// Current state of the core in this process (`not_started`, `running`,
 /// `stopped`, or `inherited`). Starts nothing.
@@ -107,7 +120,11 @@ fn baseline_sql_files() -> Vec<(&'static str, &'static str)> {
     perennial_core::BASELINE_SQL_FILE_TEXTS.to_vec()
 }
 
-#[pymodule]
+/// The module relies on the GIL: it reads the fields of a Python object in several steps, and it
+/// takes that no fork comes in the middle of a call. With no `gil_used` PyO3 tells a free-threaded
+/// interpreter that the module needs no GIL. With it, such an interpreter turns the GIL on at the
+/// import and gives a `RuntimeWarning`.
+#[pymodule(gil_used = true)]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     defect::add_defect(module)?;
     errors::add_errors(module)?;
@@ -137,11 +154,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(baseline_sql_files, module)?)?;
     module.add_function(wrap_pyfunction!(client::check_definitions, module)?)?;
     module.add_function(wrap_pyfunction!(client::check_exit_code_of_listed, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        client::check_exit_code_of_not_run,
-        module
-    )?)?;
     module.add_function(wrap_pyfunction!(client::check_exit_code_named, module)?)?;
+    module.add_function(wrap_pyfunction!(client::worker_exit_code_named, module)?)?;
     module.add_function(wrap_pyfunction!(
         client::render_static_check_report,
         module
@@ -149,7 +163,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(client::render_live_check_report, module)?)?;
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
     module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
+    module.add_function(wrap_pyfunction!(known_tasks::know_asyncio_task, module)?)?;
     module.add_function(wrap_pyfunction!(loop_occupant::loop_occupant, module)?)?;
+    module.add_function(wrap_pyfunction!(loop_turns::later_loop_turn, module)?)?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;
 
     Ok(())

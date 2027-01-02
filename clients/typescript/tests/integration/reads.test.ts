@@ -11,6 +11,7 @@ import {
   Duration,
   DurableRunRef,
   GraphRunRef,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -59,7 +60,7 @@ const flow = defineDurableFunction({
   input: h.object({ n: h.int() }),
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   published: [Progress],
   otherTargets: [worker],
 });
@@ -76,7 +77,7 @@ const fan = defineGraph({
   input: h.object({ n: h.int() }),
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const fanBody = implement(fan, {

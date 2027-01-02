@@ -56,6 +56,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   type WorkflowResult,
 } from "perennial-engine";
 
@@ -71,7 +72,7 @@ export const review = defineDurableFunction({
   output: h.int(),
   errors: [Negative],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -89,7 +90,7 @@ export const pipeline = defineGraph({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -114,7 +115,7 @@ export const report = defineDurableFunction({
   input: h.object({ values: h.array(h.int()) }),
   output: h.object({ total: h.int(), failures: h.array(h.string()) }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   retention: Retention.days(1),
 });
 
@@ -214,6 +215,8 @@ The value -3 ends the chain badly. The task `double` gives -6. The child `review
 - A graph child gives `COMPLETED` or `NOT_COMPLETED`. The reasons of a graph child include `END_JOIN_NOT_MET`.
 
 A node that reads the value of the child must wait for it, as for a task node (see [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/#values-and-outcomes)).
+
+A child node takes no key. To allow one open run per entity, give the child a run limit per key: `runLimit: RunLimit("per_basket", { initialMaxOpen: 1, whenFull: "WAIT" }).perKey({ field: "basketId" })`. The limit counts every open run of the definition: children of each graph, starts and schedule fires. With the wait form the node waits in line, and the child needs a finite deadline. With `"REFUSE"` the node ends failed with `RUN_LIMIT_FULL`, and a join that accepts an ended node (`node.ended()`) goes on. To join the run that is open and take its result, make the node a small durable function that starts the work with a key (`ctx.startKeyed`, then `ctx.wait(ChangeOf.end(run), { until })`) and waits for its end.
 
 ## A Child in a Durable Function
 
