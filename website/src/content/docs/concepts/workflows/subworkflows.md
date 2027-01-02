@@ -384,6 +384,8 @@ A signal goes only to the run that it names. A parent forwards a signal to its o
 
 A graph child adds one outcome to a node: `NotCompleted(EndJoinNotMet)`, for a child graph whose end rule did not hold.
 
+A child node takes no key. To allow one open run per entity, give the child a run limit per key: `run_limit=RunLimit('per_basket', initial_max_open=1, when_full=WhenFull.WAIT).per_key(field='basket_id')`. The limit counts every open run of the definition: children of each graph, starts and schedule fires. With the wait form the node waits in line, and the child needs a finite deadline. With `WhenFull.REFUSE` the node ends failed with `RUN_LIMIT_FULL`, and a join that accepts an ended node (`node.ended()`) goes on. To join the run that is open and take its result, make the node a small durable function that starts the work with a key (`ctx.start_keyed`, then `ctx.wait(ChangeOf.end(run), until=...)`) and waits for its end.
+
 ## How a Child Ends
 
 The type of the answer follows the form of the child:

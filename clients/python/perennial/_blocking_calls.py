@@ -448,8 +448,8 @@ class _BlockingTransactionCalls:
 class NoWaitApp:
 
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
-    `Perennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The
-    bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
+    `Perennial` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The app
+    repeats a lost write within its `give_up_after`. A call of `attempt.app` is one try, and it commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
 
 

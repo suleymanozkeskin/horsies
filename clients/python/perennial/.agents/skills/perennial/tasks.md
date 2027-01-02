@@ -65,6 +65,7 @@ Rules of a definition:
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   `perennial check` prints every default that a definition uses.
+- A task has no end hook. For work that follows each end of a task, see "End hooks" in `workflows.md`.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
   enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
@@ -289,6 +290,12 @@ async def send_charge_once(app: AsyncPerennial, order_id: str) -> str:
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent(run)`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(task, 'key-text')`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once(f'invite-{id}-{round}', keep=length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once(key, keep=timedelta(0))`. Each end of the run frees the key, also a completed one.
+- `app.rerun(run, reason=...)` makes a new run of a failed one, also inside the window. The key still names the first run.
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `timedelta`, not as a `datetime` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent(run)`.
@@ -343,7 +350,7 @@ A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeSta
 
 | `reason.retry` | Repair |
 |---|---|
-| `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
+| `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. A `signal_or_start` with a `dedup_key` takes only the same call again: `app.repeat` does not take its maybe (a type error). |
 | `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `AlreadyInTargetState`). `app.repeat` does not take it. |
 | `RECONCILE_BY_IDS` | `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it: retention removed the record of the first call, so no call can tell whether it committed. Read the runs that `reason.run_ids` names (empty for a command that names no run; read the state of its target). |
@@ -438,7 +445,7 @@ async def send_with_the_order(app: AsyncPerennial, order_id: str) -> None:
 
 - `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. After each `Not...` outcome of a call, also an `InvalidCall`, the transaction can only roll back. To go on, set a savepoint before the call and roll back to it. `CallerTransactionFailed`: a statement on your connection failed, or the transaction was already aborted. `reason.cause` and `reason.detail` say why. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (the driver gave no SQLSTATE). Roll back, and run the whole transaction again when the cause can clear. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
 - `tx.now.start` gives `StartedOnCommit(run)`, and `tx.now.start_batch` gives `BatchStartedOnCommit(runs)`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
-- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.held_answer(call)`. Import a type name of these calls from `perennial.sets` (`TxKeyedSendOutcome`, `HeldKeyedSendAnswer`), not from the root. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`. Its `call_id` equals `held.call.id`.
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.held_answer(call)`. Import a type name of these calls from `perennial.sets` (`TxKeyedSendOutcome`, `HeldKeyedSendAnswer`), not from the root. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`. Its `call_id` equals `held.call.id`. The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as "Keyed send" says.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
   It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 

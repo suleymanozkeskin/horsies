@@ -72,13 +72,14 @@ Rules of a definition:
 - A declared error is an enum with `#[derive(PerennialError, Serialize, Deserialize)]`.
   Each variant has `#[perennial(code = "CODE")]`, and the code is unique in the enum.
   The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes.
-  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
+  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant. The code names it, not the variant: `#[perennial(code = "PAYMENT_REFUSED")] CardDeclined` gives `PAYMENT_REFUSED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it. This matters for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content.
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days).
   Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   A length is whole microseconds.
+- A task has no end hook. For work that follows each end of a task, see "End hooks" in `workflows.md`.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound).
   Values are stored as JSON. A type that does not meet the bound does not compile.
@@ -373,6 +374,12 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadySent`), and another request gives `KeyConflict`. `AlreadySent` does not say that the run has ended: read it with `app.run_for_key(..)`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once::keep(format!("invite-{id}-{round}"), length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once::keep(key, Duration::ZERO)`. Each end of the run frees the key, also a completed one.
+- `app.rerun(&run, reason)` makes a new run of a failed one, also inside the window. The key still names the first run.
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent`.
@@ -443,7 +450,7 @@ A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeSta
 
 | `reason.retry()` | Repair |
 |---|---|
-| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
+| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. A `signal_or_start` whose signal has a dedup key takes only the same call again: `app.repeat` does not take its maybe (it does not compile). |
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
 | `RetryCondition::ReconcileByIds` | `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names (empty for a command that names no run; read the state of its target). |
@@ -471,7 +478,32 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
-- While the database does not answer, `app.repeat` gives the same `Maybe...` again: the first call may still have written the run. Call `app.repeat` again later.
+`app.repeat(maybe)` gives the outcome enum of the call with two other type parameters: the reasons of the repeat, and the reason of its maybe.
+So `answered => answered` beside `app.repeat(maybe).await` in one `match` does not compile. Give both outcomes to one generic function:
+
+```rust
+use perennial::{KeyedSendOutcome, Once, Reason, RunRef};
+
+/// The run id of a keyed send or of its repeat. `N` and `M` are the reasons, which differ between the two.
+fn run_id_of<R: RunRef, N: Reason, M: Reason>(outcome: KeyedSendOutcome<R, N, M>) -> Result<String, String> {
+    match outcome {
+        KeyedSendOutcome::Sent(sent) => Ok(sent.run.id().to_string()),
+        KeyedSendOutcome::AlreadySent(already) => Ok(already.run.id().to_string()),
+        KeyedSendOutcome::KeyConflict(conflict) => Err(format!("key names another request: {}", conflict.run.id())),
+        KeyedSendOutcome::NotSent(reason) => Err(format!("not sent: {}", reason.code())),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => Err(format!("still unknown: {}", maybe.reason.code())),
+    }
+}
+
+pub async fn send_once_and_repair(app: &Client, input: ChargeInput, key: Once) -> Result<String, String> {
+    match app.send_keyed(ChargeCard::call(input), key).await {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => run_id_of(app.repeat(maybe).await),
+        answered => run_id_of(answered),
+    }
+}
+```
+
+- While the database does not answer, `app.repeat` gives a `Maybe...` again: the first call may still have written the run. `app.repeat` does not take this second maybe (it does not compile). Keep a clone of the first maybe, or its `to_text()`, and repeat that again later.
 - `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`. `ChargeCard::parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TextOfAnotherKind`.
 - A write outcome is `#[must_use]`. A body may return the reason of a `NotSent` or the maybe of a keyed call with `Err(value.into())`: the attempt then fails with `FailedOutcomeReturned`, and the retry policy decides.
   The `Maybe` of an unkeyed call has no conversion into `AttemptStop`: it does not compile.
@@ -530,7 +562,7 @@ The transaction has no call of its own.
 Perennial never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
-Any type that implements `CallerConnection` works. Perennial does not check that such a connection has an open transaction: begin it first. Its `CallerStatementError { cause, message }` names a `DriverFailureCause`: `RefusedByDatabase { sqlstate: SqlState::parse("23505")? }`, `ConnectionLost`, or `DriverFailed` (no answer of the database). Give `ConnectionLost` for a lost connection: with `DriverFailed` for each statement, the call cannot prove that the transaction rolls back, and it panics with `PerennialDefect`.
+Any type that implements `CallerConnection` works. The trait has two methods, each with a `Send` future: `execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>` gives the rows affected, and `query(..)` with the same arguments gives `Result<Vec<Vec<Option<String>>>, CallerStatementError>`, the columns of each row as text (`None` for NULL). Perennial does not check that such a connection has an open transaction: begin it first. Its `CallerStatementError { cause, message }` names a `DriverFailureCause`: `RefusedByDatabase { sqlstate: SqlState::parse("23505")? }`, `ConnectionLost`, or `DriverFailed` (no answer of the database). Give `ConnectionLost` for a lost connection: with `DriverFailed` for each statement, the call cannot prove that the transaction rolls back, and it panics with `PerennialDefect`.
 
 ```rust
 use perennial::{Client, Reason};
@@ -567,10 +599,10 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A failed call leaves the caller transaction able only to roll back, also an `InvalidCall`. To go on, set a savepoint before the call and roll back to it. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
   A failed statement gives `CallerTransactionFailed` with its cause. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (`DriverFailureCause::DriverFailed`: no answer of the database; `detail` has the text of the driver).
-- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`. The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as "Keyed send" says.
   `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
-  Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
+  Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). It gives an `OutboxInstallOutcome`: `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 
 ## The blocking client

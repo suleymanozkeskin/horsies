@@ -268,6 +268,13 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `ALREADY_SENT`. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the start bound as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT`. `Once.forever(key)` never frees the key.
 
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`ALREADY_SENT`), and another request gives `KEY_CONFLICT`. `ALREADY_SENT` does not say that the run has ended: read it with `app.runForKey(task, "key-text")`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: ``Once(`invite-${id}-${round}`, { keep: length })``. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once(key, { keep: Duration.seconds(0) })`. Each end of the run frees the key, also a completed one.
+- `app.rerun(run, { reason })` makes a new run of a failed one, also inside the window. The key still names the first run.
+
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
 ## Run Limits
