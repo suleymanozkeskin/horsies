@@ -5,7 +5,9 @@ from __future__ import annotations
 import socket
 import struct
 import threading
+import time
 from collections.abc import Iterator
+from datetime import timedelta
 
 import pytest
 
@@ -70,7 +72,7 @@ def server() -> Iterator[_Server]:
 
 @pytest.fixture
 def proxy(server: _Server) -> Iterator[StatementReplyResetProxy]:
-    made = StatementReplyResetProxy('127.0.0.1', server.port, marker=MARKER)
+    made = StatementReplyResetProxy('127.0.0.1', server.port, markers=(MARKER,))
     made.start()
     yield made
     made.close()
@@ -159,3 +161,69 @@ def test_a_chosen_statement_that_gave_no_row_passes_and_the_reset_stays_due(
     with pytest.raises(ConnectionResetError):
         client.recv(1)
     assert (proxy.reset_count, proxy.lost_rows) == (1, 1)
+
+
+SECOND_MARKER = b'INSERT INTO r'
+PARSE_SECOND = _message(b'P', b'write\x00INSERT INTO r VALUES (1) RETURNING 1\x00\x00\x00')
+
+
+@pytest.fixture
+def two_marker_proxy(server: _Server) -> Iterator[StatementReplyResetProxy]:
+    made = StatementReplyResetProxy('127.0.0.1', server.port, markers=(MARKER, SECOND_MARKER))
+    made.start()
+    yield made
+    made.close()
+
+
+def test_a_proxy_with_two_markers_resets_at_either_and_names_the_marker_of_each_reset(
+    server: _Server, two_marker_proxy: StatementReplyResetProxy,
+) -> None:
+    first, second = _connect(two_marker_proxy), _connect(two_marker_proxy)
+    for client in (first, second):
+        client.sendall(PARSE_SECOND + SYNC)
+        assert _read(client, len(IDLE)) == IDLE
+    two_marker_proxy.arm(2)
+    server.states.append(ROW + IDLE)
+    first.sendall(_bind(b'write') + SYNC)
+    with pytest.raises(ConnectionResetError):
+        first.recv(1)
+    server.states.append(ROW + IDLE)
+    second.sendall(_bind(b'begin') + SYNC)
+    with pytest.raises(ConnectionResetError):
+        second.recv(1)
+    assert two_marker_proxy.fired_markers == [SECOND_MARKER, MARKER]
+    assert (two_marker_proxy.reset_count, two_marker_proxy.lost_rows) == (2, 2)
+
+
+def test_cut_all_resets_every_open_connection_and_a_new_one_passes(proxy: StatementReplyResetProxy) -> None:
+    first, second = _connect(proxy), _connect(proxy)
+    assert proxy.cut_all() == 2
+    for client in (first, second):
+        with pytest.raises(ConnectionResetError):
+            client.recv(1)
+    assert proxy.cut_links == 2
+    _run(_connect(proxy), b'read')
+    assert proxy.reset_count == 0
+
+
+def test_a_hold_stops_the_answers_for_its_time_then_they_pass(proxy: StatementReplyResetProxy) -> None:
+    client = _connect(proxy)
+    hold = timedelta(milliseconds=600)
+    assert proxy.hold(hold) == 1
+    started = time.monotonic()
+    client.sendall(_bind(b'read') + SYNC)
+    client.settimeout(hold.total_seconds() / 3)
+    with pytest.raises(TimeoutError):
+        client.recv(1)
+    client.settimeout(5.0)
+    assert _read(client, len(IDLE)) == IDLE
+    assert time.monotonic() - started >= hold.total_seconds()
+    assert proxy.held_links == 1
+
+
+def test_release_ends_a_hold_before_its_time(proxy: StatementReplyResetProxy) -> None:
+    client = _connect(proxy)
+    assert proxy.hold(timedelta(seconds=60)) == 1
+    client.sendall(_bind(b'read') + SYNC)
+    proxy.release()
+    assert _read(client, len(IDLE)) == IDLE

@@ -70,7 +70,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
     proxy = StatementReplyResetProxy(
         direct_parsed.hostname or 'postgres',
         direct_parsed.port or 5432,
-        marker=_WRITE_MARKER,
+        markers=(_WRITE_MARKER,),
     )
     proxy.start()
 
