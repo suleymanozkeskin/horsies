@@ -1867,7 +1867,7 @@ pub struct WorkerStopped {
 pub enum CloseOutcome {
     /// The client made no call that needs the database, so there was no connection to close.
     NeverConnected,
-    /// The client was closed before, through another client that shares its connections.
+    /// The client was closed before, through this client or another client that shares its connections.
     AlreadyClosed,
     /// The connections are closed. Every call in flight that writes ended before.
     Closed,

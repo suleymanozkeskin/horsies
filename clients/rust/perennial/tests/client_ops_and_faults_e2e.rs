@@ -6,16 +6,18 @@
 //! Each test makes its own database on the server of `PERENNIAL_TEST_DATABASE_URL` (`perennial_test_support::database::TestDatabase`,
 //! named with the prefix of `PERENNIAL_TEST_DATABASE_PREFIX`) and drops it at the end.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono_tz::Tz;
 use perennial::{
-    Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
-    DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, KeyedRerunOutcome, LimitKey,
-    NoError, Once, PageRequest, PerennialDefect, Queue, QueueStateCode, Reason, RerunOutcome,
-    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, RunsAloneCause, Schedule,
-    SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TaskState,
-    TestRuntime, TestSettings, WaitAnswer, WhenFull, WorkflowContext, sets::TestRuntimeReason,
+    Attempt, AttemptStop, CallName, CancelScope, CloseOutcome, Config, CrashPoint, Database,
+    Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, KeyedRerunOutcome,
+    LimitKey, NoError, Once, PageRequest, PerennialDefect, Queue, QueueStateCode, Reason,
+    RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps,
+    RunsAloneCause, Schedule, SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef,
+    TaskSpec, TaskState, TestRuntime, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    sets::TestRuntimeReason,
 };
 use perennial_test_support::database::TestDatabase;
 
@@ -911,17 +913,83 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
                 refused_client.start(SimpleWf::call(1)).await,
                 perennial::StartOutcome::NotStarted(perennial::sets::StartReason::DeployError(ref d)) if matches!(d.code, perennial::sets::StartDeploy::SendsAndStartsTurnedOff)
             ));
-            // `close` takes the client by value, so only a client made from it can be used after the close.
-            let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1)).expect("a whole bound");
-            refused_client.close().await;
+            // `close` takes `&self`, so the client itself and a client made from it both stay reachable after close.
+            let client_for_close = refused_client
+                .with_give_up_after(Duration::from_secs(1))
+                .expect("a whole bound");
+            assert_eq!(refused_client.close().await, CloseOutcome::NeverConnected);
+            assert_eq!(refused_client.close().await, CloseOutcome::AlreadyClosed);
 
-            // Using a closed client raises PerennialDefect.
+            // Using the closed client through its reference raises PerennialDefect.
+            let handle = tokio::spawn(async move {
+                let _ = refused_client.ops().database_time().await;
+            });
+            let join_err = handle
+                .await
+                .expect_err("calling a closed client must panic with PerennialDefect");
+            assert!(
+                join_err.into_panic().downcast_ref::<PerennialDefect>().is_some(),
+                "expected PerennialDefect panic payload"
+            );
+
+            // A client that shares the closed connections also raises PerennialDefect.
             let handle = tokio::spawn(async move {
                 let _ = client_for_close.ops().database_time().await;
             });
-            let join_err = handle.await.expect_err("calling a closed client must panic with PerennialDefect");
-            let payload = join_err.into_panic();
-            assert!(payload.downcast_ref::<PerennialDefect>().is_some(), "expected PerennialDefect panic payload");
+            let join_err = handle
+                .await
+                .expect_err("calling a client sharing closed connections must panic with PerennialDefect");
+            assert!(
+                join_err.into_panic().downcast_ref::<PerennialDefect>().is_some(),
+                "expected PerennialDefect panic payload"
+            );
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_through_static_reference_closes_once_and_reports_already_closed() {
+    static APP: OnceLock<perennial::Client> = OnceLock::new();
+    let database = TestDatabase::create().await;
+    let url = database.url().to_owned();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |_rt| {
+            let client = perennial::Client::create(defs(), Config::new(Database::new(&url)))
+                .expect("create client");
+            let app: &'static perennial::Client = APP.get_or_init(|| client);
+            app.ops()
+                .database_time()
+                .await
+                .expect("database_time connects the pool");
+            assert_eq!(app.close().await, CloseOutcome::Closed);
+            assert_eq!(app.close().await, CloseOutcome::AlreadyClosed);
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_close_through_static_reference_closes_once_and_reports_already_closed() {
+    static APP: OnceLock<perennial::blocking::Client> = OnceLock::new();
+    let database = TestDatabase::create().await;
+    let url = database.url().to_owned();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |_rt| {
+            let handle = std::thread::spawn(move || {
+                let client =
+                    perennial::blocking::Client::create(defs(), Config::new(Database::new(&url)))
+                        .expect("create blocking client");
+                let app: &'static perennial::blocking::Client = APP.get_or_init(|| client);
+                app.ops()
+                    .database_time()
+                    .expect("database_time connects the pool");
+                assert_eq!(app.close(), CloseOutcome::Closed);
+                assert_eq!(app.close(), CloseOutcome::AlreadyClosed);
+            });
+            handle.join().expect("blocking thread succeeds");
             Ok(())
         })
         .await;

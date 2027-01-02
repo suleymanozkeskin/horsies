@@ -1956,13 +1956,13 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
-    /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
-    /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
-    /// for I/O).
+    /// Closes the connections of the client. Takes `&self`, so a client held by reference (a `static` or an `Arc`) can
+    /// close. It waits up to 5 seconds for the calls in flight that write. A call after it is a defect, and a call that
+    /// is still in flight then can be one. There is no close on drop (a drop cannot wait for I/O).
     /// When the only caller drops the future, the close rests: the next close of a client that shares the connections
     /// goes on with it, and the drop of the last such client closes the connections with no wait for the writes.
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub async fn close(self) -> CloseOutcome {
+    pub async fn close(&self) -> CloseOutcome {
         unimplemented!("API design crate")
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is

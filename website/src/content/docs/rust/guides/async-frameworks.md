@@ -64,7 +64,7 @@ pub async fn wait_for_order(app: &Client, run: &perennial::TaskRunRef<String, ()
 
 - Build the client once in `main` with `Client::create(definitions, config)` and share it in the router state as an `Arc<Client>`. Run the worker in a binary of its own, which calls `app.serve().await`. Each child process of a worker runs `main` again, so in one binary with the HTTP service each child also runs the code that starts the service.
 - `app.serve().await` requires a config with a `Worker`; a sender-only client has no worker and calls only `send`, `start`, reads and commands.
-- Close the client when the service stops: take it out of its `Arc` (`Arc::try_unwrap` after the router has stopped), then call `app.close().await`. `close` takes the client by value. There is no close on drop.
+- Close the client when the service stops: call `app.close().await` through the `Arc` (or a `static` reference). `close` takes `&self`. There is no close on drop.
 - A handler may wait for a run with `app.wait(&run, max_wait)`; `Duration::ZERO` reads the current answer once. Do not wait for another run inside a task body: `attempt.app()` has no waits; compose tasks with a workflow instead.
 
 ## Do Not Use Blocking Calls on a Runtime Thread
