@@ -23,7 +23,7 @@ import { Client } from "pg";
 import { Duration, Perennial, TaskRunRef } from "../../perennial/src/index.ts";
 import type { AttemptFacts, DurableRunRef, TaskRunId, WakeUpEndedEvent } from "../../perennial/src/index.ts";
 import type { ExecutionKind } from "../../perennial/src/api/types.ts";
-import { casesOf, definitionsOf, programOf, seatKindOf, SEATS_PER_PROCESS, stageOf, taskBeside, waitingTask, type BodyEndCase, type Place, type Program, type Stage, type StagePlan } from "../support/body_end_cases.ts";
+import { casesOf, definitionsOf, keepsItsIsolatedProcess, programOf, seatKindOf, SEATS_PER_PROCESS, stageOf, taskBeside, waitingTask, type BodyEndCase, type Place, type Program, type Stage, type StagePlan } from "../support/body_end_cases.ts";
 import { besideOf, mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan, type WaitingRun } from "../support/body_end_checks.ts";
 import { BodyReader, processLives, tellOfTheStop, textOfBody, type BodyLife } from "../support/body_end_lines.ts";
 import { endedWithin, spawnWorker } from "../support/cli_worker.ts";
@@ -601,22 +601,29 @@ async function settledResultOf(served: Served, waiting: WaitingRuns, bodyCase: B
 
 type RunsTheStage = (served: Served, waiting: WaitingRuns, cases: readonly BodyEndCase[]) => Promise<Results>;
 
-/** Runs `cases` beside each other while runs wait for each seat. A body that ends its process needs a child process that ran
- * nothing before: it starts first, and the runs that wait for a seat follow when it runs. The other cases start when runs
- * wait. */
+/** Runs `cases` beside each other while runs wait for each seat, in three steps.
+ * - A body that ends its process needs a child process that ran nothing before: it starts first, and the runs that wait for a
+ *   seat follow when it runs.
+ * - Then come the cases that keep their isolated process. The worker ends an idle isolated process that ran something when a
+ *   run waits that needs a new one, and the retry of a body that ended its process, got stuck or blocked its loop is one. So
+ *   no such case runs beside them.
+ * - The other cases are last. */
 async function runWithAQueue(served: Served, waiting: WaitingRuns, cases: readonly BodyEndCase[]): Promise<Results> {
+  const resultsOf = (some: readonly BodyEndCase[]): Promise<readonly (readonly [string, CaseResult])[]> =>
+    Promise.all(some.map((bodyCase) => settledResultOf(served, waiting, bodyCase)));
+
   const inNewProcesses = cases.filter(({ does }) => does === "ENDS_ITS_PROCESS");
-  const others = cases.filter(({ does }) => does !== "ENDS_ITS_PROCESS");
-  const results = inNewProcesses.map((bodyCase) => settledResultOf(served, waiting, bodyCase));
+  const keepTheirProcess = cases.filter(keepsItsIsolatedProcess);
+  const others = cases.filter((bodyCase) => !inNewProcesses.includes(bodyCase) && !keepTheirProcess.includes(bodyCase));
+  const first = resultsOf(inNewProcesses);
 
   await Promise.allSettled(inNewProcesses.map((bodyCase) => firstBody(served, bodyCase.id, () => true)));
 
   const kept = waiting.keep();
 
   await waiting.haveStarted();
-  results.push(...others.map((bodyCase) => settledResultOf(served, waiting, bodyCase)));
 
-  const settled = await Promise.all(results);
+  const settled = [...(await first), ...(await resultsOf(keepTheirProcess)), ...(await resultsOf(others))];
 
   waiting.stop();
 

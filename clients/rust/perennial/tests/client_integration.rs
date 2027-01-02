@@ -46,6 +46,7 @@ mod repeat_of_signal_or_start_e2e;
 mod reply_of_an_absent_run_e2e;
 mod reruns_by_a_ref_of_another_definition_e2e;
 mod results_codec_and_ids;
+mod run_limit_per_key_between_graphs_e2e;
 mod run_lists_of_other_definitions_e2e;
 mod stand_in_bodies_e2e;
 mod start_steps_e2e;

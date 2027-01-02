@@ -58,6 +58,7 @@ export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
 - `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, closeIdleAfter: IdleClose.after(10 min), tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
+  `poolSize` is the most connections for the calls of your own code in this process. Do not multiply it by the children: the worker and its children have pools of their own, which follow the seats, and a child opens none when `Definitions` holds no workflow. A pool that you open yourself in a start hook exists once in each child. See https://suleymanozkeskin.github.io/perennial/workers/worker-architecture/#connections-of-a-worker
   `logStatements: true` makes one INFO record for each SQL statement of the client on the `perennial.sql` logger. A process that only sends writes these records only with the threshold INFO on `perennial.sql` (`configureLogging`; see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
@@ -192,6 +193,7 @@ The argument is a path to a module (resolved from the current directory), then a
 The export is a function that returns the result of `Perennial.create`, a created app, or a `Definitions` value (`check` with no `--live` only).
 With no colon, the command reads the export `app` (or a default export), and `check` else reads `definitions`. It then calls no function.
 Each child process and each thread seat of a worker loads the module again: start no server and no timer at its top level.
+No public name says whether a process is the worker or a child. Put a migration, a server or a supervision loop into a program of its own. In a program that calls `app.serve()` itself, the code after it runs only in the worker process.
 The CLI has no installation reset.
 
 `perennial check` exit codes. A CI gate must fail on every code except 0:

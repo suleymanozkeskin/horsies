@@ -49,7 +49,7 @@ def _planted(tmp_path: Path, module: str, old: str, new: str) -> str:
 
 
 def test_the_check_names_a_text_that_was_removed(tmp_path: Path) -> None:
-    output = _planted(tmp_path, '_definitions.py', '        """Keeps the key after the run ends, with no end."""\n', '')
+    output = _planted(tmp_path, '_definitions.py', '        """Keeps the key after the run ends, also when the run failed, with no end."""\n', '')
     assert 'Once.forever  _definitions.py' in output and 'no text' in output, output
 
 

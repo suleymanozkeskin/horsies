@@ -144,11 +144,13 @@ class Once:
     """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
     workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`AlreadySent`, `AlreadyStarted`) and
-    another request gives `KeyConflict`."""
+    another request gives `KeyConflict`.
+
+    The window starts at each end of the run, also when the run failed. Inside it the same request starts no new run."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the key after the run ends, with no end."""
+        """Keeps the key after the run ends, also when the run failed, with no end."""
 
 class AnyPublishedValue:
     """Base of every published value declaration (for `published=` lists)."""

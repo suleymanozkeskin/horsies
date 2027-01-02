@@ -246,6 +246,12 @@ key holds an ended run: COMPLETED
 
 - `key` is text of 1 to 255 bytes. Build it from the entity: `onboard-{customer_id}`. Perennial does not know your entity. It knows the name of the workflow and the key, so the same text on another workflow names another request.
 - `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`AlreadyStarted(run)`), and another request gives `KeyConflict`. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Started`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
+- The window of `keep` starts at each end of the run, also when the run failed, was cancelled or passed its deadline. Inside it no new run starts: the same request gives the ended run (`AlreadyStarted`), and another request gives `KeyConflict`. `AlreadyStarted` does not say that the run has ended: read it with `app.run_for_key(workflow, 'key-text')`.
+- Choose the key by what it names:
+  - One request, for example an idempotency header or the id of an event. Set `keep` to the time in which a repeat can come. The repeat gets the run of the first call, also a failed one.
+  - A thing that your code may try again after a failure, for example an invitation. Put a round into the key: `Once(f'invite-{id}-{round}', keep=length)`. Store `round` with the thing, and raise it for each new try. A repeat in one round gives the run of that round.
+  - "One open run at a time": `Once(key, keep=timedelta(0))`. Each end of the run frees the key, also a completed one.
+- `app.rerun(run, reason=...)` makes a new run of a failed one, also inside the window. The key still names the first run.
 
 The key names a run for `keep` after the end, so a repeat of an old request is still answered with the old run. After that, the key is free.
 

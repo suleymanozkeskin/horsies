@@ -285,6 +285,8 @@ A delay, a relative start bound and a relative deadline of a held call count fro
 
 When the apply refuses a held call, Perennial writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/perennial/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
+The answer comes after your commit, so a request that has answered its user does not see it. `AlreadySent` and `AlreadyStarted` are no refusals: they write no event, also when the run of the key has failed. Only `app.held_answer` gives them, for `repeat_records` after the apply (1 day by default). For a call that must start again after a failed run, choose the key as [Sending Tasks](/perennial/tasks/sending-tasks/) says.
+
 ### Find the Held Call of a Refusal
 
 `call.id` is the id of a held call. It is a `UUID`, it is read-only, and a call that `HeldCall.parse` read back has the same id. The event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:

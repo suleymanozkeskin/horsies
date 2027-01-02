@@ -215,6 +215,12 @@ Logs are text by default: the core records go to Python `logging`, to the logger
 The repository has Prometheus alert rules for these metrics: `deploy/prometheus/perennial-alerts.yaml`. Its rule `PerennialFleetSeriesAbsent` needs the fleet metrics that the web UI serves at `/metrics`: remove the rule when you run no web UI. Every metric is at https://suleymanozkeskin.github.io/perennial/observability/metric-reference/.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 
+The metrics endpoint serves the metrics of Perennial only. A counter that a body changes stays in the memory of its child process: nothing exports it, and it is gone when the child ends. Three ways work:
+
+1. Count ends. `perennial_task_attempts_total` has the labels `task`, `outcome` and `error_code`: declare an error code for each case that you want to count.
+2. Count from the events: `on_notice` (best effort), or a reader of the feed (no event is missed).
+3. Push from the child: set up a metrics client that sends its numbers out in `child_process_start=`. Each child is a source of its own, so give each one its own instance name. Bind no port there: a worker has more than one child. A child that ends can lose its last numbers.
+
 ## Run it on the test runtime
 
 <!-- check: run run_monitoring_example -->

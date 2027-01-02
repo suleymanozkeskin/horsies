@@ -216,6 +216,8 @@ The value -3 ends the chain badly. The task `double` gives -6. The child `review
 
 A node that reads the value of the child must wait for it, as for a task node (see [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/#values-and-outcomes)).
 
+A child node takes no key. To allow one open run per entity, give the child a run limit per key: `runLimit: RunLimit("per_basket", { initialMaxOpen: 1, whenFull: "WAIT" }).perKey({ field: "basketId" })`. The limit counts every open run of the definition: children of each graph, starts and schedule fires. With the wait form the node waits in line, and the child needs a finite deadline. With `"REFUSE"` the node ends failed with `RUN_LIMIT_FULL`, and a join that accepts an ended node (`node.ended()`) goes on. To join the run that is open and take its result, make the node a small durable function that starts the work with a key (`ctx.startKeyed`, then `ctx.wait(ChangeOf.end(run), { until })`) and waits for its end.
+
 ## A Child in a Durable Function
 
 `ctx.runChild(workflow, input, options)` starts the child and waits for its end. The answer has the form of the child:

@@ -107,7 +107,9 @@ def write_run_report(
     metadata: RunReportMetadata,
     results: Sequence[EntryResult],
 ) -> tuple[Path, Path]:
-    """Write ``report.json`` and ``report.md`` under ``out_dir``."""
+    """Write ``report.json`` and ``report.md`` under ``out_dir``, and the full output of each test that did not pass.
+
+    ``detail`` holds only the end of the output. The file ``output_file`` of an entry holds all of it."""
     out_dir.mkdir(parents=True, exist_ok=True)
     cell_rollups, guarantee_rollups = build_rollups(results)
 
@@ -115,8 +117,14 @@ def write_run_report(
     cell_counts = dict(sorted(Counter(c.verdict.value for c in cell_rollups).items()))
     guarantee_counts = dict(sorted(Counter(g.verdict.value for g in guarantee_rollups).items()))
 
-    def _serialize_entry(r: EntryResult) -> dict[str, Any]:
+    def _serialize_entry(number: int, r: EntryResult) -> dict[str, Any]:
         d = asdict(r)
+        output = d.pop('output')
+        if output and r.verdict is not Verdict.GREEN:
+            d['output_file'] = f'outputs/{number:03}.txt'
+            path = out_dir / d['output_file']
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f'{r.id}\n\n{output}', encoding='utf-8')
         d['client'] = r.client.value
         d['runner'] = r.runner.value
         d['kind'] = r.kind.value
@@ -160,7 +168,7 @@ def write_run_report(
             }
             for c in cell_rollups
         ],
-        'entries': [_serialize_entry(r) for r in results],
+        'entries': [_serialize_entry(number, r) for number, r in enumerate(results, start=1)],
         'source': dict(sorted(metadata.source.items())),
     }
 
