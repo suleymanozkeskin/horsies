@@ -246,6 +246,17 @@ A job is red when one of its proofs has no passed result. The job `page` joins t
 `guarantees.md` as the artifact `evidence-page`. The run writes nothing to the repository. `summary` does not read the
 evidence.
 
+A release tag needs evidence of its own commit, or of an earlier one that still holds. Before the tag, ask:
+
+```bash
+git show <proven>:.github/scripts/evidence_still_holds.py | python3 -I - <proven> <commit to tag> --run <id of the evidence run>
+```
+
+Every file of the repository is an input of every proof, except the files of a part with `read_by_no_proof` in
+`scripts/repository_graph.toml`. So a later commit may change the text of a docs page, and not a line of code. The program and
+the graph come from the proven commit, so a later commit cannot widen the rule for itself. Exit 1 names each input that changed:
+then run the evidence again on the new commit.
+
 ## The summary gate
 
 The `summary` job fails when the run has one of these:
