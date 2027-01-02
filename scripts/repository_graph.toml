@@ -150,9 +150,14 @@ files = [
 files = [".gitignore", ".gitattributes"]
 
 [parts.texts]
-files = ["README.md", "CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "LICENSE", "docs/"]
-reaches_no_target = "Texts for a reader on GitHub. No program of the repository depends on them."
-read_by_no_proof = "Texts for a reader on GitHub. No program of the repository depends on them."
+files = ["CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "docs/"]
+reaches_no_target = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
+read_by_no_proof = "Texts and pictures for a reader. The site shows some of the pictures, and its own workflow builds it for a change of them."
+
+# clients/python/README.md and clients/python/LICENSE are links to these two, so the wheel holds them.
+[parts.texts-of-the-wheel]
+files = ["README.md", "LICENSE"]
+read_by_no_proof = "The build takes them into the Python package as texts."
 
 [packages]
 perennial-engine = { uses = ["generated-defaults"], tests_use = ["rust-skills"] }
@@ -394,6 +399,8 @@ reads = ["spec-model", "spec-rust", "spec-rust-client", "spec-tools"]
 # --- The tests of the clients ---------------------------------------------------------------------------------------------------
 
 # test_docs_errors_reference.py searches the pages, the specification and the package of every client, with its skill files.
+[targets."the texts in the Python wheel"]
+reads = ["texts-of-the-wheel", "python-readme"]
 [targets."Python unit tests"]
 runs = ["running-python", "python-unit-tests"]
 reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "python-skills", "rust-skills", "typescript-skills", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
@@ -426,7 +433,7 @@ core-tests-build = { builds_for = ["core-tests"] }
 core-tests = { targets = ["@core", "the metric labels and the text fields of the events", "the schema cases and the row rules"] }
 rust-e2e = { targets = ["Rust client live tests"] }
 rust-scenarios = { targets = ["Rust client live tests"] }
-python-wheel = { builds_for = ["unit", "extension", "newest-pydantic", "python-integration", "showcase", "fault-manifest-resolve"] }
+python-wheel = { targets = ["the texts in the Python wheel"], builds_for = ["unit", "extension", "newest-pydantic", "python-integration", "showcase", "fault-manifest-resolve"] }
 extension = { targets = ["Python live tests", "perennial-python: unit tests"] }
 newest-pydantic = { targets = ["Python live tests"] }
 python-integration = { targets = ["Python live tests", "the skill examples of the Python client"] }

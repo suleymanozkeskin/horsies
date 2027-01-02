@@ -31,7 +31,8 @@ def started_by(*paths: str) -> set[str]:
 
 
 @pytest.mark.parametrize(('paths', 'jobs'), [
-    (['README.md', 'docs/assets/readme/queue-throughput.png'], set[str]()),
+    (['CONTRIBUTING.md', 'docs/assets/readme/queue-throughput.png'], set[str]()),
+    (['README.md'], {'python-wheel'}),
     (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], TEXTS_OF_A_PAGE),
     (['website/src/content/docs/rust/quick-start/getting-started.md'], TEXTS_OF_A_PAGE | {'outside-crates'}),
     (['website/src/content/docs/typescript/installation.md'], TEXTS_OF_A_PAGE | {'typescript', 'typescript-addon'}),
@@ -59,6 +60,15 @@ def test_a_file_that_a_job_names_starts_it() -> None:
     named = [(job, word) for job in DECLARED for word in sorted({word.removeprefix('./') for word in re.findall(r'[\w./-]+/[\w./-]+', texts[job])} & tracked)]
     assert len(named) > 30
     assert [(job, file) for job, file in named if job not in started_by(file)] == []
+
+
+def test_a_file_behind_a_link_starts_the_build_that_takes_the_link() -> None:
+    listed = subprocess.run(['git', 'ls-files', '-s'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    links = [line.partition('\t')[2] for line in listed if line.startswith('120000 ')]
+    assert 'clients/python/README.md' in links
+    for link in links:
+        behind = (ROOT / link).resolve().relative_to(ROOT).as_posix()
+        assert 'python-wheel' in started_by(behind) and link.startswith('clients/python/'), (link, behind)
 
 
 def test_each_job_and_each_target_has_its_place() -> None:
