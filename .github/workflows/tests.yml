@@ -599,6 +599,24 @@ jobs:
         working-directory: webui
         run: bun run typecheck
 
+      # Refuses a hardcoded color or font size in a line that the change adds.
+      # The script compares with the merge base. A run that names no base
+      # compares with main.
+      - name: Check the design tokens of the changed lines
+        if: steps.changed.outputs.run == 'true'
+        working-directory: webui
+        env:
+          LANDING_BASE: ${{ inputs.landing_base }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=origin/main
+          if [ -n "$LANDING_BASE" ]; then
+            base="origin/$LANDING_BASE"
+          elif [ -n "$EVENT_BASE" ] && [ "$EVENT_BASE" != '0000000000000000000000000000000000000000' ]; then
+            base="$EVENT_BASE"
+          fi
+          bun run lint:tokens --base "$base"
+
       - name: Run tests
         if: steps.changed.outputs.run == 'true'
         working-directory: webui
