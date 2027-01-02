@@ -70,47 +70,47 @@ The proofs run on GitHub, against PostgreSQL 18. The Python and the TypeScript p
 
 <!-- evidence: run -->
 
-All results are from the commit `04471b62c88a`.
+All results are from the commit `0ea7ad858ea7`.
 
 | Run | Profile | Date |
 | --- | ------- | ---- |
-| `faults/run 06ee74defbbb` | `default-bounds` | 2027-01-02 |
-| `faults/run 07d910f4b158` | `default-bounds` | 2027-01-02 |
-| `faults/run 1bdcb727d48a` | `default-bounds` | 2027-01-02 |
-| `faults/run 1c8378360ff4` | `default-bounds` | 2027-01-02 |
-| `faults/run 270d2eee117c` | `default-bounds` | 2027-01-02 |
-| `faults/run 3508e5302d3b` | `default-bounds` | 2027-01-02 |
-| `faults/run 359c6328aef3` | `default-bounds` | 2027-01-02 |
-| `faults/run 368692f10a32` | `default-bounds` | 2027-01-02 |
-| `faults/run 36c0955a5a99` | `default-bounds` | 2027-01-02 |
-| `faults/run 3d00c7762185` | `default-bounds` | 2027-01-02 |
-| `faults/run 4e59f3f71137` | `default-bounds` | 2027-01-02 |
-| `faults/run 4f7df8099d36` | `default-bounds` | 2027-01-02 |
-| `faults/run 55d3d0046287` | `default-bounds` | 2027-01-02 |
-| `faults/run 596998558f68` | `default-bounds` | 2027-01-02 |
-| `faults/run 5ad78a2ab007` | `default-bounds` | 2027-01-02 |
-| `faults/run 5cca68c9f95b` | `default-bounds` | 2027-01-02 |
-| `faults/run 5ed1e22aac3a` | `default-bounds` | 2027-01-02 |
-| `faults/run 618c21c94262` | `default-bounds` | 2027-01-02 |
-| `faults/run 6a250b32f36d` | `default-bounds` | 2027-01-02 |
-| `faults/run 71de6d2a4782` | `default-bounds` | 2027-01-02 |
-| `faults/run 78c58002db93` | `default-bounds` | 2027-01-02 |
-| `faults/run 804f261c49ac` | `default-bounds` | 2027-01-02 |
-| `faults/run 8cf08432dccd` | `default-bounds` | 2027-01-02 |
-| `faults/run 9d1f5d351064` | `default-bounds` | 2027-01-02 |
-| `faults/run a11fc0027b46` | `default-bounds` | 2027-01-02 |
-| `faults/run a34e79b353a5` | `default-bounds` | 2027-01-02 |
-| `faults/run b4c28b189faa` | `default-bounds` | 2027-01-02 |
-| `faults/run bbbaba76bdd8` | `default-bounds` | 2027-01-02 |
-| `faults/run bc9fc7731573` | `default-bounds` | 2027-01-02 |
-| `faults/run c1dd657403da` | `default-bounds` | 2027-01-02 |
-| `faults/run cd821228702d` | `default-bounds` | 2027-01-02 |
-| `faults/run d1c8f3392e25` | `default-bounds` | 2027-01-02 |
-| `faults/run d6fc2932953f` | `default-bounds` | 2027-01-02 |
-| `faults/run dd035f66c4ab` | `default-bounds` | 2027-01-02 |
-| `faults/run e54d764d3f57` | `default-bounds` | 2027-01-02 |
-| `faults/run e60e54c58144` | `default-bounds` | 2027-01-02 |
-| `faults/run f1872da88037` | `default-bounds` | 2027-01-02 |
+| `faults/run 07d5849b2805` | `default-bounds` | 2027-01-02 |
+| `faults/run 0b4e70c9cc88` | `default-bounds` | 2027-01-02 |
+| `faults/run 0ebddb4b7512` | `default-bounds` | 2027-01-02 |
+| `faults/run 1c7874102fd2` | `default-bounds` | 2027-01-02 |
+| `faults/run 26ea2cc01046` | `default-bounds` | 2027-01-02 |
+| `faults/run 2c0ff19920fa` | `default-bounds` | 2027-01-02 |
+| `faults/run 2f1be382c868` | `default-bounds` | 2027-01-02 |
+| `faults/run 39f9d0b90076` | `default-bounds` | 2027-01-02 |
+| `faults/run 3a8c00d5a6d0` | `default-bounds` | 2027-01-02 |
+| `faults/run 3bc95b4b0991` | `default-bounds` | 2027-01-02 |
+| `faults/run 3de8f78c5efa` | `default-bounds` | 2027-01-02 |
+| `faults/run 4073b3c42f4b` | `default-bounds` | 2027-01-02 |
+| `faults/run 415bb20e72d3` | `default-bounds` | 2027-01-02 |
+| `faults/run 44e15860089c` | `default-bounds` | 2027-01-02 |
+| `faults/run 46a49db8b679` | `default-bounds` | 2027-01-02 |
+| `faults/run 4acda970c9a0` | `default-bounds` | 2027-01-02 |
+| `faults/run 4c432ddefd08` | `default-bounds` | 2027-01-02 |
+| `faults/run 4d29f00bf66a` | `default-bounds` | 2027-01-02 |
+| `faults/run 5687e5f7e106` | `default-bounds` | 2027-01-02 |
+| `faults/run 5781aaba4a32` | `default-bounds` | 2027-01-02 |
+| `faults/run 5a727de83321` | `default-bounds` | 2027-01-02 |
+| `faults/run 5ac914e57557` | `default-bounds` | 2027-01-02 |
+| `faults/run 61f1daaac874` | `default-bounds` | 2027-01-02 |
+| `faults/run 65e1dad8e043` | `default-bounds` | 2027-01-02 |
+| `faults/run 7e68c49c6cef` | `default-bounds` | 2027-01-02 |
+| `faults/run 80a247d8e7a9` | `default-bounds` | 2027-01-02 |
+| `faults/run 9d67fee1f771` | `default-bounds` | 2027-01-02 |
+| `faults/run a1e63c181ac0` | `default-bounds` | 2027-01-02 |
+| `faults/run a20f13ab6df7` | `default-bounds` | 2027-01-02 |
+| `faults/run a565cc3dc608` | `default-bounds` | 2027-01-02 |
+| `faults/run b268ed8464cc` | `default-bounds` | 2027-01-02 |
+| `faults/run b7bfda0e5e59` | `default-bounds` | 2027-01-02 |
+| `faults/run b918a4533375` | `default-bounds` | 2027-01-02 |
+| `faults/run c13179684631` | `default-bounds` | 2027-01-02 |
+| `faults/run c54a4bdd8704` | `default-bounds` | 2027-01-02 |
+| `faults/run cb11499782df` | `default-bounds` | 2027-01-02 |
+| `faults/run dbe2338054ca` | `default-bounds` | 2027-01-02 |
 
 The fault rows in the profile `default-bounds`: 1 `AMBER`, 31 `GREEN`.
 
