@@ -42,6 +42,7 @@ def test_a_file_with_no_owner_starts_every_target() -> None:
         ({'targets': {'a test': {}}}, 'a test'),
         ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'a rule by hand without why'),
         ({'packages': {'a-package-that-is-gone': {'uses': ['build']}}}, 'a-package-that-is-gone'),
+        ({'parts': {'a part': {'files': ['x/'], 'within': 'a folder that is gone'}}}, 'a folder that is gone'),
     ],
 )
 def test_a_declared_file_with_a_name_that_leads_nowhere_is_refused(change: dict[str, object], named: str) -> None:
@@ -78,12 +79,80 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         # The unit tests of Python compare the versions and the error pages of every client.
         ('clients/typescript/perennial/src/index.ts', 'Python unit tests', 'Python live tests'),
         ('core/store/baseline/0001_schema.sql', 'TypeScript live tests', 'the tests of the scripts'),
+        # Tests of the core that read a file outside their crate: the queries of the alerts, and the setting that a page and a fixture show.
+        ('deploy/prometheus/perennial-alerts.yaml', 'perennial-core-telemetry: unit tests', 'perennial-core: unit tests'),
+        ('deploy/prometheus/perennial-alerts.yaml', 'the metric labels and the text fields of the events', 'the snapshot of the metric catalog'),
+        ('website/src/content/docs/troubleshooting/pgbouncer.md', 'perennial-core-store: unit tests', 'perennial-core: unit tests'),
+        ('website/src/content/docs/troubleshooting/pgbouncer.md', 'the Python tests of the changelog and the pages', 'Python live tests'),
+        ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'perennial-core-store: unit tests', 'perennial-core: unit tests'),
+        ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'Python live tests', 'TypeScript live tests'),
+        ('website/src/content/docs/workers/heartbeats-recovery.md', 'the unit tests of the fault harness', 'Python live tests'),
+        ('website/src/content/docs/concepts/guarantees.md', 'the guarantees page against its evidence', 'the unit tests of the fault harness'),
     ],
 )
 def test_a_change_reaches_what_depends_on_it(path: str, reached: str, not_reached: str) -> None:
     chosen = GRAPH.select([path]).targets
     assert reached in chosen
     assert not_reached not in chosen
+
+
+@pytest.mark.parametrize(
+    ('client', 'chosen'),
+    [
+        ('python', {'the generated files', 'the files of the Python client', 'first stage: the Python examples of the docs', 'Python unit tests', 'the skill examples of the Python client'}),
+        # `config_and_checks.rs` includes a skill file, and docs-check compiles every block.
+        ('rust', {'the generated files', 'Python unit tests', 'perennial-engine: unit tests', 'the Rust blocks of the docs pages and the skill files'}),
+        ('typescript', {'the generated files', 'Python unit tests', 'the files of the TypeScript client', 'TypeScript unit tests', 'the skill examples of the TypeScript client'}),
+    ],
+)
+def test_a_skill_file_starts_only_what_reads_it(client: str, chosen: set[str]) -> None:
+    """It is a text. So it starts no live suite, and no lint and no generator of the client whose package holds it."""
+    assert set(GRAPH.select([f'clients/{client}/perennial/.agents/skills/perennial/tasks.md']).targets) == chosen
+
+
+@pytest.mark.parametrize(
+    ('path', 'chosen'),
+    [
+        ('clients/python/perennial/core/compile.py', {
+            'the files of the Python client', 'the types of the Python client, its tools and its tests', 'the outcomes of the wire answers', 'first stage: kein-slop',
+            'first stage: the Python examples of the docs', 'Python unit tests', 'Python live tests', 'the skill examples of the Python client',
+        }),
+        ('clients/rust/perennial/src/definitions.rs', {
+            'the Rust code', 'perennial-engine: unit tests', 'the crates outside the workspace', 'the public enums of the Rust client are exhaustive', 'the Rust client: gen_mirror',
+            'Rust client live tests',
+        }),
+        ('clients/typescript/perennial/src/api/types.ts', {
+            'the files of the TypeScript client', 'the types of the TypeScript client, its tests and its examples', 'Oxlint on the TypeScript client, its tests and its examples',
+            'TypeScript unit tests', 'TypeScript live tests', 'the skill examples of the TypeScript client',
+        }),
+    ],
+)
+def test_a_source_file_of_a_client_still_starts_every_check_of_it(path: str, chosen: set[str]) -> None:
+    assert chosen <= set(GRAPH.select([path]).targets)
+
+
+# These read or list files of every folder, so they say nothing about one reader.
+READS_NEARLY_ALL = frozenset({'the generated files'})
+# In these folders a path is often only an example. Their tests run in every landing.
+RUN_IN_EVERY_LANDING = ('.github/', 'ci/', 'scripts/')
+NAMED_AND_NOT_READ = {
+    ('clients/python/tests/unit/test_docs_errors_reference.py', 'website/src/content/docs/changelog.md'): 'the search leaves this page out',
+    ('clients/typescript/tests/unit/tools/get_docs_output_folder.test.ts', 'website/public/llms.txt'): 'a file of a planted checkout has this name',
+}
+
+
+def test_a_program_that_names_a_page_or_a_deploy_file_is_started_by_it() -> None:
+    """A test that reads a file outside its own folder is easy to forget in the rules. So each tracked path of website/ or deploy/ that stands in a
+    source file must start a target that the source file starts too."""
+    tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines())
+    lines = subprocess.run(
+        ['git', 'grep', '-noE', r'(website|deploy)/[A-Za-z0-9_./-]+\.[a-z]+', '--', '*.py', '*.rs', '*.ts', ':!website/'], cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    named = {(source, path) for source, _line, path in (line.split(':', 2) for line in lines) if path in tracked and not source.startswith(RUN_IN_EVERY_LANDING)}
+    assert len(named) > 10
+    assert NAMED_AND_NOT_READ.keys() <= named, 'a pair that no source names any more'
+    lost = [(source, path) for source, path in sorted(named - NAMED_AND_NOT_READ.keys()) if not (set(GRAPH.select([source]).targets) & set(GRAPH.select([path]).targets)) - READS_NEARLY_ALL]
+    assert lost == []
 
 
 def test_a_module_behind_cfg_test_and_all_below_it_is_a_test_file(tmp_path: Path) -> None:
