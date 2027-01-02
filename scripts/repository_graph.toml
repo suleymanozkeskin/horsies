@@ -86,6 +86,15 @@ changelog = { files = ["CHANGELOG.md", "website/src/content/docs/changelog.md"] 
 website = { files = ["website/"] }
 rust-pages = { files = ["website/src/content/docs/rust/"] }
 typescript-pages = { files = ["website/src/content/docs/typescript/"] }
+# A test of the store compares this page and this fixture of the Python client with a setting of the core.
+pooler-page = { files = ["website/src/content/docs/troubleshooting/pgbouncer.md"] }
+pooler-fixture = { files = ["clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini"] }
+# The agent skill of each client. It stands in the package, and it is a text: no lint, type check or generator of the client reads it.
+# Its readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, and llms.txt.
+python-skills = { files = ["clients/python/perennial/.agents/"] }
+rust-skills = { files = ["clients/rust/perennial/.agents/"] }
+typescript-skills = { files = ["clients/typescript/perennial/.agents/"] }
+rust-docs-check = { files = ["clients/rust/tests/docs-check/"] }
 deploy = { files = ["deploy/"] }
 tools = { files = ["tools/"] }
 tools-rust = { files = ["tools/end-path-bench/rust/"] }
@@ -126,11 +135,11 @@ files = ["README.md", "CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "LICENSE",
 reaches_no_target = "Texts for a reader on GitHub. No program of the repository depends on them."
 
 [packages]
-perennial-engine = { uses = ["generated-defaults"] }
+perennial-engine = { uses = ["generated-defaults"], tests_use = ["rust-skills"] }
 perennial-core = { uses = ["core-root", "webui-build"], tests_use = ["schema-tests", "core-fixtures", "schema", "webui-source"] }
 perennial-core-model = { uses = ["generated-defaults"], tests_use = ["core-fixtures"] }
-perennial-core-telemetry = { tests_use = ["metric-snapshot"] }
-perennial-core-store = { uses = ["schema"] }
+perennial-core-telemetry = { tests_use = ["metric-snapshot", "deploy"] }
+perennial-core-store = { uses = ["schema"], tests_use = ["pooler-page", "pooler-fixture"] }
 perennial-python = { uses = ["build-texts"] }
 perennial-typescript = { uses = ["build-texts"] }
 
@@ -148,20 +157,20 @@ reads = [
     "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
     "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "generated-defaults",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools", "spec", "crossclient",
-    "crossclient-rust", "changelog", "website", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+    "crossclient-rust", "changelog", "website", "pooler-page", "pooler-fixture", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]
 [targets."the files of the Python client"]
 check = "python"
 reads = [
     "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "build-texts", "perennial-python", "perennial-python:tests",
-    "perennial-codegen", "spec-python", "spec-model", "spec-programs", "ci-commands",
+    "perennial-codegen", "spec-python", "spec-model", "spec-programs", "python-skills", "pooler-fixture", "ci-commands",
 ]
 [targets."the files of the TypeScript client"]
 check = "typescript"
 reads = [
     "typescript-client", "typescript-catalogs", "generated-defaults", "typescript-unit-tests", "typescript-live-tests", "build-texts", "perennial-typescript", "perennial-typescript:tests",
     "perennial-typescript-codegen", "spec-typescript", "spec-model", "spec-programs", "typescript-pages", "crossclient", "crossclient-rust",
-    "faults-typescript", "ci-images", "ci-platforms", "ci-commands",
+    "faults-typescript", "typescript-skills", "ci-images", "ci-platforms", "ci-commands",
 ]
 [targets."the page and its committed build"]
 check = "webui"
@@ -172,12 +181,12 @@ runs = ["perennial-typescript-codegen"]
 reads = ["typescript-catalogs", "ci-commands"]
 [targets."the crates outside the workspace"]
 check = "outside_crates"
-runs = ["perennial-engine", "rust-live-tests", "rust-surface", "spec-rust", "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "ci-outside-crates"]
+runs = ["perennial-engine", "rust-live-tests", "rust-surface", "rust-docs-check", "spec-rust", "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "rust-skills", "ci-outside-crates"]
 in_a_landing = [
-    "build", "core-root", "perennial-core-model", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "spec-rust",
-    "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "ci-outside-crates",
+    "build", "core-root", "perennial-core-model", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-docs-check", "rust-scripts", "spec-rust",
+    "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "ci-outside-crates",
 ]
-why = "Of the core they use only names of its model and of its root. A change below them compiles in the workspace, and the release run has it."
+why = "Of the core they use only names of its model and of its root. A change below them compiles in the workspace, and the release run has it. Of these crates only docs-check reads the pages and the skill files, and it has a target of its own."
 [targets."the unit tests of the fault harness"]
 check = "fault_harness"
 reads = [
@@ -192,7 +201,7 @@ reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-test
 
 [targets."the metric labels and the text fields of the events"]
 runs = ["perennial-core-telemetry:tests"]
-in_a_landing = ["build", "lock-file", "perennial-core-telemetry", "perennial-core-telemetry:tests", "metric-snapshot", "perennial-core-model", "perennial-core-derive"]
+in_a_landing = ["build", "lock-file", "perennial-core-telemetry", "perennial-core-telemetry:tests", "metric-snapshot", "deploy", "perennial-core-model", "perennial-core-derive"]
 why = "The fixtures and the schema reach it only through unit tests inside the model."
 command = ["cargo", "test", "--offline", "-p", "perennial-core-telemetry", "--lib"]
 [targets."the alerts and the dashboard against the metric catalog"]
@@ -204,6 +213,11 @@ command = ["@pytest", "clients/python/tests/unit/test_raise_discipline.py"]
 [targets."the types of the Python client, its tools and its tests"]
 reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks"]
 command = ["clients/python/tools/typecheck.sh"]
+[targets."the Rust blocks of the docs pages and the skill files"]
+runs = ["perennial-engine", "rust-docs-check", "rust-pages", "rust-skills"]
+in_a_landing = ["rust-docs-check", "rust-pages", "rust-skills"]
+why = "A change of the client starts the crates outside the workspace, and this crate is one of them."
+command = ["cargo", "check", "--offline", "--manifest-path", "clients/rust/tests/docs-check/Cargo.toml", "--all-targets"]
 [targets."the public enums of the Rust client are exhaustive"]
 reads = ["perennial-engine", "spec-rust-client", "rust-surface"]
 command = ["cargo", "test", "--offline", "--manifest-path", "clients/rust/tests/surface/Cargo.toml", "--test", "exhaustive_enums"]
@@ -300,6 +314,8 @@ reads = ["@core", "core-root", "core-fixtures", "core-scans", "core-linked-tests
 [targets."the snapshot of the metric catalog"]
 generator = true
 runs = ["perennial-core-telemetry:tests"]
+not_in_a_landing = ["deploy"]
+why = "It writes the names of the catalog. Only a test of the same program reads the queries of deploy/."
 [targets."the contract snapshot"]
 generator = true
 runs = ["perennial-contract-check"]
@@ -340,7 +356,7 @@ first_stage = "the generated files of the Python client"
 reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "spec-python", "spec-tools"]
 [targets."first stage: the Python examples of the docs"]
 first_stage = "the Python examples of the docs"
-reads = ["website", "python-client", "python-catalogs", "generated-defaults", "python-live-tests"]
+reads = ["website", "pooler-page", "python-skills", "python-client", "python-catalogs", "generated-defaults", "python-live-tests"]
 [targets."first stage: kein-slop"]
 first_stage = "kein-slop"
 reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "deploy-checks", "raise-discipline-test"]
@@ -355,15 +371,20 @@ reads = ["spec-model", "spec-rust", "spec-rust-client", "spec-tools"]
 
 [targets."Python unit tests"]
 runs = ["running-python", "python-unit-tests"]
-reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
+reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "pooler-page", "pooler-fixture", "python-skills", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
 [targets."the Python tests of the changelog and the pages"]
-reads = ["changelog", "website", "rust-pages", "typescript-pages"]
+reads = ["changelog", "website", "pooler-page", "rust-pages", "typescript-pages"]
 [targets."Python live tests"]
-runs = ["running-python", "python-live-tests", "schema"]
+runs = ["running-python", "python-live-tests", "pooler-fixture", "schema"]
+# A file of the integration tests: it type checks the blocks of the skill files and runs them on the test runtime.
+[targets."the skill examples of the Python client"]
+runs = ["running-python", "python-live-tests", "python-skills", "schema"]
 [targets."TypeScript unit tests"]
 runs = ["running-typescript", "typescript-unit-tests"]
-reads = ["crossclient", "core-fixtures", "spec", "spec-typescript", "spec-model"]
+reads = ["crossclient", "core-fixtures", "typescript-skills", "spec", "spec-typescript", "spec-model"]
 [targets."TypeScript live tests"]
 runs = ["running-typescript", "typescript-live-tests", "schema"]
+[targets."the skill examples of the TypeScript client"]
+runs = ["running-typescript", "typescript-live-tests", "typescript-skills", "schema"]
 [targets."Rust client live tests"]
-runs = ["perennial-engine", "rust-live-tests", "schema"]
+runs = ["perennial-engine", "rust-live-tests", "rust-docs-check", "schema"]

@@ -62,7 +62,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['core/model/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['spec/rust/perennial/src/lib.rs'], {'outside_crates', 'generated'}),
         (['clients/rust/perennial/src/lib.rs'], {'outside_crates', 'rust', 'generated'}),
-        (['website/src/content/docs/rust/tasks/errors.md'], {'outside_crates', 'generated'}),
+        (['website/src/content/docs/rust/tasks/errors.md'], {'generated'}),
         (['clients/typescript/codegen/src/main.rs'], {'rust', 'generated', 'typescript', 'typescript_codegen'}),
     ],
 )
@@ -502,7 +502,9 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     [
         ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer']),
         ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'installed schema']),
-        ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
+        ('deploy/prometheus/perennial-alerts.yaml', ['metric labels', 'alerts']),
+        ('website/src/content/docs/rust/tasks/errors.md', ['Rust blocks of the docs pages']),
+        ('clients/rust/perennial/.agents/skills/perennial/tasks.md', ['Rust blocks of the docs pages']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),
         ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
         ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
@@ -534,8 +536,8 @@ def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
 
 
 def test_the_program_prints_each_guard_as_json_and_nothing_else(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(landing_plan, 'select_change', lambda repository, since: landing_plan.GRAPH.select(['deploy/README.md']))
+    monkeypatch.setattr(landing_plan, 'select_change', lambda repository, since: landing_plan.GRAPH.select(['spec/rust/perennial/src/runs.rs']))
     monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'HEAD', '--guards'])
     assert landing_plan.main() == 0
     (line,) = capsys.readouterr().out.splitlines()
-    assert json.loads(line)['command'][-1] == 'clients/python/tests/unit/test_deploy_files_against_catalog.py'
+    assert json.loads(line)['command'][-1] == 'exhaustive_enums'
