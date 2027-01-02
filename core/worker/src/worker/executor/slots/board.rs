@@ -47,8 +47,7 @@ pub struct DownState {
     pub failed_boots: NonZeroU32,
 }
 
-/// The state of one slot, as the board keeps it (Python executor design,
-/// sections 8.2 and 8.3).
+/// The state of one slot, as the board keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotPhase {
     /// The slot of the on-demand child has no process: no work waits for it.

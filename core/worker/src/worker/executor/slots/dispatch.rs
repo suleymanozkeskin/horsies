@@ -1,5 +1,5 @@
 //! What the executor gets for each claimed task, and the one closed type
-//! for how an attempt ended (Python executor design, sections 5.5 and 8.7).
+//! for how an attempt ended.
 
 use std::fmt;
 

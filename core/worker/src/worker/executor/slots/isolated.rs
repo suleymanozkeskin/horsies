@@ -181,8 +181,7 @@ pub(super) enum AfterRun {
     NothingRan,
 }
 
-/// Whether the body of the task returned with work left on its loop
-/// (Python executor design, section 8.5).
+/// Whether the body of the task returned with work left on its loop.
 enum IsolatedReturn {
     NotSeen,
     /// What the body returned: the end at every later end of the child.
