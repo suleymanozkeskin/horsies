@@ -446,18 +446,18 @@ def test_a_report_with_non_text_run_metadata_is_refused(tmp_path: Path, reposito
 
 
 @pytest.mark.parametrize(
-    'extra',
+    ('extra', 'expected'),
     [
-        {'runner_image': 'ubuntu24\ninjected'},
-        {'postgres_version': '18.1 | evil'},
-        {'build_kind': 'release\r\nline'},
-        {'ci_run_url': 'https://github.com/o/r/actions/runs/'},
-        {'ci_run_url': 'https://github.com/o/r/actions/runs/42 extra'},
-        {'ci_run_url': 'https://github.com/o/r/actions/runs/42|pipe'},
+        ({'runner_image': 'ubuntu24\ninjected'}, 'runner_image holds a newline or table pipe'),
+        ({'postgres_version': '18.1 | evil'}, 'postgres_version holds a newline or table pipe'),
+        ({'build_kind': 'release\r\nline'}, 'build_kind holds a newline or table pipe'),
+        ({'ci_run_url': 'https://github.com/o/r/actions/runs/'}, 'source has no final path part'),
+        ({'ci_run_url': 'https://github.com/o/r/actions/runs/42 extra'}, 'source is not a clean URL'),
+        ({'ci_run_url': 'https://github.com/o/r/actions/runs/42|pipe'}, 'source holds a newline or table pipe'),
     ],
 )
 def test_bad_run_facts_are_refused_by_collect_and_write_check(
-    tmp_path: Path, repository: tuple[Path, str], extra: Mapping[str, object],
+    tmp_path: Path, repository: tuple[Path, str], capsys: pytest.CaptureFixture[str], extra: Mapping[str, object], expected: str,
 ) -> None:
     root, commit = repository
     bad = _report(tmp_path / 'bad.json', commit, profile='default-bounds', source=read_source(root), extra=extra)
@@ -474,7 +474,9 @@ def test_bad_run_facts_are_refused_by_collect_and_write_check(
     )
     results_path = tmp_path / 'results.json'
     results_path.write_text(results_text(Results(commit, (run,), {TEST: {'fast': Verdict.GREEN}, 'L1-refuse': {'default-bounds': Verdict.GREEN}})))
-    assert isinstance(load_results(results_path), Err)
+    loaded = load_results(results_path)
+    assert isinstance(loaded, Err) and expected in loaded.error.cause
     page_path = tmp_path / 'page.md'
     page_path.write_text(PAGE)
     assert main(['write', '--check', '--page', str(page_path), '--results', str(results_path)]) == 1
+    assert capsys.readouterr().err == f'refused: {loaded.error}\n'
