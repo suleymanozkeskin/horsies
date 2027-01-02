@@ -64,7 +64,7 @@ def test_key_rows_repair_types_and_facts_match_rust_code() -> None:
     assert '| `no_wait_app.signal_or_start` | `SignalOrStartOutcome` | `NoWaitSignalOrStartReason` | `MaybeSignaledOrStarted` (`LostReply` / `LostReply<RepairBySameCall>`) | no dedup key: `attempt.app().repeat`; dedup key: same call again only |' in text
     assert '| `app.signal_or_start` | `SignalOrStartOutcome` | `SignalOrStartReason` | `MaybeSignaledOrStarted` (`LostReply` / `LostReply<RepairBySameCall>`) | no dedup key: `app.repeat`; dedup key: same call again only |' in text
     assert 'Receivers: `app.*` = `Client`' in text
-    for expected in ('`CallerConnection`', '`WebUiRequest`', '`WebUiResponse`', '`Client::close(self) -> CloseOutcome`', '`KeyedStartOutcome`', '`OutboxInstallOutcome`'):
+    for expected in ('`CallerConnection`', '`WebUiRequest`', '`WebUiResponse`', '`Client::close(&self) -> CloseOutcome`', '`KeyedStartOutcome`', '`OutboxInstallOutcome`'):
         assert expected in text, expected
 
 
