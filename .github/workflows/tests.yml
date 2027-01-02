@@ -106,7 +106,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',python-wheel,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -161,7 +161,9 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    # A required check of main. GitHub counts a job as passed that is left out because a job before it failed. So this one runs then,
+    # and is red without what that job gives.
+    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',unit,'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -255,6 +257,7 @@ jobs:
           .github/scripts/test_third_party_licences.py
           .github/scripts/test_retry_release.py
           .github/scripts/test_evidence_still_holds.py
+          .github/scripts/test_jobs_of_a_pull_request.py
           .github/scripts/test_landing_plan.py
           .github/scripts/test_core_crates.py
           .github/scripts/test_core_layout.py
@@ -284,7 +287,7 @@ jobs:
 
   extension:
     needs: [scope, python-wheel]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',extension,')
     # The tests of perennial._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect to the database of
     # PERENNIAL_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
@@ -351,7 +354,7 @@ jobs:
 
   newest-pydantic:
     needs: [scope, python-wheel]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',newest-pydantic,')
     # The codec reads pydantic model classes and instances, and the dependency
     # has no upper bound. A user can install a newer pydantic than the lock
     # file holds. The tests are the codec unit tests and the integration tests
@@ -413,7 +416,7 @@ jobs:
 
   python-integration:
     needs: [scope, python-wheel]
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',python-integration,')
     # The Python client against a real server, on PostgreSQL 16. tests-full.yml
     # runs the same files on every supported major. The port: see `extension`.
     runs-on: ubuntu-latest
@@ -474,7 +477,7 @@ jobs:
 
   showcase:
     needs: [scope, python-wheel]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',showcase,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -553,7 +556,7 @@ jobs:
 
   webui:
     needs: scope
-    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_webui == 'true'
+    if: contains('full landing', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',webui,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -643,22 +646,19 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-  # A PR into program/0.8.0 runs only the Rust, Python and generated-files
-  # jobs that its paths need. A PR into any branch runs the TypeScript jobs
-  # only when its paths need them. Other events run every job.
+  # Chooses the jobs. A pull request runs the ones that its changed files need, a landing run the ones of its plan, and every other
+  # event each job of its scope.
   scope:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: write
     outputs:
-      run_rust: ${{ steps.landing.outputs.run_rust || steps.decide.outputs.run_rust }}
-      run_python: ${{ steps.decide.outputs.run_python }}
-      run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
-      # Outside a landing run the page job starts with the Python jobs and looks at the changed paths itself.
-      run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
+      # The names of the chosen jobs, with a comma on both sides of each.
+      jobs: ${{ steps.landing.outputs.jobs || steps.choose.outputs.jobs }}
+      run_rust: ${{ steps.landing.outputs.run_rust }}
+      run_generated: ${{ steps.landing.outputs.run_generated }}
       run_fault_harness: ${{ steps.landing.outputs.run_fault_harness }}
-      run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
       run_typescript_codegen: ${{ steps.landing.outputs.run_typescript_codegen }}
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
@@ -698,65 +698,20 @@ jobs:
         shell: bash
         run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The TypeScript client loads an addon that is built from the core. This
-      # file holds the TypeScript jobs and their runtime versions. Their type
-      # check covers two programs outside the client's folder
-      # (clients/typescript/tests/outside-programs).
-      - name: Decide the TypeScript jobs
-        id: decide_typescript
+      # A pull request starts the jobs that its changed files need: scripts/repository_graph.toml says which targets a job has. Every
+      # other run of every job starts each of them. A job that is left out counts as passed for a required check.
+      - name: Choose the jobs
+        id: choose
+        if: inputs.scope != 'landing'
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ crossclient/cross_language/ faults/tier1/clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
-            echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            python3 -I scripts/repository_graph.py --base "$BASE_SHA" --jobs 2> "$RUNNER_TEMP/reasons" | tee -a "$GITHUB_OUTPUT" || { cat "$RUNNER_TEMP/reasons"; exit 1; }
+            { echo 'The jobs of this pull request, each with its reason:'; cat "$RUNNER_TEMP/reasons"; } | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Decide the Rust, Python and generated-files jobs
-        id: decide
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ] || [ "$BASE_REF" != "program/0.8.0" ]; then
-            echo 'run_rust=true' >> "$GITHUB_OUTPUT"
-            echo 'run_python=true' >> "$GITHUB_OUTPUT"
-            echo 'run_generated=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$(git merge-base "$BASE_SHA" HEAD)"
-          # The jobs rust-lint and rust check and test every crate of the workspace.
-          # The Rust pages of the docs site hold the code blocks that
-          # perennial-docs-check builds.
-          if git diff --quiet "$base" HEAD -- core/ clients/rust/ clients/python/bridge/ clients/python/codegen/ website/src/content/docs/rust/ Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml; then
-            echo 'run_rust=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_rust=true' >> "$GITHUB_OUTPUT"
-          fi
-          # The generator renders the catalogs and the stubs from perennial-core
-          # (which derives its catalogs with perennial-core-derive). A change to
-          # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/perennial/_catalog/ clients/python/perennial/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/perennial/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
-            echo 'run_generated=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_generated=true' >> "$GITHUB_OUTPUT"
-          fi
-          # perennial._core is built from clients/python/bridge, core and
-          # core/derive with the root Cargo and toolchain files, so a change
-          # there can change a Python result. A PR that changes only the Rust
-          # client (clients/rust/), the generator, or the format and lint
-          # settings cannot: the Python jobs are skipped for it.
-          if git diff --quiet "$base" HEAD -- . ':(exclude)clients/rust/' ':(exclude)clients/python/codegen/' ':(exclude)rustfmt.toml' ':(exclude)clippy.toml'; then
-            echo 'run_python=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_python=true' >> "$GITHUB_OUTPUT"
+            python3 -I scripts/repository_graph.py --every-job | tee -a "$GITHUB_OUTPUT"
           fi
 
       - name: Cancel the run, because this job is red
@@ -776,7 +731,8 @@ jobs:
   # smaller scope. It is a required check of main (a branch-protection setting
   # of the owner).
   contract-check:
-    if: contains('full rehearsal landing', inputs.scope || 'full')
+    needs: scope
+    if: contains('full rehearsal landing', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',contract-check,')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -835,7 +791,8 @@ jobs:
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
   rust-fmt:
-    if: contains('full compile core clients landing', inputs.scope || 'full')
+    needs: scope
+    if: contains('full compile core clients landing', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',rust-fmt,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -867,7 +824,7 @@ jobs:
   # this job and the job `rust` repeat only the dependencies.
   rust-lint:
     needs: scope
-    if: contains('full compile core clients landing', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients landing', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',rust-lint,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -960,7 +917,8 @@ jobs:
   # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    # It runs also when the choice of the jobs failed: see the job `unit`.
+    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && (needs.scope.result != 'success' || contains(needs.scope.outputs.jobs, ',rust,'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1106,7 +1064,7 @@ jobs:
   # server of PERENNIAL_TEST_DATABASE_URL.
   rust-e2e:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',rust-e2e,')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1168,7 +1126,7 @@ jobs:
   # The live scenarios of the Rust client.
   rust-scenarios:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',rust-scenarios,')
     name: rust-scenarios (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -1250,7 +1208,7 @@ jobs:
   # red. The script takes the list of crates from the repository.
   outside-crates:
     needs: scope
-    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',outside-crates,')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1294,7 +1252,7 @@ jobs:
   # the job core-tests.
   core-tests-build:
     needs: scope
-    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',core-tests-build,')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -1351,7 +1309,7 @@ jobs:
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
     needs: [scope, core-tests-build]
-    if: contains('full rehearsal core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal core', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',core-tests,')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1455,7 +1413,7 @@ jobs:
   # fix is `cargo run -p perennial-codegen -- write clients/python/perennial`.
   generated-files:
     needs: scope
-    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_generated == 'true'
+    if: contains('full landing', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',generated-files,')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2093,7 +2051,7 @@ jobs:
   # typescript-addon.
   typescript:
     needs: [scope, typescript-addon]
-    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript,') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -2141,7 +2099,7 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-addon,')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -2248,7 +2206,7 @@ jobs:
   # the renderer's own tests.
   typescript-codegen:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-codegen,')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -2302,7 +2260,7 @@ jobs:
   # runs it.
   typescript-e2e:
     needs: [scope, typescript-addon]
-    if: contains('full rehearsal', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
+    if: contains('full rehearsal', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-e2e,') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -2366,7 +2324,7 @@ jobs:
   # executing any test or connecting to a database.
   fault-manifest-resolve:
     needs: [scope, python-wheel]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',fault-manifest-resolve,')
     runs-on: ubuntu-latest
     # It compiles nothing: the runner finds the Rust tests of the manifest in the
     # source text. The job takes about 2 minutes; the bound ends a job that hangs.

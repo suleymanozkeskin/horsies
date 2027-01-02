@@ -260,7 +260,7 @@ def test_a_group_with_no_crate_or_a_foreign_one_is_refused_before_a_compile(
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [('webui/src/lib/http.ts', 'true'), ('core/webui-dist/index.html', 'true'), ('core/src/lib.rs', 'false')]:
-        assert outputs_of(landing_plan.checks_of([path]), none)['run_webui'] == runs, path
+        assert (',webui,' in outputs_of(landing_plan.checks_of([path]), none)['jobs']) == (runs == 'true'), path
 
 
 def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() -> None:
@@ -337,6 +337,7 @@ SCRIPTS = '.github/scripts'
         (
             ['.github/workflows/fault-suite.yml'],
             {
+                'jobs': ',contract-check,rust-fmt,',
                 'run_fault_harness': 'true',
                 'ci_script_tests': f'{SCRIPTS}/test_group_verify.py {SCRIPTS}/test_images.py {SCRIPTS}/test_copy_images.py '
                 f'{SCRIPTS}/test_steps_fail_through_a_pipe.py',
@@ -344,7 +345,7 @@ SCRIPTS = '.github/scripts'
         ),
         (
             [f'{SCRIPTS}/landing_plan.py', f'{SCRIPTS}/test_landing_plan.py'],
-            {'ci_script_tests': f'{SCRIPTS}/test_landing_plan.py {SCRIPTS}/test_run_scopes.py'},
+            {'jobs': ',contract-check,rust-fmt,', 'ci_script_tests': f'{SCRIPTS}/test_landing_plan.py {SCRIPTS}/test_run_scopes.py'},
         ),
     ],
 )

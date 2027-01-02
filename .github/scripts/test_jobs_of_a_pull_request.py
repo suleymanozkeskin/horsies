@@ -1,0 +1,107 @@
+"""A pull request starts the jobs of tests.yml that its changed files need, by the dependency graph."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import repository_graph  # noqa: E402
+
+GRAPH = repository_graph.read_graph(ROOT)
+WORKFLOW = (ROOT / repository_graph.WORKFLOW_OF_THE_JOBS).read_text(encoding='utf-8')
+DECLARED = GRAPH.declared['jobs']
+JOBS = yaml.safe_load(WORKFLOW)['jobs']
+# These run in a run that is started by hand with a scope of its own, and never for a pull request.
+OF_ANOTHER_SCOPE = {'write-generated-files', *(name for name in JOBS if name.startswith('landing-'))}
+TEXTS_OF_A_PAGE = {'python-wheel', 'unit', 'generated-files'}
+RUST_CLIENT = {'rust', 'rust-e2e', 'rust-scenarios', 'rust-fmt', 'rust-lint', 'outside-crates', 'generated-files'}
+
+
+def started_by(*paths: str) -> set[str]:
+    chosen = GRAPH.select(paths, repository_graph.Run.RELEASE)
+    return set(repository_graph.jobs_of(GRAPH, chosen.targets, paths, WORKFLOW))
+
+
+@pytest.mark.parametrize(('paths', 'jobs'), [
+    (['README.md', 'docs/assets/readme/queue-throughput.png'], set[str]()),
+    (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], TEXTS_OF_A_PAGE),
+    (['website/src/content/docs/rust/quick-start/getting-started.md'], TEXTS_OF_A_PAGE | {'outside-crates'}),
+    (['website/src/content/docs/typescript/installation.md'], TEXTS_OF_A_PAGE | {'typescript', 'typescript-addon'}),
+    (['clients/rust/perennial/src/runs.rs'], RUST_CLIENT | {'python-wheel', 'unit'}),
+])
+def test_a_change_starts_only_the_jobs_that_it_needs(paths: list[str], jobs: set[str]) -> None:
+    assert started_by(*paths) == jobs
+
+
+def test_a_change_of_the_core_starts_what_is_built_from_it() -> None:
+    started = started_by('core/worker/src/worker/claim_pass.rs')
+    assert {'core-tests', 'core-tests-build', 'python-integration', 'typescript', 'typescript-e2e', *RUST_CLIENT} <= started
+    assert 'webui' not in started
+
+
+@pytest.mark.parametrize('path', ['.github/workflows/tests.yml', '.github/scripts/evidence_plan.py', 'a_new_folder/x'])
+def test_a_change_of_the_workflow_or_of_an_unknown_file_starts_every_job(path: str) -> None:
+    assert started_by(path) == set(DECLARED)
+
+
+def test_a_file_that_a_job_names_starts_it() -> None:
+    tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines())
+    texts = repository_graph.texts_of_the_jobs(WORKFLOW)
+    assert set(texts) == set(JOBS)
+    named = [(job, word) for job in DECLARED for word in sorted({word.removeprefix('./') for word in re.findall(r'[\w./-]+/[\w./-]+', texts[job])} & tracked)]
+    assert len(named) > 30
+    assert [(job, file) for job, file in named if job not in started_by(file)] == []
+
+
+def test_each_job_and_each_target_has_its_place() -> None:
+    assert set(DECLARED) == set(JOBS) - OF_ANOTHER_SCOPE - {'scope'}
+    core = {f'{package.name}: unit tests' for package in GRAPH.packages.values() if package.folder.split('/')[0] == 'core'}
+    covered = set[str]().union(*(core if name == '@core' else {name} for facts in DECLARED.values() for name in facts.get('targets', [])))
+    assert covered == set(GRAPH.targets)
+
+
+def test_a_job_that_makes_something_runs_with_each_job_that_needs_it() -> None:
+    needs = {name: {job['needs']} if isinstance(job.get('needs'), str) else set(job.get('needs', [])) for name, job in JOBS.items()}
+    for maker, facts in DECLARED.items():
+        assert {name for name, needed in needs.items() if maker in needed} == set(facts.get('builds_for', [])), maker
+
+
+def test_each_condition_asks_for_its_own_name() -> None:
+    for name in DECLARED:
+        assert re.findall(r"needs\.scope\.outputs\.jobs, '([^']*)'", JOBS[name]['if']) == [f',{name},'], name
+
+
+def test_a_required_check_runs_when_a_job_before_it_failed() -> None:
+    """GitHub counts a job as passed that is left out because a job before it failed."""
+    for name in ('unit', 'rust'):
+        assert "!cancelled() && (needs.scope.result != 'success' ||" in JOBS[name]['if']
+
+
+def test_the_program_gives_the_line_for_the_workflow() -> None:
+    done = subprocess.run([sys.executable, '-I', 'scripts/repository_graph.py', '--every-job'], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert done.stdout == f'jobs=,{",".join(DECLARED)},\n'
+    none = subprocess.run([sys.executable, '-I', 'scripts/repository_graph.py', '--base', 'HEAD', '--jobs'], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert none.stdout == 'jobs=,,\n'
+
+
+def test_a_pull_request_has_the_reach_of_the_release_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The rules by hand that make a landing short leave targets out, and a pull request has no other run after it."""
+    asked: list[repository_graph.Run] = []
+
+    def select(_repository: Path, _base: str, _head: str, run: repository_graph.Run) -> repository_graph.Selection:
+        asked.append(run)
+        return repository_graph.Selection({'Rust client live tests': 'a path'}, ())
+
+    monkeypatch.setattr(repository_graph, 'select_change', select)
+    monkeypatch.setattr(sys, 'argv', ['repository_graph.py', '--base', 'HEAD', '--jobs'])
+    assert repository_graph.main() == 0
+    assert asked == [repository_graph.Run.RELEASE]
+    assert capsys.readouterr().out == 'jobs=,rust-e2e,rust-scenarios,rust,\n'
