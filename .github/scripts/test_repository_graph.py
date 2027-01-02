@@ -79,16 +79,17 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         # The unit tests of Python compare the versions and the error pages of every client.
         ('clients/typescript/perennial/src/index.ts', 'Python unit tests', 'Python live tests'),
         ('core/store/baseline/0001_schema.sql', 'TypeScript live tests', 'the tests of the scripts'),
-        # Tests of the core that read a file outside their crate: the queries of the alerts, and the setting that a page and a fixture show.
+        # Tests of the core that read a file outside their crate: the queries of the alerts, and the setting that a fixture has.
         ('deploy/prometheus/perennial-alerts.yaml', 'perennial-core-telemetry: unit tests', 'perennial-core: unit tests'),
         ('deploy/prometheus/perennial-alerts.yaml', 'the metric labels and the text fields of the events', 'the snapshot of the metric catalog'),
-        ('website/src/content/docs/troubleshooting/pgbouncer.md', 'perennial-core-store: unit tests', 'perennial-core: unit tests'),
-        ('website/src/content/docs/troubleshooting/pgbouncer.md', 'the Python tests of the changelog and the pages', 'Python live tests'),
+        # The page shows the line of the fixture, and a text check compares the two.
+        ('website/src/content/docs/troubleshooting/pgbouncer.md', 'the page of PgBouncer', 'perennial-core-store: unit tests'),
+        ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'the page of PgBouncer', 'perennial-core: unit tests'),
         ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'perennial-core-store: unit tests', 'perennial-core: unit tests'),
         ('clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini', 'Python live tests', 'TypeScript live tests'),
         # A unit test of the generator reads the version of the package.
         ('clients/typescript/perennial/package.json', 'perennial-typescript-codegen: unit tests', 'perennial-typescript: unit tests'),
-        ('website/src/content/docs/workers/heartbeats-recovery.md', 'the unit tests of the fault harness', 'Python live tests'),
+        ('website/src/content/docs/workers/heartbeats-recovery.md', 'the limits that the fault rows cite', 'the unit tests of the fault harness'),
         ('website/src/content/docs/concepts/guarantees.md', 'the guarantees page against its evidence', 'the unit tests of the fault harness'),
     ],
 )
@@ -101,10 +102,10 @@ def test_a_change_reaches_what_depends_on_it(path: str, reached: str, not_reache
 @pytest.mark.parametrize(
     ('client', 'chosen'),
     [
-        ('python', {'the generated files', 'the files of the Python client', 'first stage: the Python examples of the docs', 'Python unit tests', 'the skill examples of the Python client'}),
+        ('python', {'first stage: the Python examples of the docs', 'the skill files of the Python package', 'the searches through the texts', 'the skill examples of the Python client'}),
         # `config_and_checks.rs` includes a skill file, and docs-check compiles every block.
-        ('rust', {'the generated files', 'Python unit tests', 'perennial-engine: unit tests', 'the Rust blocks of the docs pages and the skill files'}),
-        ('typescript', {'the generated files', 'Python unit tests', 'the files of the TypeScript client', 'TypeScript unit tests', 'the skill examples of the TypeScript client'}),
+        ('rust', {'the searches through the texts', 'perennial-engine: unit tests', 'the Rust blocks of the docs pages and the skill files'}),
+        ('typescript', {'the searches through the texts', 'the TypeScript blocks of the docs pages and the skill files', 'TypeScript unit tests', 'the skill examples of the TypeScript client'}),
     ],
 )
 def test_a_skill_file_starts_only_what_reads_it(client: str, chosen: set[str]) -> None:
@@ -138,7 +139,6 @@ READS_NEARLY_ALL = frozenset({'the generated files'})
 # In these folders a path is often only an example. Their tests run in every landing.
 RUN_IN_EVERY_LANDING = ('.github/', 'ci/', 'scripts/')
 NAMED_AND_NOT_READ = {
-    ('clients/python/tests/unit/test_docs_errors_reference.py', 'website/src/content/docs/changelog.md'): 'the search leaves this page out',
     ('clients/typescript/tests/unit/tools/get_docs_output_folder.test.ts', 'website/public/llms.txt'): 'a file of a planted checkout has this name',
 }
 
@@ -151,7 +151,7 @@ def test_a_program_that_names_a_page_or_a_deploy_file_is_started_by_it() -> None
         ['git', 'grep', '-noE', r'(website|deploy)/[A-Za-z0-9_./-]+\.[a-z]+', '--', '*.py', '*.rs', '*.ts', ':!website/'], cwd=ROOT, capture_output=True, text=True, check=True,
     ).stdout.splitlines()
     named = {(source, path) for source, _line, path in (line.split(':', 2) for line in lines) if path in tracked and not source.startswith(RUN_IN_EVERY_LANDING)}
-    assert len(named) > 10
+    assert len(named) > 15
     assert NAMED_AND_NOT_READ.keys() <= named, 'a pair that no source names any more'
     lost = [(source, path) for source, path in sorted(named - NAMED_AND_NOT_READ.keys()) if not (set(GRAPH.select([source]).targets) & set(GRAPH.select([path]).targets)) - READS_NEARLY_ALL]
     assert lost == []

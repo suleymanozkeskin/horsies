@@ -131,12 +131,6 @@ bun test --tsconfig-override ./tests/tsconfig.json --reporter=junit --reporter-o
 python3 -I ../../.github/scripts/every_test_file_passed.py "$bun_test_report" "${bun_test_folders[@]}"
 rm -f "$bun_test_report"
 
-# Every TypeScript block of the docs pages and the skill files compiles against the
-# client's source with tsc of TypeScript 7 and tsc of TypeScript 6.0. A block that
-# is not meant to compile carries a marker with its reason (tests/docs-check/extract.ts).
-print_step_title "Compile the TypeScript blocks of the docs and the skill files"
-bun tests/docs-check/run.ts
-
 # The unit and typing suites run on Node (`node:test`) as well as Bun, exercising
 # the N-API addon, codec/schema, IDs, definitions, graph builder, config validation,
 # CLI binary, and TypeScript compiler checks under Node's runtime.

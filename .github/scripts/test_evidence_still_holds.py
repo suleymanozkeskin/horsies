@@ -215,7 +215,7 @@ def test_a_wrong_call_gives_no_answer(release: Release) -> None:
 
 @pytest.mark.parametrize('path', [
     'clients/rust/perennial/README.md', 'clients/python/perennial/.agents/skills/perennial/SKILL.md', 'CHANGELOG.md', 'README.md', 'website/public/llms.txt',
-    'website/src/content/docs/changelog.md', 'website/src/content/docs/rust/quick-start/getting-started.md', '.github/workflows/tests.yml',
+    'website/src/content/docs/troubleshooting/pgbouncer.md', 'website/src/content/docs/changelog.md', 'website/src/content/docs/rust/quick-start/getting-started.md', '.github/workflows/tests.yml',
 ])
 def test_these_files_may_differ_after_the_proof(path: str) -> None:
     kept, refused = rule.sort_paths(GRAPH, [path])
@@ -226,7 +226,7 @@ def test_these_files_may_differ_after_the_proof(path: str) -> None:
     *(file + 'x' if file.endswith('/') else file for file in repository_graph.MAKES_THE_EVIDENCE),
     'core/worker/src/worker/claim_pass.rs', 'core/README.md', 'clients/rust/perennial/.agents/skills/perennial/tasks.md', 'clients/python/tests/unit/test_run_deadline.py',
     'core/tests/fixtures/stored_forms/README.md', 'Cargo.lock', 'rust-toolchain.toml', 'clients/python/uv.lock', 'clients/typescript/bun.lock',
-    'website/src/content/docs/workers/heartbeats-recovery.md', 'website/src/content/docs/troubleshooting/pgbouncer.md', 'core/' + 'a_new_file.rs', 'a_new_folder/x',
+    'website/src/content/docs/workers/heartbeats-recovery.md', 'core/' + 'a_new_file.rs', 'a_new_folder/x',
 ])
 def test_these_files_are_inputs_of_the_proofs(path: str) -> None:
     kept, refused = rule.sort_paths(GRAPH, [path])

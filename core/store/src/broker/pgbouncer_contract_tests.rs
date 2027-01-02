@@ -723,20 +723,20 @@ async fn the_connect_query_of_an_entry_gives_its_sessions_the_settings_of_the_co
     }
 }
 
-/// The line that the check prints stands in the docs page of PgBouncer and in the entry of
-/// the fixture, so a change of a setting changes all three.
+/// The line that the check prints stands in the entry of the fixture, so a change of a setting changes both. The docs page shows
+/// the line of the fixture: `clients/python/tests/texts/test_pooler_page.py`.
 #[test]
-fn the_docs_and_the_fixture_have_the_connect_query_of_the_core() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn the_fixture_has_the_connect_query_of_the_core() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini");
     let line = connect_query_of_a_pooler_entry();
-    for file in [
-        "website/src/content/docs/troubleshooting/pgbouncer.md",
-        "clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini",
-    ] {
-        let text = std::fs::read_to_string(root.join(file))
-            .unwrap_or_else(|error| panic!("read {file}: {error}"));
-        assert!(text.contains(&line), "{file} must hold this text: {line}");
-    }
+    let text = std::fs::read_to_string(&file)
+        .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+    assert!(
+        text.contains(&line),
+        "{} must hold this text: {line}",
+        file.display()
+    );
 }
 
 /// Python `test_pgbouncer_contract.py::test_statement_pool_fails_loudly_for_runtime_transactions`,

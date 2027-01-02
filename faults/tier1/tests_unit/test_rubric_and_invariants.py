@@ -24,7 +24,6 @@ from faults.tier1.harness.invariants import (
     FAIL_CLOSED_EXIT_CODES,
     SIGKILL_EXIT_CODE,
     ExitExpectation,
-    HarnessCheckError,
     InvariantReport,
     WorkerExitObservation,
     check_worker_exits,
@@ -33,12 +32,10 @@ from faults.tier1.harness.invariants import (
     evaluate_inv6_keyed_and_schedules,
 )
 from faults.tier1.harness.report import (
-    DOC_LIMIT_REF_RE,
     BaselineReporter,
     RowRecord,
     Verdict,
     markdown_heading_anchors,
-    slugify_markdown_heading,
     validate_row_record,
 )
 from faults.tier1.harness.verdicts import (
@@ -177,71 +174,6 @@ def test_validate_row_record_enforces_fault_proof_and_amber_citation() -> None:
     # INCONCLUSIVE / SETUP_FAILED / NOT_EXERCISED need no fault_proof.
     for no_proof_verdict in (Verdict.INCONCLUSIVE, Verdict.SETUP_FAILED, Verdict.NOT_EXERCISED):
         validate_row_record(_make_record(no_proof_verdict, fault_proof=None))
-
-
-def test_markdown_heading_anchors_slugifies_and_skips_code_fences() -> None:
-    assert slugify_markdown_heading('Rule: Thresholds Hold the Heartbeats') == (
-        'rule-thresholds-hold-the-heartbeats'
-    )
-    assert slugify_markdown_heading('Stale CLAIMED → PENDING') == 'stale-claimed--pending'
-    sample = (
-        '## Real Section\n'
-        'Body text.\n'
-        '```text\n'
-        '# Comment Inside Fence\n'
-        '```\n'
-        '### Empty Section\n'
-        '### Next Section\n'
-        'More text.\n'
-    )
-    anchors = markdown_heading_anchors(sample)
-    assert anchors == {
-        'real-section': True,
-        'empty-section': False,
-        'next-section': True,
-    }
-
-
-def test_amber_doc_limit_refs_resolve_to_real_doc_headings() -> None:
-    from faults.tier1.harness import verdicts as verdicts_mod
-
-    refs = {
-        L2_DOC_LIMIT_REF,
-        L4_FAIL_CLOSED_DOC_REF,
-        L5_DOC_LIMIT_REF,
-        L44_DOC_LIMIT_REF,
-        L45_DOC_LIMIT_REF,
-    }
-    for attr_name in dir(verdicts_mod):
-        if attr_name.endswith('_DOC_LIMIT_REF') or attr_name.endswith('_DOC_REF'):
-            val = getattr(verdicts_mod, attr_name)
-            if isinstance(val, str):
-                refs.add(val)
-
-    for py_path in [*sorted(TESTS_DIR.glob('test_*.py')), HARNESS_DIR / 'verdicts.py']:
-        text = py_path.read_text(encoding='utf-8')
-        # Forbid brittle line-number doc_limit_ref strings anywhere in tests or verdicts.
-        line_refs = re.findall(r"'(website/src/content/docs/[^']+:\d+(?:-\d+)?)'", text)
-        assert not line_refs, (
-            f'{py_path.relative_to(REPO_ROOT)} must cite doc headings (path#anchor), '
-            f'not line numbers: {line_refs}'
-        )
-        for match in re.finditer(r"'(website/src/content/docs/[^'#]+#[^']+)'", text):
-            refs.add(match.group(1))
-
-    assert len(refs) >= 5
-    for ref in sorted(refs):
-        m = DOC_LIMIT_REF_RE.fullmatch(ref)
-        assert m is not None, f'Malformed doc_limit_ref (expected path#anchor): {ref!r}'
-        doc_path = REPO_ROOT / m.group('path')
-        assert doc_path.is_file(), f'doc_limit_ref file does not exist: {doc_path}'
-        anchors = markdown_heading_anchors(doc_path.read_text(encoding='utf-8'))
-        anchor = m.group('anchor')
-        assert anchor in anchors, (
-            f'doc_limit_ref {ref!r} anchor #{anchor} not found in {doc_path.name}; '
-            f'available anchors: {sorted(anchors)}'
-        )
-        assert anchors[anchor], f'doc_limit_ref {ref!r} points to an empty section'
 
 
 def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> None:
@@ -6906,9 +6838,7 @@ def test_l5_run_lease_constants_match_core_and_bounds() -> None:
         RUN_LEASE_WATCH_TICK_MS,
         DEFAULT_BOUNDS_TIMING,
         FAIL_CLOSED_KILL_MARGIN_MS,
-        FAIL_CLOSED_WINDOW_DIVISOR,
         FAST_TIMING,
-        RUNNER_BEAT_LANDING_ALLOWANCE_MS,
     )
     from faults.tier1.harness.verdicts import (
         RUN_LEASE_ENDED_EXIT_CODE as VERDICT_RUN_LEASE_CODE,
@@ -8119,7 +8049,6 @@ def test_l39b_probe_start_names_the_gate() -> None:
 
 
 def test_end_send_wait_pinned_to_core() -> None:
-    import re
     from pathlib import Path
 
     from faults.tier1.app import config as cfg

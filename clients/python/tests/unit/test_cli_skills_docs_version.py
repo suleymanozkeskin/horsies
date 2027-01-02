@@ -22,7 +22,8 @@ from perennial.core.skills_installer import (
     read_packaged_skill,
 )
 
-SKILL_FILE_NAMES = {'SKILL.md', 'tasks.md', 'workflows.md', 'configs.md', 'monitoring.md'}
+# texts/test_skill_files.py says which files these are.
+SKILL_FILE_NAMES = {path.name for path in (Path(perennial.__file__).parent / '.agents/skills/perennial').iterdir()}
 
 
 def test_version_prints_the_package_version(capsys: pytest.CaptureFixture[str]) -> None:

@@ -27,8 +27,12 @@ JOBS = {**TESTS['jobs'], **DOCS['jobs']}
 NOT_CHOSEN = {'scope', 'choose', 'deploy'}
 # These run in a run that is started by hand with a scope of its own, and never for a pull request.
 OF_ANOTHER_SCOPE = {'write-generated-files', *(name for name in JOBS if name.startswith('landing-'))}
-TEXTS_OF_A_PAGE = {'docs-build', 'python-wheel', 'unit', 'generated-files'}
-RUST_CLIENT = {'rust', 'rust-e2e', 'rust-scenarios', 'rust-fmt', 'rust-lint', 'outside-crates', 'generated-files'}
+A_PAGE = {'docs-build', 'texts'}
+RUST_CLIENT = {'texts', 'python-wheel', 'unit', 'rust', 'rust-e2e', 'rust-scenarios', 'rust-fmt', 'rust-lint', 'outside-crates', 'generated-files'}
+
+
+def targets_of(*paths: str) -> set[str]:
+    return set(GRAPH.select(paths, repository_graph.Run.RELEASE).targets)
 
 
 def started_by(*paths: str) -> set[str]:
@@ -39,19 +43,85 @@ def started_by(*paths: str) -> set[str]:
 @pytest.mark.parametrize(('paths', 'jobs'), [
     (['CONTRIBUTING.md', 'docs/other.md'], set[str]()),
     (['docs/assets/readme/queue-throughput.png'], {'docs-build'}),
-    (['README.md'], {'python-wheel'}),
-    (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], TEXTS_OF_A_PAGE),
-    (['website/src/content/docs/rust/quick-start/getting-started.md'], TEXTS_OF_A_PAGE | {'outside-crates'}),
-    (['website/src/content/docs/typescript/installation.md'], TEXTS_OF_A_PAGE | {'typescript', 'typescript-addon'}),
-    (['clients/rust/perennial/src/runs.rs'], RUST_CLIENT | {'python-wheel', 'unit'}),
+    (['README.md'], {'texts'}),
+    (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], A_PAGE),
+    (['README.md', 'website/public/llms.txt', 'website/src/assets/readme/queue-throughput.png', 'website/src/content/docs/benchmarks.md', 'website/src/content/docs/index.mdx'], A_PAGE),
+    (['website/src/content/docs/rust/quick-start/getting-started.md'], A_PAGE | {'outside-crates'}),
+    (['website/src/content/docs/typescript/quick-start/getting-started.md'], A_PAGE | {'typescript-pages'}),
+    (['clients/rust/perennial/src/runs.rs'], RUST_CLIENT),
 ])
 def test_a_change_starts_only_the_jobs_that_it_needs(paths: list[str], jobs: set[str]) -> None:
     assert started_by(*paths) == jobs
 
 
+SITE, SEARCHES = 'the build of the site', 'the searches through the texts'
+EXAMPLES = 'first stage: the Python examples of the docs'
+
+
+@pytest.mark.parametrize(('paths', 'targets'), [
+    (['website/src/content/docs/benchmarks.md'], {SITE, SEARCHES}),
+    (['website/src/content/docs/quick-start/getting-started.md'], {SITE, SEARCHES, EXAMPLES}),
+    (['website/src/content/docs/tasks/errors.md'], {SITE, SEARCHES, 'the Python pages of the codes'}),
+    (['website/src/content/docs/typescript/tasks/errors.md'], {SITE, SEARCHES, 'the TypeScript page of the codes', 'the TypeScript blocks of the docs pages and the skill files'}),
+    (['website/src/content/docs/troubleshooting/pgbouncer.md'], {SITE, SEARCHES, 'the page of PgBouncer', EXAMPLES}),
+    (['website/src/content/docs/workers/heartbeats-recovery.md'], {SITE, SEARCHES, 'the limits that the fault rows cite', EXAMPLES}),
+    (['website/src/content/docs/concepts/guarantees.md'], {SITE, SEARCHES, 'the guarantees page against its evidence'}),
+    (['README.md'], {SEARCHES, 'the README of the Python package'}),
+    (['CHANGELOG.md'], {SITE, SEARCHES, 'the two changelogs'}),
+    (['website/src/content/docs/changelog.md'], {SITE, SEARCHES, 'the two changelogs'}),
+])
+def test_a_change_of_a_text_starts_exactly_what_opens_it(paths: list[str], targets: set[str]) -> None:
+    assert all((ROOT / path).is_file() for path in paths)
+    assert targets_of(*paths) == targets
+
+
+def test_no_text_starts_a_build_of_the_product() -> None:
+    """The rule for each page, changelog, README and skill file of the repository, also for one that is added later."""
+    tracked = subprocess.run(['git', 'ls-files', '*.md', '*.mdx'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    texts = [path for path in tracked if path.startswith('website/src/content/') or path in ('README.md', 'CHANGELOG.md', 'CONTRIBUTING.md')]
+    assert len(texts) > 150
+    blocks = {'the Rust blocks of the docs pages and the skill files', 'the TypeScript blocks of the docs pages and the skill files'}
+    allowed = {SITE, EXAMPLES, *blocks, *(name for name in DECLARED['texts']['targets'])}
+    assert {path: found for path in texts if (found := targets_of(path) - allowed)} == {}
+    assert {path: found for path in texts if (found := started_by(path) - {'docs-build', 'texts', 'outside-crates', 'typescript-pages'})} == {}
+
+
+def test_a_text_check_has_a_command_that_builds_nothing() -> None:
+    for name in DECLARED['texts']['targets']:
+        if name != EXAMPLES:
+            words = ' '.join(repository_graph.command_of(GRAPH.targets[name], GRAPH.declared))
+            assert '--no-project' in words or words.startswith('python3 -I '), name
+
+
+def test_a_page_starts_the_check_of_its_blocks_only_when_it_has_some(tmp_path: Path) -> None:
+    graph = repository_graph.Graph(tmp_path, [], {'parts': {'website': {'files': ['website/']}}, 'packages': {}, 'targets': {'blocks': {'reads': ['website'], 'only_with': '```python'}}, 'every_package_uses': []})
+    for name, text in {'with': 'a\n```python\n', 'without': 'a\n'}.items():
+        (tmp_path / 'website').mkdir(exist_ok=True)
+        (tmp_path / f'website/{name}.md').write_text(text, encoding='utf-8')
+    chosen = {path: set(graph.select([path]).targets) for path in ('website/with.md', 'website/without.md', 'website/that-is-gone.md', 'website/program.py')}
+    assert chosen == {'website/with.md': {'blocks'}, 'website/without.md': set(), 'website/that-is-gone.md': {'blocks'}, 'website/program.py': {'blocks'}}
+
+
+def steps_of(job: str) -> list[str]:
+    return [step.get('if', '') for step in JOBS[job]['steps']]
+
+
+def test_each_target_of_a_job_has_a_step_that_runs_for_it() -> None:
+    """Else a job would start for a target and run nothing of it."""
+    by_step = {job for job in DECLARED if any('outputs.targets' in condition for condition in steps_of(job))}
+    assert {'unit', 'rust', 'texts', 'outside-crates', 'python-integration'} <= by_step
+    for job in DECLARED:
+        named = set(re.findall(r"outputs\.targets\), '([^']*)'", ' '.join(steps_of(job))))
+        own = repository_graph.targets_of_the_job(GRAPH, job)
+        assert named <= own, job
+        if job in by_step:
+            with_a_command = {name for name in own if 'command' in GRAPH.targets[name]} if job == 'texts' else set[str]()
+            assert own <= named | with_a_command, job
+
+
 def test_a_change_of_the_core_starts_what_is_built_from_it() -> None:
     started = started_by('core/worker/src/worker/claim_pass.rs')
-    assert {'core-tests', 'core-tests-build', 'python-integration', 'typescript', 'typescript-e2e', *RUST_CLIENT} <= started
+    assert {'core-tests', 'core-tests-build', 'python-integration', 'typescript', 'typescript-e2e', *RUST_CLIENT - {'texts'}} <= started
     assert 'webui' not in started
 
 
@@ -68,13 +138,13 @@ def test_a_file_that_a_job_names_starts_it() -> None:
     assert [(job, file) for job, file in named if job not in started_by(file)] == []
 
 
-def test_a_file_behind_a_link_starts_the_build_that_takes_the_link() -> None:
+def test_a_file_behind_a_link_starts_the_check_of_the_package_that_takes_it() -> None:
     listed = subprocess.run(['git', 'ls-files', '-s'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
     links = [line.partition('\t')[2] for line in listed if line.startswith('120000 ')]
     assert 'clients/python/README.md' in links
     for link in links:
         behind = (ROOT / link).resolve().relative_to(ROOT).as_posix()
-        assert 'python-wheel' in started_by(behind) and link.startswith('clients/python/'), (link, behind)
+        assert 'the README of the Python package' in targets_of(behind) and link.startswith('clients/python/'), (link, behind)
 
 
 def test_each_job_and_each_target_has_its_place() -> None:
@@ -127,9 +197,11 @@ def test_a_push_that_deploys_the_site_builds_it_first() -> None:
 
 def test_the_program_gives_the_line_for_the_workflow() -> None:
     done = subprocess.run([sys.executable, '-I', 'scripts/repository_graph.py', '--every-job'], cwd=ROOT, capture_output=True, text=True, check=True)
-    assert done.stdout == f'jobs=,{",".join(DECLARED)},\n'
+    targets, jobs = done.stdout.splitlines()
+    assert json.loads(targets.removeprefix('targets=')) == list(GRAPH.targets)
+    assert jobs == f'jobs=,{",".join(DECLARED)},'
     none = subprocess.run([sys.executable, '-I', 'scripts/repository_graph.py', '--base', 'HEAD', '--jobs'], cwd=ROOT, capture_output=True, text=True, check=True)
-    assert none.stdout == 'jobs=,,\n'
+    assert none.stdout == 'targets=[]\njobs=,,\n'
 
 
 def test_a_pull_request_has_the_reach_of_the_release_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -144,7 +216,7 @@ def test_a_pull_request_has_the_reach_of_the_release_run(monkeypatch: pytest.Mon
     monkeypatch.setattr(sys, 'argv', ['repository_graph.py', '--base', 'HEAD', '--jobs'])
     assert repository_graph.main() == 0
     assert asked == [repository_graph.Run.RELEASE]
-    assert capsys.readouterr().out == 'jobs=,rust-e2e,rust-scenarios,rust,\n'
+    assert capsys.readouterr().out == 'targets=["Rust client live tests"]\njobs=,rust-e2e,rust-scenarios,rust,\n'
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,15 +263,15 @@ def jobs_of_a_push(pushes: Pushes, before: str, after: str) -> set[str]:
     done = subprocess.run(
         [sys.executable, '-I', 'scripts/repository_graph.py', '--jobs-of-a-push-after', before, '--head', after], cwd=pushes.repository, capture_output=True, text=True, check=True
     )
-    return set(done.stdout.strip().removeprefix('jobs=').strip(',').split(','))
+    return set(done.stdout.splitlines()[-1].removeprefix('jobs=').strip(',').split(','))
 
 
 def test_a_push_starts_the_jobs_of_its_own_files(pushes: Pushes) -> None:
-    assert jobs_of_a_push(pushes, pushes.rust, pushes.page) == TEXTS_OF_A_PAGE
+    assert jobs_of_a_push(pushes, pushes.rust, pushes.page) == A_PAGE
 
 
 def test_a_push_of_two_merges_starts_the_jobs_of_both(pushes: Pushes) -> None:
-    assert jobs_of_a_push(pushes, pushes.first, pushes.page) == TEXTS_OF_A_PAGE | RUST_CLIENT
+    assert jobs_of_a_push(pushes, pushes.first, pushes.page) == A_PAGE | RUST_CLIENT
 
 
 @pytest.mark.parametrize('before', ['0' * 40, '', 'f' * 40, 'HEAD~1', 'beside'])

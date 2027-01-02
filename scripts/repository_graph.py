@@ -12,8 +12,8 @@ The graph is made new for each change, from the tree of the base and the tree of
   a removed and an added one.
 A file that no rule owns starts every target, and `faults` names the rule to add. `faults` also names each rule that matches no file
 any more. .github/scripts/test_repository_graph.py is red while there is one.
-`--jobs` prints one line for $GITHUB_OUTPUT, `jobs=,<job>,<job>,`, with the jobs of WORKFLOWS_OF_THE_JOBS that a pull request needs, and says
-why on the standard error. `--every-job` prints the line with each of them.
+`--jobs` prints two lines for $GITHUB_OUTPUT: `targets=<JSON list>` with the chosen targets, and `jobs=,<job>,<job>,` with the jobs of WORKFLOWS_OF_THE_JOBS that a pull request needs, and says
+why on the standard error. `--every-job` prints the lines with each of them.
 `--jobs-of-a-push-after` does the same for a push, from the commit that the branch had before it. Without a usable one it prints each job.
 Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
 """
@@ -45,7 +45,7 @@ WORKSPACE: Final[str] = '@workspace'
 # What a graph needs of a tree: a pathspec of git, and the files that it matches.
 READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
     ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
-    'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
+    ':(glob)**/*.md': re.compile(r'.*\.md'), ':(glob)**/*.mdx': re.compile(r'.*\.mdx'), 'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
 }
 # The files that decide what the evidence of a release is: the rule of .github/scripts/evidence_still_holds.py with this graph, the run
 # that makes the evidence, its servers and tools, and the program that judges it. No part with `read_by_no_proof` may own one of them.
@@ -86,8 +86,9 @@ class Selection:
 
 
 def command_of(target: Mapping[str, Any], declared: Mapping[str, Any]) -> tuple[str, ...]:
-    """The words of the command of a guard, with `@pytest` spelled out."""
-    return tuple(word for part in target['command'] for word in (declared['pytest'] if part == '@pytest' else (part,)))
+    """The words of the command of a guard, with `@pytest` and `@text_pytest` spelled out."""
+    spelled: Mapping[str, list[str]] = {'@pytest': declared['pytest'], '@text_pytest': declared.get('text_pytest', [])}
+    return tuple(word for part in target['command'] for word in spelled.get(part, (part,)))
 
 
 def covers(pattern: str, path: str) -> bool:
@@ -259,6 +260,11 @@ class Graph:
                 found[name] = set(self.targets)
         return {node: frozenset(targets) for node, targets in found.items()}
 
+    def _is_a_page_without(self, path: str, text: str) -> bool:
+        """Whether `path` is a page of this tree in which `text` does not stand. A page that is not there counts as one that has it."""
+        file = self.root / path
+        return path.endswith(('.md', '.mdx')) and file.is_file() and text not in file.read_text(encoding='utf-8')
+
     def select(self, changed: Iterable[str], run: Run = Run.LANDING) -> Selection:
         """Each target that a changed path starts, with the first path that does."""
         reached = self.targets_of_nodes(run)
@@ -270,7 +276,9 @@ class Graph:
             if not targets and not (owner in self.parts and 'reaches_no_target' in self.parts[owner]):
                 everything.append(path)
             for target in targets:
-                because.setdefault(target, path)
+                only_with = self.targets[target].get('only_with')
+                if only_with is None or not self._is_a_page_without(path, only_with):
+                    because.setdefault(target, path)
         if everything:
             because = {target: because.get(target, everything[0]) for target in self.targets}
         return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
@@ -303,19 +311,23 @@ def texts_of_the_jobs(root: Path) -> dict[str, str]:
     return {job['name']: job['text'] for text in jobs for job in JOB.finditer(text)}
 
 
+def targets_of_the_job(graph: Graph, job: str) -> frozenset[str]:
+    """The targets that a job holds, with `@core` spelled out."""
+    core = frozenset(f'{package.name}: unit tests' for package in graph.packages.values() if package.folder.split('/')[0] == 'core')
+    return frozenset().union(*(core if name == CORE else {name} for name in graph.declared['jobs'][job].get('targets', [])))
+
+
 def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], texts: Mapping[str, str]) -> dict[str, str]:
     """The jobs that a pull request starts, each with the reason: a chosen target, a changed file that its text names, or a part that
     starts every job. `chosen` are the targets of the release run for the changed files, and `texts` the one of each job."""
     declared: Mapping[str, Mapping[str, list[str]]] = graph.declared['jobs']
     targets, paths = frozenset(chosen), list(changed)
-    core = frozenset(f'{package.name}: unit tests' for package in graph.packages.values() if package.folder.split('/')[0] == 'core')
     because: dict[str, str] = {}
     for path in paths:
         if 'starts_every_job' in graph.parts.get(graph.owner_of(path) or '', {}):
             because.update(dict.fromkeys(declared.keys() - because.keys(), path))
-    for job, facts in declared.items():
-        own = frozenset().union(*(core if name == CORE else {name} for name in facts.get('targets', [])))
-        if found := sorted(own & targets):
+    for job in declared:
+        if found := sorted(targets_of_the_job(graph, job) & targets):
             because.setdefault(job, found[0])
         elif named := next((path for path in paths if re.search(rf'(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w/-])', texts.get(job, ''))), None):
             because.setdefault(job, named)
@@ -323,6 +335,11 @@ def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], texts: 
         if user := next((one for one in facts.get('builds_for', []) if one in because), None):
             because.setdefault(job, user)
     return {job: because[job] for job in declared if job in because}
+
+
+def line_of_the_targets(targets: Iterable[str]) -> str:
+    """The output for the condition of a step: `contains(fromJSON(needs.scope.outputs.targets), 'Python unit tests')`."""
+    return f'targets={json.dumps(list(targets))}'
 
 
 def line_of_the_jobs(jobs: Iterable[str]) -> str:
@@ -410,7 +427,9 @@ def main() -> int:
             print(f'each job, because no commit {given.jobs_of_a_push_after!r} is below {given.head}', file=sys.stderr)
             given.every_job = True
     if given.every_job:
-        print(line_of_the_jobs(tomllib.loads(DECLARED.read_text(encoding='utf-8'))['jobs']))
+        graph = read_graph(REPOSITORY)
+        print(line_of_the_targets(graph.targets))
+        print(line_of_the_jobs(graph.declared['jobs']))
         return 0
     if given.base is None:
         parser.error('--base is needed')
@@ -427,9 +446,13 @@ def main() -> int:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
     if given.jobs:
         changed = git(REPOSITORY, 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), given.head).split('\0')[:-1]
-        jobs = jobs_of(read_graph(REPOSITORY), chosen.targets, changed, texts_of_the_jobs(REPOSITORY))
+        read = read_graph(REPOSITORY)
+        jobs = jobs_of(read, chosen.targets, changed, texts_of_the_jobs(REPOSITORY))
         for job, reason in jobs.items():
             print(f'- {job}: {reason}', file=sys.stderr)
+        # A job that starts for one of its files, or for the workflow, runs all that it holds.
+        whole = {name for job, reason in jobs.items() if reason in changed for name in targets_of_the_job(read, job)}
+        print(line_of_the_targets(name for name in read.targets if name in chosen.targets or name in whole))
         print(line_of_the_jobs(jobs))
         return 0
     if given.json:

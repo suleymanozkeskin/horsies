@@ -194,6 +194,7 @@ jobs:
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Typecheck the package, the tools and the tests
+        if: contains(fromJSON(needs.scope.outputs.targets), 'the files of the Python client') || contains(fromJSON(needs.scope.outputs.targets), 'the types of the Python client, its tools and its tests')
         run: clients/python/tools/typecheck.sh
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`
@@ -201,24 +202,19 @@ jobs:
       # has not turned on; the last command runs those rules. E902 is a path that
       # Ruff cannot read: without it, Ruff only warns and checks the other paths.
       - name: kein-slop
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'first stage: kein-slop')"
         working-directory: clients/python
         run: |
           uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check perennial tests
           uvx --python 3.13 --from kein-slop==0.2.1 --with ruff==0.17.8 kein-slop doctor
           uvx ruff@0.17.8 check --no-cache --select E902,B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 perennial tests
 
-      # Type-check the python blocks of the docs and the skill files with
-      # pyright in strict mode. A block that is not meant to check carries a
-      # marker with its reason. See clients/python/tests/docs_examples/extract.py.
-      - name: Typecheck doc examples
-        working-directory: clients/python
-        run: uv run --no-sync python -m tests.docs_examples.check
-
       # A unit test runs the generators of the specification, and those of the
       # Rust files format their text with the pinned rustfmt. rustup is
       # preinstalled on the runner; with no argument it installs the toolchain
       # and components that rust-toolchain.toml names.
       - name: Install the Rust toolchain
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'Python unit tests') || contains(fromJSON(needs.scope.outputs.targets), 'the functions of the Python library that may raise') || contains(fromJSON(needs.scope.outputs.targets), 'the alerts and the dashboard against the metric catalog') || contains(fromJSON(needs.scope.outputs.targets), 'first stage: the bounds registry of the Python client')"
         run: |
           rustup toolchain install
           rustfmt --version
@@ -226,22 +222,98 @@ jobs:
       # tests/typing: strict pyright on the specification and on the client, and
       # the two forms of the client method by method. It needs no database.
       - name: Run unit and typing tests
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'Python unit tests') || contains(fromJSON(needs.scope.outputs.targets), 'the functions of the Python library that may raise') || contains(fromJSON(needs.scope.outputs.targets), 'the alerts and the dashboard against the metric catalog') || contains(fromJSON(needs.scope.outputs.targets), 'first stage: the bounds registry of the Python client')"
         run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/typing/ -v --tb=short
 
       # The unit tests of crossclient/: the package root with the client of
       # this checkout, and the perf harness with the released client that it is
       # written for.
       - name: Run the unit tests of the cross-client harnesses
+        if: contains(fromJSON(needs.scope.outputs.targets), 'Python unit tests')
         run: .github/scripts/crossclient-unit.sh
 
       # A new check code or graph rule needs an invalid program that meets it, or
       # a reason. The programs themselves need a database: tests-full.yml.
       - name: Compare the check codes with the invalid programs
+        if: contains(fromJSON(needs.scope.outputs.targets), 'Python unit tests')
         working-directory: clients/python
         run: uv run --no-sync pytest tests/e2e/generated/test_invalid.py -k test_every_ -v --tb=short
 
-      # Also: every entry of ci/revert-checks.toml names a file that exists and
-      # a text that stands in it once. A change of that code makes it stale.
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # The checks that read texts and build nothing: pages of the docs, changelogs, READMEs and skill files. Each runs only when a file
+  # that it reads changed. A text has no other job but the build of the site and the compile of the code blocks in it.
+  texts:
+    needs: scope
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',texts,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Run the chosen checks
+        env:
+          CHOSEN: ${{ needs.scope.outputs.targets }}
+        run: python3 -I .github/scripts/run_chosen_checks.py texts
+
+      # Type-check the python blocks of the docs and the skill files with pyright in strict mode. A block that is not meant to check
+      # carries a marker with its reason. See clients/python/tests/docs_examples/extract.py.
+      - name: Typecheck the Python blocks of the docs pages and the skill files
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'first stage: the Python examples of the docs')"
+        run: |
+          uv sync --dev --no-install-project
+          cd clients/python
+          uv run --no-sync python -m tests.docs_examples.check
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  ci-scripts:
+    needs: scope
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',ci-scripts,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Install the dependencies
+        run: uv sync --dev --no-install-project
+
       - name: Run the tests of the CI scripts
         run: >-
           uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
@@ -271,10 +343,36 @@ jobs:
           .github/scripts/test_every_test_file_passed.py
           .github/scripts/test_typescript_unit_script.py
 
-      # The marked blocks of the guarantees page come from the claims (spec/model/guarantees.toml) and from the results of the
-      # evidence run (faults/evidence/results.json). A claim with no passed result is refused.
-      - name: Compare the guarantees page with its evidence
-        run: uv run --no-sync python faults/evidence_page write --check
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # Every TypeScript block of the docs pages, the skill files and the package READMEs compiles against the source of the client.
+  typescript-pages:
+    needs: scope
+    if: contains('full', inputs.scope || 'full') && contains(needs.scope.outputs.jobs, ',typescript-pages,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Compile the TypeScript blocks of the docs pages and the skill files
+        run: clients/typescript/ci/docs-blocks.sh
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -462,9 +560,16 @@ jobs:
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run the integration tests of the Python client
+        if: contains(fromJSON(needs.scope.outputs.targets), 'Python live tests')
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: .github/scripts/python-integration.sh
+
+      - name: Run the examples of the skill files alone
+        if: ${{ !contains(fromJSON(needs.scope.outputs.targets), 'Python live tests') && contains(fromJSON(needs.scope.outputs.targets), 'the skill examples of the Python client') }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: uv run --no-sync pytest clients/python/tests/integration/test_skill_examples.py -v --tb=short
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -657,6 +762,8 @@ jobs:
     outputs:
       # The names of the chosen jobs, with a comma on both sides of each.
       jobs: ${{ steps.landing.outputs.jobs || steps.choose.outputs.jobs }}
+      # The chosen targets of scripts/repository_graph.toml, as a JSON list. A step of a job runs when one of its own is in it.
+      targets: ${{ steps.choose.outputs.targets || '[]' }}
       run_rust: ${{ steps.landing.outputs.run_rust }}
       run_generated: ${{ steps.landing.outputs.run_generated }}
       run_fault_harness: ${{ steps.landing.outputs.run_fault_harness }}
@@ -968,6 +1075,7 @@ jobs:
 
       # The derives of the core's code catalogs and manifest types.
       - name: Test the core derives
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'perennial-core-derive: unit tests')"
         run: cargo test -p perennial-core-derive
 
       - name: Set the test server up
@@ -982,6 +1090,7 @@ jobs:
 
       # The unit tests of the core run in the job core-tests.
       - name: Test the core from outside its library
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'perennial-core: unit tests') || contains(fromJSON(needs.scope.outputs.targets), 'the scans of the source of the core') || contains(fromJSON(needs.scope.outputs.targets), 'the scans of the source of the core against an installed schema') || contains(fromJSON(needs.scope.outputs.targets), 'the statement layer of the core')"
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
         run: |
@@ -992,6 +1101,7 @@ jobs:
       # The test crate that holds the client of an outside crate of the core:
       # it builds against the public API of perennial-core only.
       - name: Test the outside client of the core
+        if: "contains(fromJSON(needs.scope.outputs.targets), 'perennial-outside-client: unit tests')"
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
         run: cargo test -p perennial-outside-client --features web --test life
@@ -1006,14 +1116,14 @@ jobs:
       #
       # The Rust client: each test makes its own database on the server.
       - name: Test the Rust client with both database drivers
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: "${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'perennial-engine: unit tests') || contains(fromJSON(needs.scope.outputs.targets), 'perennial-derive: unit tests') || contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests')) }}"
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
       # `--tests` leaves it out (`test = false`): its cases wait for time limits, so it runs beside no other program.
       - name: Test how a body of the Rust client ends
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests')) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --test body_ends_live
@@ -1021,20 +1131,20 @@ jobs:
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests')) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
       - name: Test acme-billing
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests')) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
       - name: Check the held-out programs
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests')) }}
         run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
 
       # The negative compile cases: each case is a feature of the crate that
@@ -1042,11 +1152,11 @@ jobs:
       # wrapper of P2_CARGO for each check; cargo fetch fills the registry
       # first, because the checks run with --offline.
       - name: Fetch the crates of the surface tests
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests') || contains(fromJSON(needs.scope.outputs.targets), 'the public enums of the Rust client are exhaustive')) }}
         run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
 
       - name: Test the surface of the Rust client
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ (success() || (inputs.report_every_job && !cancelled())) && (contains(fromJSON(needs.scope.outputs.targets), 'Rust client live tests') || contains(fromJSON(needs.scope.outputs.targets), 'the public enums of the Rust client are exhaustive')) }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ github.workspace }}/target
@@ -1240,7 +1350,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check every crate outside the root workspace
+        if: contains(fromJSON(needs.scope.outputs.targets), 'the crates outside the workspace')
         run: .github/scripts/check-outside-crates.sh
+
+      - name: Compile the Rust blocks of the docs pages and the skill files alone
+        if: ${{ !contains(fromJSON(needs.scope.outputs.targets), 'the crates outside the workspace') && contains(fromJSON(needs.scope.outputs.targets), 'the Rust blocks of the docs pages and the skill files') }}
+        run: .github/scripts/check-outside-crates.sh --compile clients/rust/tests/docs-check
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1475,19 +1590,6 @@ jobs:
           python3 -I scripts/gen_code_sets.py --check
           python3 -I scripts/gen_mirror.py --check
           python3 -I scripts/gen_blocking.py --check
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      # The code lists of the TypeScript errors page come from the unions of the
-      # client. The fix is the script with --write.
-      - name: Check the generated code lists of the TypeScript errors page
-        run: python3 -I website/scripts/errors_reference_typescript.py --check
-
-      - name: Test the program of the TypeScript errors page
-        working-directory: website
-        run: bun test ./scripts/errors_reference_typescript.test.mjs
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

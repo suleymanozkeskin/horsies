@@ -25,6 +25,7 @@
 #   inner_changes_of   with `why`, for a generator: a Rust file in which nothing changed that another crate can see starts it only in
 #                      these nodes. The release run starts it for every change.
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
+#   only_with          a page (`.md`, `.mdx`) starts it only when this text stands in the page. Any other file starts it always.
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   first_stage        a check of the first stage of a landing turn with this title.
 #   generator          a part of scripts/write_generated_files.sh with this name.
@@ -38,6 +39,11 @@
 
 every_package_uses = ["build", "lock-file"]
 # What `@pytest` stands for in a command: the locked tools of the Python client.
+# What `@text_pytest` stands for: a test that reads texts only. It needs no build, and no other test may run so.
+text_pytest = [
+    "env", "PYTHONPATH=clients/python/tests/texts:.", "uv", "run", "-q", "--no-project", "--python", "3.13", "--with", "pytest", "--with", "pydantic", "python", "-m", "pytest", "-q",
+    "--noconftest", "-c", "/dev/null", "--rootdir", ".", "-p", "no:cacheprovider", "-p", "without_the_module",
+]
 pytest = ["uv", "run", "--project", "clients/python", "--no-sync", "--offline", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 
 # --- The parts ------------------------------------------------------------------------------------------------------------------
@@ -70,6 +76,7 @@ python-catalogs = { files = ["clients/python/perennial/_catalog/", "clients/pyth
 python-unit-tests = { files = ["clients/python/tests/unit/"] }
 python-live-tests = { files = ["clients/python/tests/"] }
 raise-discipline-test = { files = ["clients/python/tests/unit/test_raise_discipline.py"] }
+text-tests = { files = ["clients/python/tests/texts/"] }
 deploy-checks = { files = ["clients/python/tests/deploy_checks.py", "clients/python/tests/unit/test_deploy_files_against_catalog.py"] }
 running-python = { files = [], uses = ["python-client", "perennial-python"] }
 typescript-client = { files = ["clients/typescript/"], uses = ["typescript-catalogs", "build-texts", "generated-defaults"] }
@@ -98,8 +105,11 @@ changelog = { files = ["CHANGELOG.md", "website/src/content/docs/changelog.md"],
 website = { files = ["website/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 rust-pages = { files = ["website/src/content/docs/rust/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
 typescript-pages = { files = ["website/src/content/docs/typescript/"], read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
-# A test of the store compares this page and this fixture of the Python client with a setting of the core.
-pooler-page = { files = ["website/src/content/docs/troubleshooting/pgbouncer.md"], within = "website" }
+# The pages whose text a test compares with something else: the codes of the client, or the connect query of PgBouncer.
+python-error-pages = { files = ["website/src/content/docs/tasks/errors.md", "website/src/content/docs/tasks/retry-policy.md", "website/scripts/errors_reference.py"], within = "website", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+typescript-error-page = { files = ["website/src/content/docs/typescript/tasks/errors.md", "website/scripts/errors_reference_typescript.py"], within = "typescript-pages", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+pooler-page = { files = ["website/src/content/docs/troubleshooting/pgbouncer.md"], within = "website", read_by_no_proof = "Pages for a reader. No claimed proof and no package opens one of them." }
+# A test of the store compares this fixture of the Python client with a setting of the core.
 pooler-fixture = { files = ["clients/python/tests/fixtures/pgbouncer/pgbouncer-connect-query.ini"], within = "python-live-tests" }
 # A fault row that is green within a limit names the heading that states the limit. A unit test of the harness looks for each heading.
 fault-limit-pages = { files = ["website/src/content/docs/workers/heartbeats-recovery.md", "website/src/content/docs/workers/worker-architecture.md"], within = "website" }
@@ -172,7 +182,7 @@ perennial-engine = { uses = ["generated-defaults"], tests_use = ["rust-skills"] 
 perennial-core = { uses = ["core-root", "webui-build"], tests_use = ["schema-tests", "core-fixtures", "schema", "webui-source"] }
 perennial-core-model = { uses = ["generated-defaults"], tests_use = ["core-fixtures"] }
 perennial-core-telemetry = { tests_use = ["metric-snapshot", "deploy"] }
-perennial-core-store = { uses = ["schema"], tests_use = ["pooler-page", "pooler-fixture"] }
+perennial-core-store = { uses = ["schema"], tests_use = ["pooler-fixture"] }
 perennial-python = { uses = ["build-texts"] }
 perennial-typescript = { uses = ["build-texts"] }
 perennial-typescript-codegen = { tests_use = ["typescript-catalogs"] }
@@ -191,20 +201,20 @@ reads = [
     "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
     "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "generated-defaults",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools", "spec", "crossclient",
-    "crossclient-rust", "changelog", "website", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+    "crossclient-rust", "rust-docs-check", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]
 [targets."the files of the Python client"]
 check = "python"
 reads = [
     "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "build-texts", "perennial-python", "perennial-python:tests",
-    "perennial-codegen", "spec-python", "spec-model", "spec-programs", "python-skills", "ci-commands",
+    "perennial-codegen", "spec-python", "spec-model", "spec-programs", "text-tests", "ci-commands",
 ]
 [targets."the files of the TypeScript client"]
 check = "typescript"
 reads = [
     "typescript-client", "typescript-catalogs", "generated-defaults", "typescript-unit-tests", "typescript-live-tests", "build-texts", "perennial-typescript", "perennial-typescript:tests",
-    "perennial-typescript-codegen", "spec-typescript", "spec-model", "spec-programs", "typescript-pages", "crossclient", "crossclient-rust",
-    "faults-typescript", "typescript-skills", "ci-images", "ci-platforms", "ci-commands",
+    "perennial-typescript-codegen", "spec-typescript", "spec-model", "spec-programs", "crossclient", "crossclient-rust",
+    "faults-typescript", "ci-images", "ci-platforms", "ci-commands",
 ]
 [targets."the page and its committed build"]
 check = "webui"
@@ -215,7 +225,7 @@ runs = ["perennial-typescript-codegen"]
 reads = ["typescript-catalogs", "ci-commands"]
 [targets."the crates outside the workspace"]
 check = "outside_crates"
-runs = ["perennial-engine", "rust-live-tests", "rust-surface", "rust-docs-check", "spec-rust", "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "rust-skills", "ci-outside-crates"]
+runs = ["perennial-engine", "rust-live-tests", "rust-surface", "rust-docs-check", "spec-rust", "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "ci-outside-crates"]
 in_a_landing = [
     "build", "core-root", "perennial-core-model", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-docs-check", "rust-scripts", "spec-rust",
     "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "ci-outside-crates",
@@ -225,7 +235,7 @@ why = "Of the core they use only names of its model and of its root. A change be
 check = "fault_harness"
 reads = [
     "@core", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests", "webui-build", "faults",
-    "faults-rust", "faults-typescript", "fault-limit-pages", "ci-fault-suite", "ci-commands",
+    "faults-rust", "faults-typescript", "ci-fault-suite", "ci-commands",
 ]
 # Every landing runs them, whatever changed.
 [targets."the tests of the scripts"]
@@ -248,12 +258,13 @@ command = ["uv", "run", "-q", "--no-project", "--offline", "--python", "3.13", "
 reads = ["python-client", "python-catalogs", "generated-defaults", "raise-discipline-test"]
 command = ["@pytest", "clients/python/tests/unit/test_raise_discipline.py"]
 [targets."the types of the Python client, its tools and its tests"]
-reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks"]
+reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "text-tests"]
 command = ["clients/python/tools/typecheck.sh"]
 [targets."the Rust blocks of the docs pages and the skill files"]
 runs = ["perennial-engine", "rust-docs-check", "rust-pages", "rust-skills"]
 in_a_landing = ["rust-docs-check", "rust-pages", "rust-skills"]
 why = "A change of the client starts the crates outside the workspace, and this crate is one of them."
+only_with = "```rust"
 command = ["cargo", "check", "--offline", "--manifest-path", "clients/rust/tests/docs-check/Cargo.toml", "--all-targets"]
 [targets."the public enums of the Rust client are exhaustive"]
 reads = ["perennial-engine", "spec-rust-client", "rust-surface"]
@@ -393,10 +404,11 @@ first_stage = "the generated files of the Python client"
 reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "spec-python", "spec-tools"]
 [targets."first stage: the Python examples of the docs"]
 first_stage = "the Python examples of the docs"
+only_with = "```python"
 reads = ["website", "python-skills", "python-client", "python-catalogs", "generated-defaults", "python-live-tests"]
 [targets."first stage: kein-slop"]
 first_stage = "kein-slop"
-reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "deploy-checks", "raise-discipline-test"]
+reads = ["python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "deploy-checks", "raise-discipline-test", "text-tests"]
 [targets."first stage: the Python surface against the model"]
 first_stage = "the Python surface against the model"
 reads = ["spec-model", "spec-python", "spec-tools"]
@@ -406,16 +418,48 @@ reads = ["spec-model", "spec-rust", "spec-rust-client", "spec-tools"]
 
 # --- The tests of the clients ---------------------------------------------------------------------------------------------------
 
-# test_docs_errors_reference.py searches the pages, the specification and the package of every client, with its skill files.
+# --- The checks of the texts ------------------------------------------------------------------------------------------------------
+
+# Each reads files and builds nothing, so a change of a page is checked in seconds. No other target but the build of the site and the
+# compile of the code blocks may read a docs page, a changelog, a README or a skill file: .github/scripts/test_jobs_of_a_pull_request.py.
 [targets."the build of the site"]
 reads = ["website", "rust-pages", "typescript-pages", "changelog", "site-pictures", "metric-snapshot", "outbox-ddl", "ci-docs"]
-[targets."the texts in the Python wheel"]
-reads = ["texts-of-the-wheel", "python-readme"]
+[targets."the two changelogs"]
+reads = ["changelog", "text-tests"]
+command = ["@text_pytest", "clients/python/tests/texts/test_changelogs.py"]
+[targets."the searches through the texts"]
+reads = [
+    "changelog", "website", "rust-pages", "typescript-pages", "python-skills", "rust-skills", "typescript-skills", "python-readme", "typescript-readmes", "rust-readmes", "texts-of-the-wheel", "text-tests", "spec",
+    "python-client", "python-catalogs", "generated-defaults", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-engine:tests",
+]
+command = ["@text_pytest", "clients/python/tests/texts/test_searches.py", ".github/scripts/test_install_texts_name_the_packages.py"]
+[targets."the Python pages of the codes"]
+reads = ["python-error-pages", "text-tests", "spec-model", "python-client", "python-catalogs", "generated-defaults"]
+command = ["@text_pytest", "clients/python/tests/texts/test_error_pages.py"]
+[targets."the TypeScript page of the codes"]
+reads = ["typescript-error-page", "typescript-client", "typescript-catalogs", "generated-defaults"]
+command = ["python3", "-I", "website/scripts/errors_reference_typescript.py", "--check"]
+[targets."the skill files of the Python package"]
+reads = ["python-skills", "text-tests", "python-client"]
+command = ["@text_pytest", "clients/python/tests/texts/test_skill_files.py"]
+[targets."the README of the Python package"]
+reads = ["texts-of-the-wheel", "python-readme", "text-tests", "python-client"]
+command = ["@text_pytest", "clients/python/tests/texts/test_package_readme.py"]
+[targets."the page of PgBouncer"]
+reads = ["pooler-page", "pooler-fixture", "text-tests"]
+command = ["@text_pytest", "clients/python/tests/texts/test_pooler_page.py"]
+[targets."the limits that the fault rows cite"]
+reads = ["fault-limit-pages", "faults", "text-tests"]
+command = ["@text_pytest", "faults/tier1/tests_unit/test_documented_limits.py"]
+[targets."the TypeScript blocks of the docs pages and the skill files"]
+runs = ["typescript-client"]
+reads = ["typescript-pages", "typescript-skills", "typescript-readmes", "typescript-live-tests"]
+only_with = "```ts"
+command = ["clients/typescript/ci/docs-blocks.sh"]
+
 [targets."Python unit tests"]
 runs = ["running-python", "python-unit-tests"]
-reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "python-skills", "rust-skills", "typescript-skills", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
-[targets."the Python tests of the changelog and the pages"]
-reads = ["changelog", "website", "rust-pages", "typescript-pages"]
+reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
 [targets."Python live tests"]
 runs = ["running-python", "python-live-tests", "schema"]
 # A file of the integration tests: it type checks the blocks of the skill files and runs them on the test runtime.
@@ -435,6 +479,8 @@ runs = ["perennial-engine", "rust-live-tests", "rust-docs-check", "schema"]
 
 [jobs]
 docs-build = { targets = ["the build of the site"] }
+ci-scripts = { targets = ["the tests of the scripts"] }
+typescript-pages = { targets = ["the TypeScript blocks of the docs pages and the skill files"] }
 contract-check = { targets = ["the contract of the schema: the notice channels, the functions and the stored forms", "the contract snapshot", "perennial-contract-check: unit tests"] }
 webui = { targets = ["the page and its committed build", "the build of the web UI"] }
 rust-fmt = { targets = ["the Rust code"] }
@@ -444,7 +490,7 @@ core-tests-build = { builds_for = ["core-tests"] }
 core-tests = { targets = ["@core", "the metric labels and the text fields of the events", "the schema cases and the row rules"] }
 rust-e2e = { targets = ["Rust client live tests"] }
 rust-scenarios = { targets = ["Rust client live tests"] }
-python-wheel = { targets = ["the texts in the Python wheel"], builds_for = ["unit", "extension", "newest-pydantic", "python-integration", "showcase", "fault-manifest-resolve"] }
+python-wheel = { builds_for = ["unit", "extension", "newest-pydantic", "python-integration", "showcase", "fault-manifest-resolve"] }
 extension = { targets = ["Python live tests", "perennial-python: unit tests"] }
 newest-pydantic = { targets = ["Python live tests"] }
 python-integration = { targets = ["Python live tests", "the skill examples of the Python client"] }
@@ -459,11 +505,15 @@ targets = [
     "perennial-core-derive: unit tests", "perennial-core: unit tests", "perennial-outside-client: unit tests", "perennial-engine: unit tests", "perennial-derive: unit tests", "Rust client live tests",
     "the public enums of the Rust client are exhaustive", "the scans of the source of the core", "the scans of the source of the core against an installed schema", "the statement layer of the core",
 ]
+[jobs.texts]
+targets = [
+    "the two changelogs", "the searches through the texts", "the Python pages of the codes", "the TypeScript page of the codes", "the skill files of the Python package", "the README of the Python package",
+    "the page of PgBouncer", "the limits that the fault rows cite", "the guarantees page against its evidence", "first stage: the Python examples of the docs",
+]
 [jobs.unit]
 targets = [
-    "Python unit tests", "the Python tests of the changelog and the pages", "the files of the Python client", "the types of the Python client, its tools and its tests",
-    "the functions of the Python library that may raise", "the alerts and the dashboard against the metric catalog", "the guarantees page against its evidence", "the tests of the scripts",
-    "first stage: kein-slop", "first stage: the Python examples of the docs", "first stage: the bounds registry of the Python client",
+    "Python unit tests", "the files of the Python client", "the types of the Python client, its tools and its tests", "the functions of the Python library that may raise",
+    "the alerts and the dashboard against the metric catalog", "first stage: kein-slop", "first stage: the bounds registry of the Python client",
 ]
 [jobs.typescript]
 targets = [
