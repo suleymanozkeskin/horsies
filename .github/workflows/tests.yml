@@ -268,6 +268,11 @@ jobs:
           .github/scripts/test_typescript_unit_script.py
           ci/test_select_tests.py
 
+      # The marked blocks of the guarantees page come from the claims (spec/model/guarantees.toml) and from the results of the
+      # evidence run (faults/evidence/results.json). A claim with no passed result is refused.
+      - name: Compare the guarantees page with its evidence
+        run: uv run --no-sync python faults/evidence_page write --check
+
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
         env:
