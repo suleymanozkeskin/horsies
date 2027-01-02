@@ -61,8 +61,9 @@ export default defineConfig({
 		starlight({
 			title: 'Perennial',
 			logo: {
-				src: './src/assets/galloping-horsie.jpg',
+				src: '../docs/assets/readme/hero.png',
 				alt: 'Perennial',
+				replacesTitle: true,
 			},
 			head: [
 				{
