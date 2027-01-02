@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use super::{
     run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass, BeginRoom, ClaimPassEnd,
-    ClaimPassOutcome, ClaimPassScope, RegisteredTaskBodies, RegisteredWorkflowVersions,
-    WakeUpClaimPassOutcome,
+    ClaimPassOutcome, ClaimPassScope, PreparedBegunWakeUp, RegisteredTaskBodies,
+    RegisteredWorkflowVersions, WakeUpClaimPassOutcome,
 };
 use crate::worker::held_claims::HeldClaims;
 use perennial_core_durable::durable::DurableBodyResult;
@@ -80,23 +80,26 @@ async fn attempt_pass(h: &GraphTestHarness, task: &str) -> ClaimPassOutcome {
 
 /// Claims every due wake-up through the claim pass, which probes the replaced
 /// wake-ups and begins each run.
-async fn wake_up_pass(h: &GraphTestHarness) -> WakeUpClaimPassOutcome {
+async fn wake_up_pass(h: &GraphTestHarness) -> (WakeUpClaimPassOutcome, Vec<PreparedBegunWakeUp>) {
     let request = ClaimWakeUpsRequest {
         registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(16),
         runs_held_by_worker: Vec::new(),
     };
-    run_wake_up_claim_and_begin_pass(
+    let mut begun = Vec::new();
+    let pass = run_wake_up_claim_and_begin_pass(
         &h.pool,
         StatementLog::Off,
         &request,
         &RegisteredWorkflowVersions::default(),
         None,
         &CancellationToken::new(),
+        |wake_up| begun.push(wake_up),
     )
     .await
-    .expect("the wake-up claim pass")
+    .expect("the wake-up claim pass");
+    (pass, begun)
 }
 
 /// Asserts that `pass` begins only `good`, and counts the failed begin of
@@ -364,10 +367,9 @@ async fn a_run_with_a_broken_wake_up_record_gets_a_fresh_child_and_the_run_claim
     let capture = LogCapture::new();
     let _capturing = capture.set_default();
 
-    let pass = wake_up_pass(&h).await;
+    let (pass, ready) = wake_up_pass(&h).await;
 
-    let begun: Vec<Uuid> = pass
-        .ready_to_dispatch
+    let begun: Vec<Uuid> = ready
         .iter()
         .map(|wake_up| wake_up.workflow_run_id)
         .collect();

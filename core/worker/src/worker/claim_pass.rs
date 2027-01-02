@@ -63,9 +63,6 @@ use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use perennial_core_db::db::{CorePool, StatementFailure};
 use perennial_core_durable::durable::engine_failure::EngineFailure;
-use perennial_core_durable::durable::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
-};
 use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -100,9 +97,10 @@ use perennial_core_store::workflow_engine::hooks::resolve::{
 };
 use perennial_core_store::workflow_engine::quarantine::QuarantineDetail;
 use perennial_core_store::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
-use perennial_core_store::workflow_engine::unbegun_wake_up::release_wake_up_unhosted;
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
+#[cfg(test)]
+mod begins_at_once_tests;
 #[cfg(test)]
 mod broken_row_tests;
 #[cfg(test)]
@@ -119,6 +117,7 @@ mod permit_return_tests;
 mod tests;
 #[cfg(test)]
 mod unreadable_record_tests;
+mod wake_up_begins;
 
 #[cfg(test)]
 mod refused_begin_tests;
@@ -2512,7 +2511,8 @@ impl RefusedWakeUp {
 /// Complete outcome of one [`run_wake_up_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WakeUpClaimPassOutcome {
-    pub ready_to_dispatch: Vec<PreparedBegunWakeUp>,
+    /// How many claimed wake-ups began and were handed to the caller's receiver.
+    pub begun_count: usize,
     /// The claimed fresh-process confirmations (the record of the run's last
     /// begun wake-up has seat end 16), not begun: each begins only once its
     /// fresh isolated child is ready.
@@ -2526,8 +2526,8 @@ pub struct WakeUpClaimPassOutcome {
     /// The claimed entries whose begin the database refused for a cause that stays: nothing
     /// of the begin is written, and the worker settles each.
     pub refused: Vec<RefusedWakeUp>,
-    /// A begin failed after others began: it and the entries after it stay
-    /// claimed, and the worker reconciles them.
+    /// A begin or unserved release failed for a cause that can clear: it and
+    /// any entries not yet sent stay claimed, and the worker reconciles them.
     pub left_claimed: bool,
     /// The workflow versions, each once, whose wake-ups the pass gave back
     /// because this worker does not serve them.
@@ -2546,7 +2546,7 @@ pub struct WakeUpClaimPassOutcome {
 }
 
 /// Runs one wake-up claim -> version check -> probe of the replaced wake-up
-/// -> synchronous `begin_wake_up` pass.
+/// -> concurrent `begin_wake_up` pass.
 ///
 /// Zero prefetch: callers set `request.limit` to the exact number of currently
 /// free wake-up seats of the routes' execution mode. Before the begins, one
@@ -2557,19 +2557,24 @@ pub struct WakeUpClaimPassOutcome {
 /// bound of the walk reached) is not begun here: it goes to
 /// `confirmations`, and begins only once its fresh isolated child is
 /// ready. So is an entry whose stored wake-up records break their contract: the
-/// breach is logged. Once the stop is requested, the pass begins no entry any
-/// more, and the entries claimed and not begun are in `unbegun`.
+/// breach is logged.
+///
+/// The remaining entries run in claim order with up to the pool's begin places
+/// open in the database at once, each on a connection and in a transaction of
+/// its own. Each begun wake-up goes to `on_begun` as soon as its own begin
+/// answers. Once `stop` is requested, no new begin is sent, every open begin is
+/// awaited, and the entries not yet sent go into `unbegun`.
 ///
 /// An entry whose run another session holds goes to `behind_a_lock`, and one whose
 /// begin the database refused for a cause that stays goes to `refused`. The pass goes on
-/// with the next one.
+/// with the next one. After a clearable failure of a begin or release, no new
+/// begin is sent, every open begin is awaited, and `left_claimed` is set so the
+/// worker reconciles the remaining claims.
 ///
-/// Errors: the claim, the probe, a release or a begin failed
-/// ([`BrokerError`]) and the pass began nothing; the entries claimed and not yet
-/// begun stay claimed by the worker. The worker reconciles them at the start of
-/// its next claim pass, after a listener reconnect, or the reaper releases them.
-/// After such a failure of a later entry the pass gives what it began, with
-/// `left_claimed`.
+/// Errors: only the claim or the probe failed ([`BrokerError`]), before any
+/// begin was sent. Any claims from a committed claim stay claimed until the
+/// worker reconciles them at the start of its next claim pass, after a listener
+/// reconnect, or until the reaper releases them.
 pub async fn run_wake_up_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -2577,6 +2582,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
     registered_versions: &RegisteredWorkflowVersions,
     crash_limit: Option<i16>,
     stop: &CancellationToken,
+    on_begun: impl FnMut(PreparedBegunWakeUp),
 ) -> Result<WakeUpClaimPassOutcome, BrokerError> {
     if stop.is_cancelled() {
         return Ok(WakeUpClaimPassOutcome {
@@ -2613,7 +2619,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
         })
         .collect();
     let replaced = read_replaced_wake_ups(pool, log, &keys).await?;
-    let begins = WakeUpBegins {
+    let begins = wake_up_begins::WakeUpBegins {
         pool,
         log,
         worker_id: request.registration.worker_id,
@@ -2621,31 +2627,9 @@ pub async fn run_wake_up_claim_and_begin_pass(
         crash_limit,
         replaced: &replaced,
     };
-    let mut unserved_seen: HashSet<i32> = HashSet::new();
-    let mut entries = claim.claimed.into_iter();
-    while let Some(entry) = entries.next() {
-        if stop.is_cancelled() {
-            outcome.unbegun.push(entry);
-            outcome.unbegun.extend(entries);
-            break;
-        }
-        let begun = begins
-            .begin_claimed(entry, &mut unserved_seen, &mut outcome)
-            .await;
-        match begun {
-            Ok(()) => {}
-            Err(error) if outcome.holds_nothing_for_the_worker() => return Err(error),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    "a claimed wake-up did not begin ({error}); the worker runs the wake-ups \
-                     that began before it, and reconciles the others"
-                );
-                outcome.left_claimed = true;
-                break;
-            }
-        }
-    }
+    begins
+        .begin_all(claim.claimed, &mut outcome, stop, on_begun)
+        .await;
     Ok(outcome)
 }
 
@@ -2655,7 +2639,7 @@ impl WakeUpClaimPassOutcome {
     /// next entry.
     ///
     /// Errors: every other failure, as it came.
-    fn note_refused(
+    pub(super) fn note_refused(
         &mut self,
         claimed: &ClaimedWakeUp,
         refused: RefusedStatement,
@@ -2664,157 +2648,6 @@ impl WakeUpClaimPassOutcome {
         let refusal = RefusedWakeUp::of(claimed, refused, &error).ok_or(error)?;
         self.refused.push(refusal);
         Ok(())
-    }
-
-    /// Whether an error can take the place of this outcome: the worker has
-    /// nothing to run and nothing to give back. Pure.
-    fn holds_nothing_for_the_worker(&self) -> bool {
-        self.ready_to_dispatch.is_empty()
-            && self.confirmations.is_empty()
-            && self.behind_a_lock.is_empty()
-            && self.refused.is_empty()
-    }
-}
-
-/// What the begins of one wake-up claim pass share.
-struct WakeUpBegins<'a> {
-    pool: &'a CorePool,
-    log: StatementLog,
-    worker_id: i32,
-    registered_versions: &'a RegisteredWorkflowVersions,
-    crash_limit: Option<i16>,
-    /// The probe of the replaced wake-ups of the claimed entries.
-    replaced: &'a ReplacedWakeUpRead,
-}
-
-impl WakeUpBegins<'_> {
-    /// Begins the claimed `entry` into `outcome`: a fresh-process
-    /// confirmation of a served version is kept not begun; an entry of a
-    /// version that this worker does not serve is released unhosted; a
-    /// begun one is ready to dispatch; one whose run another session holds goes
-    /// to the entries behind a lock; every other answer of the begin is counted
-    /// as reconciled without dispatch.
-    ///
-    /// Errors: a release or the begin failed ([`BrokerError`]), and the database did not
-    /// refuse it for a cause that stays ([`WakeUpClaimPassOutcome::note_refused`]).
-    async fn begin_claimed(
-        &self,
-        entry: ClaimedWakeUp,
-        unserved_seen: &mut HashSet<i32>,
-        outcome: &mut WakeUpClaimPassOutcome,
-    ) -> Result<(), BrokerError> {
-        let versions = self.registered_versions;
-        let run = entry.workflow_run_id;
-        let confirmation = self.replaced.needs_fresh_process_confirmation(run);
-        if confirmation && (versions.is_empty() || versions.contains(entry.workflow_version_id)) {
-            self.log_broken_records(&entry);
-            outcome.confirmations.push(entry);
-            return Ok(());
-        }
-        if !versions.is_empty() && !versions.contains(entry.workflow_version_id) {
-            let released = release_wake_up_unhosted(
-                self.pool,
-                self.log,
-                entry.workflow_run_id,
-                entry.retention_class_id,
-                self.worker_id,
-                entry.claim_generation,
-                None,
-                None,
-            )
-            .await;
-            if let Err(error) = released {
-                return outcome.note_refused(&entry, RefusedStatement::Release, error);
-            }
-            if unserved_seen.insert(entry.workflow_version_id) {
-                outcome
-                    .released_unserved_version_ids
-                    .push(entry.workflow_version_id);
-            }
-            outcome.reconciled_without_dispatch += 1;
-            return Ok(());
-        }
-        let served_ids = match versions.is_empty() {
-            true => None,
-            false => Some(versions.version_ids()),
-        };
-        let begin_res = begin_wake_up(
-            self.pool,
-            self.log,
-            &BeginWakeUpRequest {
-                workflow_run_id: entry.workflow_run_id,
-                retention_class_id: entry.retention_class_id,
-                worker_id: self.worker_id,
-                claim_generation: entry.claim_generation,
-                served_version_ids: served_ids,
-                crash_limit: self.crash_limit,
-            },
-        )
-        .await;
-        let begin_res = match begin_res {
-            Ok(answer) => answer,
-            Err(error) if error.waited_in_the_server() => {
-                outcome.behind_a_lock.push(entry);
-                return Ok(());
-            }
-            Err(error) => return outcome.note_refused(&entry, RefusedStatement::Begin, error),
-        };
-        crash_site(CrashPoint::AfterWakeUpBeginCommit);
-        self.note_begin(entry, begin_res, unserved_seen, outcome);
-        Ok(())
-    }
-
-    /// Logs the breach of the stored wake-up records of `entry`, when the probe
-    /// found one: the wake-up runs in a fresh process because they do not say
-    /// whether it needs one.
-    fn log_broken_records(&self, entry: &ClaimedWakeUp) {
-        let Some(breach) = self.replaced.broken.get(&entry.workflow_run_id) else {
-            return;
-        };
-        tracing::error!(
-            workflow_run_id = %entry.workflow_run_id,
-            wake_up_generation = entry.claim_generation,
-            cause = %breach,
-            "a claimed run has a broken wake-up record ({breach}); its next wake-up runs alone in \
-             a fresh process",
-        );
-    }
-
-    /// Notes the answer `begin_res` of the begin of `entry` in `outcome`.
-    fn note_begin(
-        &self,
-        entry: ClaimedWakeUp,
-        begin_res: BeginWakeUpOutcome,
-        unserved_seen: &mut HashSet<i32>,
-        outcome: &mut WakeUpClaimPassOutcome,
-    ) {
-        match begin_res {
-            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => {
-                outcome
-                    .ready_to_dispatch
-                    .push(prepared_wake_up_of(entry, &begun));
-            }
-            BeginWakeUpOutcome::ReleasedToVersionRoute { target_version_id } => {
-                let versions = self.registered_versions;
-                let served = versions.is_empty() || versions.contains(target_version_id);
-                if !served && unserved_seen.insert(target_version_id) {
-                    outcome
-                        .released_unserved_version_ids
-                        .push(target_version_id);
-                }
-                outcome.reconciled_without_dispatch += 1;
-            }
-            BeginWakeUpOutcome::EndedOwedE2 { .. }
-            | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
-            | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
-            | BeginWakeUpOutcome::LostClaim
-            | BeginWakeUpOutcome::RunAbsent => {
-                outcome.reconciled_without_dispatch += 1;
-                outcome.settled_without_dispatch += 1;
-            }
-            // The begin gave the entry back, due at once.
-            BeginWakeUpOutcome::Defect => outcome.reconciled_without_dispatch += 1,
-        }
     }
 }
 

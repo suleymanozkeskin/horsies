@@ -48,6 +48,9 @@ pub enum WireFaultRule {
     /// sends its next message, before forwarding it, so nothing of the
     /// statement reaches PostgreSQL.
     ResetBeforeNextMessage,
+    /// Drop the TCP socket before forwarding the first client message that
+    /// holds these bytes, so nothing of that statement reaches PostgreSQL.
+    ResetBeforeNextMessageContaining(&'static [u8]),
     /// For a statement in autocommit: forward nothing more in either direction
     /// from the client's next message on, and send no FIN or RST.
     SilentFromNextMessage,
@@ -301,7 +304,9 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
                     .intercepted_commit_replies
                     .fetch_add(1, Ordering::SeqCst);
             }
-            WireFaultRule::ResetBeforeNextCommitSend | WireFaultRule::ResetBeforeNextMessage => {
+            WireFaultRule::ResetBeforeNextCommitSend
+            | WireFaultRule::ResetBeforeNextMessage
+            | WireFaultRule::ResetBeforeNextMessageContaining(_) => {
                 shared
                     .intercepted_before_commits
                     .fetch_add(1, Ordering::SeqCst);
@@ -444,13 +449,19 @@ async fn handle_connection(
                     }
                     return;
                 }
-                if matches!(
-                    rule,
+                let client_needle = match rule {
                     WireFaultRule::ResetBeforeNextCommitSend
-                        | WireFaultRule::SilentFromNextCommitSend
-                ) {
+                    | WireFaultRule::SilentFromNextCommitSend => Some(PG_CLIENT_COMMIT_BYTES),
+                    WireFaultRule::ResetBeforeNextMessageContaining(needle) => Some(needle),
+                    WireFaultRule::PassThrough
+                    | WireFaultRule::ResetOnNextCommitReply
+                    | WireFaultRule::ResetOnNextReplyContaining(_)
+                    | WireFaultRule::ResetBeforeNextMessage
+                    | WireFaultRule::SilentFromNextMessage => None,
+                };
+                if let Some(needle) = client_needle {
                     c2u_pending.extend_from_slice(&c2u_buf[..n]);
-                    if find_subslice(&c2u_pending, PG_CLIENT_COMMIT_BYTES).is_some()
+                    if find_subslice(&c2u_pending, needle).is_some()
                         && try_trigger_rule(&shared, rule)
                     {
                         if rule == WireFaultRule::SilentFromNextCommitSend {
@@ -458,10 +469,10 @@ async fn handle_connection(
                             c2u_pending.clear();
                             continue;
                         }
-                        // Drop both sockets immediately without forwarding COMMIT.
+                        // Drop both sockets immediately without forwarding the matched bytes.
                         return;
                     }
-                    let hold = trailing_prefix_len(&c2u_pending, PG_CLIENT_COMMIT_BYTES);
+                    let hold = trailing_prefix_len(&c2u_pending, needle);
                     let flush_len = c2u_pending.len() - hold;
                     if flush_len > 0 && upstream.write_all(&c2u_pending[..flush_len]).await.is_err() {
                         return;
@@ -495,6 +506,7 @@ async fn handle_connection(
                     | WireFaultRule::ResetBeforeNextCommitSend
                     | WireFaultRule::SilentFromNextCommitSend
                     | WireFaultRule::ResetBeforeNextMessage
+                    | WireFaultRule::ResetBeforeNextMessageContaining(_)
                     | WireFaultRule::SilentFromNextMessage => None,
                 };
                 if let Some(needle) = reply_needle {

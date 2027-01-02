@@ -1408,9 +1408,13 @@ async fn claim_wake_ups_of(
         .held_runs()
         .into_iter()
         .collect();
+    let mut dispatched = 0_usize;
     let turn = match serving
         .coordinator
-        .run_wake_up_claim_turn(&modes, open, held, stop)
+        .run_wake_up_claim_turn(&modes, open, held, stop, |wake_up| {
+            dispatched = dispatched.saturating_add(1);
+            dispatch_wake_up(dispatch, budget, wake_up);
+        })
         .await
     {
         Ok(turn) => turn,
@@ -1427,14 +1431,9 @@ async fn claim_wake_ups_of(
     // a begin that gave its entry back owes notices too: its route, and its permit
     drain_after_settled_claims(serving, turn.reconciled_without_dispatch);
     let left = turn.left;
-    let begun = turn
-        .ready_to_dispatch
-        .len()
+    let begun = dispatched
         .saturating_add(turn.confirmations.len())
         .saturating_add(turn.settled_without_dispatch);
-    for wake_up in turn.ready_to_dispatch {
-        dispatch_wake_up(dispatch, budget, wake_up);
-    }
     for claimed in turn.confirmations {
         dispatch_confirmation(dispatch, Confirmation::Claimed(claimed));
     }

@@ -332,11 +332,13 @@ impl Stepper<'_> {
             ExecutionMode::SharedAsync,
             ExecutionMode::SharedThread,
         ];
+        let mut begun = Vec::new();
         let turn = coordinator
-            .run_wake_up_claim_turn(&modes, 1, Vec::new(), &self.worker.stop)
+            .run_wake_up_claim_turn(&modes, 1, Vec::new(), &self.worker.stop, |wake_up| {
+                begun.push(wake_up);
+            })
             .await
             .map_err(|error| coordinator_error("wake-up claim", &error))?;
-        let mut begun = turn.ready_to_dispatch;
         for claimed in &turn.confirmations {
             // The fresh child of a confirmation is ready at once in this process.
             let kept = coordinator

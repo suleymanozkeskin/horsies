@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::route_tests::{coordinator, stop};
+use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::from_manifest::reconcile_claimed_wake_ups_at_the_stop;
 use crate::worker::locked_runs::{WakeUpClaim, FIRST_DELAY};
 use crate::worker::worker::{WorkerCoordinator, WorkerWakeUpClaimTurn};
@@ -83,14 +84,20 @@ const GIVEN_BACK: Entry = Entry {
     due_later: true,
 };
 
-async fn claim_turn(worker: &WorkerCoordinator) -> WorkerWakeUpClaimTurn {
+async fn claim_turn(
+    worker: &WorkerCoordinator,
+) -> (WorkerWakeUpClaimTurn, Vec<PreparedBegunWakeUp>) {
     let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
     let never_stops = CancellationToken::new();
-    let turn = worker.run_wake_up_claim_turn(&modes, 1, Vec::new(), &never_stops);
-    tokio::time::timeout(STEP_WITHIN, turn)
+    let mut begun = Vec::new();
+    let turn = worker.run_wake_up_claim_turn(&modes, 1, Vec::new(), &never_stops, |wake_up| {
+        begun.push(wake_up);
+    });
+    let turn = tokio::time::timeout(STEP_WITHIN, turn)
         .await
         .expect("the claim turn ends within its bound")
-        .expect("the claim turn")
+        .expect("the claim turn");
+    (turn, begun)
 }
 
 /// Takes the lock of `run` in an open transaction of `holder`.
@@ -158,10 +165,11 @@ async fn kept_after_a_failed_give_back() -> KeptClaim {
     let (holder, reader) = (h.db.connect().await, h.db.connect().await);
     take_the_run(&holder, run).await;
 
-    let (turn, armed) = tokio::join!(claim_turn(&worker), arm_once_claimed(&reader, &holder, run));
+    let ((turn, begun), armed) =
+        tokio::join!(claim_turn(&worker), arm_once_claimed(&reader, &holder, run));
 
     assert_eq!(armed, "ALREADY_CLAIMED");
-    assert!(turn.ready_to_dispatch.is_empty(), "{turn:?}");
+    assert!(begun.is_empty(), "{begun:?}");
     assert!(turn.confirmations.is_empty(), "{turn:?}");
     assert!(turn.unbegun.is_empty(), "{turn:?}");
     let entry = entry_of(&reader, run).await;
@@ -212,8 +220,8 @@ async fn a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_ru
 
     let started = Instant::now();
     let begun = loop {
-        let turn = claim_turn(&kept.worker).await;
-        if let Some(begun) = turn.ready_to_dispatch.into_iter().next() {
+        let (_turn, ready) = claim_turn(&kept.worker).await;
+        if let Some(begun) = ready.into_iter().next() {
             break begun;
         }
         assert!(started.elapsed() < SEEN_WITHIN, "no turn began the wake-up");

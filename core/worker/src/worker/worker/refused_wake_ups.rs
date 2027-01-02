@@ -37,7 +37,7 @@ impl WorkerCoordinator {
     /// quarantines them while wake-ups of other workflows begin in the same passes. A
     /// resume starts a quarantined run again.
     pub(super) async fn settle_refused_wake_ups(&self, pass: &WakeUpClaimPassOutcome) {
-        let crash_limit = match pass.ready_to_dispatch.is_empty() {
+        let crash_limit = match pass.begun_count == 0 {
             true => None,
             false => self.wake_up_policy.map(|policy| policy.wake_up_crash_limit),
         };

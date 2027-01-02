@@ -58,6 +58,8 @@
 )]
 
 mod attempt_confirmations;
+#[cfg(test)]
+mod begins_at_once_tests;
 mod boot;
 #[cfg(test)]
 mod changed_mode_tests;

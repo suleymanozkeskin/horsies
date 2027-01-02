@@ -1,6 +1,7 @@
 //! Live PostgreSQL tests of the claim turns of a worker that meet a run whose wake-up
 //! begin the database refuses each time.
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use tokio_postgres::Client;
@@ -66,19 +67,18 @@ async fn refuse(h: &GraphTestHarness, client: &Client, run: Uuid, refuses: Refus
 /// One claim turn of `worker`, which holds the runs `held`: the runs that it began.
 async fn turn(worker: &WorkerCoordinator, held: &[Uuid]) -> Vec<Uuid> {
     let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
-    worker
+    let mut begun = Vec::new();
+    let _turn = worker
         .run_wake_up_claim_turn(
             &modes,
             SEATS.get(),
             held.to_vec(),
             &CancellationToken::new(),
+            |wake_up| begun.push(wake_up.workflow_run_id),
         )
         .await
-        .expect("a refused begin does not fail the turn")
-        .ready_to_dispatch
-        .into_iter()
-        .map(|begun| begun.workflow_run_id)
-        .collect()
+        .expect("a refused begin does not fail the turn");
+    begun
 }
 
 /// The state of the wake-up entry of `run`, and whether it is due later. `None`: no entry.
@@ -365,4 +365,45 @@ async fn set_deadline(client: &Client, run: Uuid, offset: &str) {
         .await
         .expect("set the deadline");
     assert_eq!(changed, 1);
+}
+
+/// Each turn claims a refused run with two healthy runs beside it: both healthy
+/// runs begin in every turn, and the refused run is settled and quarantined at
+/// the crash limit.
+#[tokio::test]
+async fn refused_begins_beside_two_healthy_runs_settle_the_refused_and_begin_both_others() {
+    let h = fixture().await;
+    let client = h.db.connect().await;
+    let watched = WatchedTelemetry::new();
+    let worker = watched_worker(&h, &watched).await;
+    let refused = start_with_its_own_priority(&h).await;
+    refuse(&h, &client, refused, Refuses::TheBegin).await;
+    let mut held = Vec::new();
+    for count in 1..=CRASH_LIMIT {
+        let healthy_a = start_with_its_own_priority(&h).await;
+        let healthy_b = start_with_its_own_priority(&h).await;
+
+        let begun: HashSet<Uuid> = turn(&worker, &held).await.into_iter().collect();
+        assert_eq!(begun, HashSet::from([healthy_a, healthy_b]), "turn {count}");
+
+        held.push(healthy_a);
+        held.push(healthy_b);
+        if count < CRASH_LIMIT {
+            assert_eq!(entry_of(&client, refused).await, WAITS);
+            assert_eq!(crash_count_of(&client, refused).await, count);
+            assert_eq!(quarantine_reason_of(&client, refused).await, None);
+            due_now(&client, refused).await;
+        }
+    }
+    assert_eq!(
+        quarantine_reason_of(&client, refused).await,
+        Some(QuarantineReason::DatabaseStatementRefused.to_db_code())
+    );
+    assert_eq!(entry_of(&client, refused).await, None);
+    let refusals = u64::try_from(CRASH_LIMIT).expect("a count");
+    assert_eq!(
+        refusals_in_the_metric(&watched),
+        vec![(vec!["42501".to_owned()], SampleValue::Counter(refusals))]
+    );
+    h.teardown().await;
 }

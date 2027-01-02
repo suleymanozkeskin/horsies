@@ -156,10 +156,11 @@ fn log_released_unserved_versions(version_ids: &[i32]) {
 }
 
 /// Outcome of one [`WorkerCoordinator::run_wake_up_claim_turn`] execution.
+///
+/// Each begun wake-up is handed to the caller's receiver as soon as its own
+/// begin answers, so this summary holds only the remaining claims and counts.
 #[derive(Debug, Clone, Default)]
 pub struct WorkerWakeUpClaimTurn {
-    /// The begun wake-ups, for any seat of the budget that claimed them.
-    pub ready_to_dispatch: Vec<PreparedBegunWakeUp>,
     /// The claimed fresh-process confirmations, not begun: each begins on a
     /// fresh isolated child once that child is ready.
     pub confirmations: Vec<ClaimedWakeUp>,
@@ -1296,12 +1297,15 @@ impl WorkerCoordinator {
     /// one seat budget serves), strictly up to `free_seats` (zero prefetch).
     /// The claim skips `runs_held_by_worker`, the runs whose earlier wake-up
     /// this worker still holds ([`ClaimWakeUpsRequest::runs_held_by_worker`]).
+    /// Each begun wake-up clears its locked-run delay and goes to `on_begun`
+    /// as soon as its begin answers.
     pub async fn run_wake_up_claim_turn(
         &self,
         modes: &[ExecutionMode],
         free_seats: usize,
         runs_held_by_worker: Vec<Uuid>,
         stop: &CancellationToken,
+        mut on_begun: impl FnMut(PreparedBegunWakeUp),
     ) -> Result<WorkerWakeUpClaimTurn, WorkerCoordinatorError> {
         let routes: Vec<WakeUpClaimRouteInput> = self
             .wake_up_routes
@@ -1337,6 +1341,10 @@ impl WorkerCoordinator {
             &self.registered_workflow_versions,
             crash_limit,
             stop,
+            |wake_up| {
+                self.locked_runs.began(wake_up.workflow_run_id);
+                on_begun(wake_up);
+            },
         )
         .await
         .inspect_err(|_| {
@@ -1345,22 +1353,21 @@ impl WorkerCoordinator {
         if pass.left_claimed {
             self.note_wake_up_claim_reconcile_needed();
         }
-        for begun in &pass.ready_to_dispatch {
-            self.locked_runs.began(begun.workflow_run_id);
-        }
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
             .await;
         self.settle_refused_wake_ups(&pass).await;
         log_released_unserved_versions(&pass.released_unserved_version_ids);
 
         Ok(WorkerWakeUpClaimTurn {
-            ready_to_dispatch: pass.ready_to_dispatch,
             confirmations: pass.confirmations,
             unbegun: pass.unbegun,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
             settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
-            left: pass.left,
+            left: match pass.left_claimed {
+                true => LeftInRoutes::NotRead,
+                false => pass.left,
+            },
         })
     }
 
@@ -2645,16 +2652,18 @@ mod tests {
 
         let stop = CancellationToken::new();
         let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
+        let mut ready = Vec::new();
         let turn = coord
-            .run_wake_up_claim_turn(&modes, 3, Vec::new(), &stop)
+            .run_wake_up_claim_turn(&modes, 3, Vec::new(), &stop, |wake_up| {
+                ready.push(wake_up);
+            })
             .await
             .unwrap();
         assert!(turn.worker_live);
-        assert_eq!(turn.ready_to_dispatch.len(), 3);
+        assert_eq!(ready.len(), 3);
 
         // Hold run 0 locally in LiveWakeUps; runs 1 & 2 suffer shared child crash -> solo ISOLATED + incident!
-        let by_id: HashMap<Uuid, PreparedBegunWakeUp> = turn
-            .ready_to_dispatch
+        let by_id: HashMap<Uuid, PreparedBegunWakeUp> = ready
             .into_iter()
             .map(|wake_up| (wake_up.workflow_run_id, wake_up))
             .collect();
@@ -2776,12 +2785,21 @@ mod tests {
         run: Uuid,
         stop: &CancellationToken,
     ) -> PreparedBegunWakeUp {
+        let mut ready = Vec::new();
         let turn = coord
-            .run_wake_up_claim_turn(&[ExecutionMode::SharedAsync], 1, Vec::new(), stop)
+            .run_wake_up_claim_turn(
+                &[ExecutionMode::SharedAsync],
+                1,
+                Vec::new(),
+                stop,
+                |wake_up| {
+                    ready.push(wake_up);
+                },
+            )
             .await
             .expect("the claim turn");
-        let [begun] = turn.ready_to_dispatch.as_slice() else {
-            panic!("one wake-up is begun: {turn:?}");
+        let [begun] = ready.as_slice() else {
+            panic!("one wake-up is begun: {ready:?}, {turn:?}");
         };
         assert_eq!(begun.workflow_run_id, run);
         begun.clone()

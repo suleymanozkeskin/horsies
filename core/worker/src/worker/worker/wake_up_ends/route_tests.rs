@@ -205,13 +205,20 @@ pub(in crate::worker::worker) async fn start_with_its_own_priority(h: &GraphTest
 /// turn finds none.
 async fn next_wake_up(worker: &WorkerCoordinator) -> Option<PreparedBegunWakeUp> {
     let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
-    worker
-        .run_wake_up_claim_turn(&modes, 1, Vec::new(), &CancellationToken::new())
+    let mut begun = Vec::new();
+    let _turn = worker
+        .run_wake_up_claim_turn(
+            &modes,
+            1,
+            Vec::new(),
+            &CancellationToken::new(),
+            |wake_up| {
+                begun.push(wake_up);
+            },
+        )
         .await
-        .expect("the claim turn")
-        .ready_to_dispatch
-        .into_iter()
-        .next()
+        .expect("the claim turn");
+    begun.into_iter().next()
 }
 
 /// Settles the death of a child process that ran only `wake_up`, after

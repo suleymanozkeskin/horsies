@@ -1012,7 +1012,7 @@ pub fn core_pool_of_one_for_test_url(url: &str, checkout_wait_seconds: u32) -> C
 /// checkouts, as the pool of a worker. Connects to nothing until the first
 /// checkout.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
+pub fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = size;
     config.max_overflow = 0;

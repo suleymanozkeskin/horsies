@@ -117,6 +117,7 @@ async fn one_round(
         limit: ClaimLimit::from_constant(16),
         runs_held_by_worker: held.iter().copied().collect(),
     };
+    let mut begun = Vec::new();
     let pass = run_wake_up_claim_and_begin_pass(
         &h.pool,
         StatementLog::Off,
@@ -124,17 +125,11 @@ async fn one_round(
         &RegisteredWorkflowVersions::default(),
         None,
         &CancellationToken::new(),
+        |wake_up| begun.push(wake_up.workflow_run_id),
     )
     .await;
     let (pass, needs_reconcile) = match pass {
-        Ok(outcome) => (
-            Ok(outcome
-                .ready_to_dispatch
-                .iter()
-                .map(|wake_up| wake_up.workflow_run_id)
-                .collect()),
-            outcome.left_claimed,
-        ),
+        Ok(outcome) => (Ok(begun), outcome.left_claimed),
         Err(error) => (Err(error.to_string()), true),
     };
     let (refused_generation, healthy_entry_state) = entries_after(h, refused, healthy).await;
@@ -226,4 +221,53 @@ async fn a_run_whose_begin_is_refused_each_time_does_not_stop_the_wake_ups_after
     );
     h.teardown().await;
     assert!(healthy_began, "{report}");
+}
+
+/// The database refuses the begin of one run with two healthy runs beside it in
+/// the same claim pass: the pass puts the refused run in `refused`, leaves
+/// `left_claimed` false, and hands both healthy runs over.
+#[tokio::test]
+async fn a_refused_begin_beside_two_healthy_runs_hands_over_both_others() {
+    let spec = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(WORKFLOW)
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(spec)).await;
+    let refused = h.start_graph(WORKFLOW, 1, b"{}").await;
+    let healthy_a = h.start_graph(WORKFLOW, 1, b"{}").await;
+    let healthy_b = h.start_graph(WORKFLOW, 1, b"{}").await;
+    let leaf = h.run_leaf_of(refused).await;
+    refuse_updates_of(&h, &leaf, refused).await;
+
+    let request = ClaimWakeUpsRequest {
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
+        routes: h.all_wake_up_routes(),
+        limit: ClaimLimit::from_constant(16),
+        runs_held_by_worker: Vec::new(),
+    };
+    let mut begun = Vec::new();
+    let outcome = run_wake_up_claim_and_begin_pass(
+        &h.pool,
+        StatementLog::Off,
+        &request,
+        &RegisteredWorkflowVersions::default(),
+        None,
+        &CancellationToken::new(),
+        |wake_up| begun.push(wake_up.workflow_run_id),
+    )
+    .await
+    .expect("the wake-up claim pass");
+
+    assert!(!outcome.left_claimed);
+    assert_eq!(outcome.begun_count, 2);
+    assert_eq!(
+        begun.into_iter().collect::<HashSet<Uuid>>(),
+        HashSet::from([healthy_a, healthy_b])
+    );
+    let [refusal] = outcome.refused.as_slice() else {
+        panic!("expected one refused wake-up: {:?}", outcome.refused);
+    };
+    assert_eq!(refusal.claimed.workflow_run_id, refused);
+    assert_eq!(refusal.sqlstate, "42501");
+    h.teardown().await;
 }
