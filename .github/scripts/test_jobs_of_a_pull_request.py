@@ -1,10 +1,12 @@
-"""A pull request starts the jobs of tests.yml that its changed files need, by the dependency graph."""
+"""A pull request and a push start the jobs of tests.yml that their changed files need, by the dependency graph."""
 
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -115,3 +117,78 @@ def test_a_pull_request_has_the_reach_of_the_release_run(monkeypatch: pytest.Mon
     assert repository_graph.main() == 0
     assert asked == [repository_graph.Run.RELEASE]
     assert capsys.readouterr().out == 'jobs=,rust-e2e,rust-scenarios,rust,\n'
+
+
+@dataclass(frozen=True, slots=True)
+class Pushes:
+    """A branch with two merges in a row, of the Rust client and then of a page, and a commit beside it."""
+
+    repository: Path
+    first: str
+    rust: str
+    page: str
+    beside: str
+
+
+@pytest.fixture(scope='module')
+def pushes(tmp_path_factory: pytest.TempPathFactory) -> Pushes:
+    place = tmp_path_factory.mktemp('pushes')
+
+    def git(*arguments: str) -> str:
+        identity = ('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null')
+        return subprocess.run(['git', *identity, *arguments], cwd=place, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(name: str) -> str:
+        with (place / name).open('a', encoding='utf-8') as file:
+            file.write('\n')
+        git('commit', '-qam', name)
+        return git('rev-parse', 'HEAD')
+
+    packed = subprocess.run(['git', 'archive', 'HEAD'], cwd=ROOT, capture_output=True, check=True).stdout
+    subprocess.run(['tar', '-x', '-C', str(place)], input=packed, check=True)
+    # The programs of this tree, which can have changes that are not committed.
+    for name in ('scripts/repository_graph.py', 'scripts/repository_graph.toml', '.github/workflows/tests.yml'):
+        shutil.copy(ROOT / name, place / name)
+    git('init', '-q')
+    git('add', '-A')
+    git('commit', '-qm', 'first')
+    first = git('rev-parse', 'HEAD')
+    beside = commit('Cargo.toml')
+    git('checkout', '-q', '--detach', first)
+    rust = commit('clients/rust/perennial/src/runs.rs')
+    return Pushes(place, first, rust, commit('website/src/content/docs/benchmarks.md'), beside)
+
+
+def jobs_of_a_push(pushes: Pushes, before: str, after: str) -> set[str]:
+    done = subprocess.run(
+        [sys.executable, '-I', 'scripts/repository_graph.py', '--jobs-of-a-push-after', before, '--head', after], cwd=pushes.repository, capture_output=True, text=True, check=True
+    )
+    return set(done.stdout.strip().removeprefix('jobs=').strip(',').split(','))
+
+
+def test_a_push_starts_the_jobs_of_its_own_files(pushes: Pushes) -> None:
+    assert jobs_of_a_push(pushes, pushes.rust, pushes.page) == TEXTS_OF_A_PAGE
+
+
+def test_a_push_of_two_merges_starts_the_jobs_of_both(pushes: Pushes) -> None:
+    assert jobs_of_a_push(pushes, pushes.first, pushes.page) == TEXTS_OF_A_PAGE | RUST_CLIENT
+
+
+@pytest.mark.parametrize('before', ['0' * 40, '', 'f' * 40, 'HEAD~1', 'beside'])
+def test_a_push_without_a_usable_commit_before_it_starts_every_job(pushes: Pushes, before: str) -> None:
+    assert jobs_of_a_push(pushes, pushes.beside if before == 'beside' else before, pushes.page) == set(DECLARED)
+
+
+def test_the_workflow_asks_for_each_event_in_its_own_way() -> None:
+    step = next(step for step in JOBS['scope']['steps'] if step.get('id') == 'choose')
+    assert step['env']['BEFORE_SHA'] == '${{ github.event.before }}'
+    for event, asked in {'pull_request': ['--base', 'the base', '--jobs'], 'push': ['--jobs-of-a-push-after', 'before'], 'merge_group': ['--every-job'], 'workflow_dispatch': ['--every-job']}.items():
+        script = re.search(r'case .*?esac', step['run'], re.S)
+        assert script
+        done = subprocess.run(['bash', '-c', script[0] + "\nprintf '%s\\n' \"${asked[@]}\""], env={'GITHUB_EVENT_NAME': event, 'BASE_SHA': 'the base', 'BEFORE_SHA': 'before'}, capture_output=True, text=True, check=True)
+        assert done.stdout.splitlines() == asked, event
+
+
+def test_the_run_of_a_push_is_not_replaced_by_the_next_one() -> None:
+    """Its run has only the jobs of its own files. A cancelled one would leave them untested."""
+    assert "${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}" in yaml.safe_load(WORKFLOW)['concurrency']['group']

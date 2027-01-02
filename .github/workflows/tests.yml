@@ -83,9 +83,10 @@ on:
 
 # In a called run github.workflow is the name of the calling workflow, so a run
 # of the full suite and a run of this workflow on one ref do not cancel each other.
-# A run with a smaller scope does not cancel a run of every job either.
+# A run with a smaller scope does not cancel a run of every job either. Each push to main has a group of its own: its run
+# has only the jobs of its own files, so the run of a later push does not replace it.
 concurrency:
-  group: unit-tests-${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope || 'full' }}
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope || 'full' }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -646,7 +647,7 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-  # Chooses the jobs. A pull request runs the ones that its changed files need, a landing run the ones of its plan, and every other
+  # Chooses the jobs. A pull request and a push run the ones that their changed files need, a landing run the ones of its plan, and every other
   # event each job of its scope.
   scope:
     runs-on: ubuntu-latest
@@ -698,21 +699,24 @@ jobs:
         shell: bash
         run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # A pull request starts the jobs that its changed files need: scripts/repository_graph.toml says which targets a job has. Every
-      # other run of every job starts each of them. A job that is left out counts as passed for a required check.
+      # A pull request and a push start the jobs that their changed files need: scripts/repository_graph.toml says which targets a job
+      # has. A run that is started by hand, a merge group and the release run start each job. So does a push with no usable commit
+      # before it. A job that is left out counts as passed for a required check.
       - name: Choose the jobs
         id: choose
         if: inputs.scope != 'landing'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            python3 -I scripts/repository_graph.py --base "$BASE_SHA" --jobs 2> "$RUNNER_TEMP/reasons" | tee -a "$GITHUB_OUTPUT" || { cat "$RUNNER_TEMP/reasons"; exit 1; }
-            { echo 'The jobs of this pull request, each with its reason:'; cat "$RUNNER_TEMP/reasons"; } | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            python3 -I scripts/repository_graph.py --every-job | tee -a "$GITHUB_OUTPUT"
-          fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) asked=(--base "$BASE_SHA" --jobs) ;;
+            push) asked=(--jobs-of-a-push-after "$BEFORE_SHA") ;;
+            *) asked=(--every-job) ;;
+          esac
+          python3 -I scripts/repository_graph.py "${asked[@]}" 2> "$RUNNER_TEMP/reasons" | tee -a "$GITHUB_OUTPUT" || { cat "$RUNNER_TEMP/reasons"; exit 1; }
+          { echo 'The chosen jobs, each with its reason:'; cat "$RUNNER_TEMP/reasons"; } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

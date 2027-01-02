@@ -2,7 +2,7 @@
 """The dependency graph of the repository: a change gives the test targets that it can turn red.
 
     python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--json]
-    python3 -I scripts/repository_graph.py --base <ref> --jobs | --every-job
+    python3 -I scripts/repository_graph.py --base <ref> --jobs | --jobs-of-a-push-after <commit> | --every-job
 
 The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
 - a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
@@ -14,6 +14,7 @@ A file that no rule owns starts every target, and `faults` names the rule to add
 any more. .github/scripts/test_repository_graph.py is red while there is one.
 `--jobs` prints one line for $GITHUB_OUTPUT, `jobs=,<job>,<job>,`, with the jobs of .github/workflows/tests.yml that a pull request needs, and says
 why on the standard error. `--every-job` prints the line with each of them.
+`--jobs-of-a-push-after` does the same for a push, from the commit that the branch had before it. Without a usable one it prints each job.
 Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
 """
 from __future__ import annotations
@@ -346,6 +347,14 @@ def git(repository: Path, *arguments: str) -> str:
     return subprocess.run(['git', *arguments], cwd=repository, capture_output=True, text=True, check=True).stdout
 
 
+def is_below(repository: Path, commit: str, head: str) -> bool:
+    """Whether `commit` is a commit in the history of `head`. The event of a new branch gives forty zeros, and a forced push a commit
+    that is in no history here."""
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        return False
+    return subprocess.run(['git', 'merge-base', '--is-ancestor', commit, head], cwd=repository, capture_output=True, check=False).returncode == 0
+
+
 @contextmanager
 def tree_of(repository: Path, commit: str) -> Iterator[Path]:
     """A folder with the files of `commit` that a graph reads. It goes away at the end."""
@@ -392,7 +401,14 @@ def main() -> int:
     parser.add_argument('--json', action='store_true', help='print one JSON object for landing-turn: the chosen targets, and the facts of every target')
     parser.add_argument('--jobs', action='store_true', help='print the jobs that a pull request starts')
     parser.add_argument('--every-job', action='store_true', help='print each job that a pull request can start')
+    parser.add_argument('--jobs-of-a-push-after', metavar='COMMIT', help='print the jobs of a push; COMMIT is the one that the branch had before')
     given = parser.parse_args()
+    if given.jobs_of_a_push_after is not None:
+        if is_below(REPOSITORY, given.jobs_of_a_push_after, given.head):
+            given.base, given.jobs = given.jobs_of_a_push_after, True
+        else:
+            print(f'each job, because no commit {given.jobs_of_a_push_after!r} is below {given.head}', file=sys.stderr)
+            given.every_job = True
     if given.every_job:
         print(line_of_the_jobs(tomllib.loads(DECLARED.read_text(encoding='utf-8'))['jobs']))
         return 0
