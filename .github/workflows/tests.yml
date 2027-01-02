@@ -1690,7 +1690,7 @@ jobs:
         run: .github/scripts/check-generated-files.sh
 
       - name: Run the tests of the CI scripts
-        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts ci
+        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
