@@ -19,8 +19,8 @@ from tests.e2e.scenarios.programs.common import RETRY_DELAY, SELF_STOP_AFTER
 
 @dataclass(frozen=True, slots=True)
 class RunChoice:
-    """What the caller of a long run chooses. The first run of the lead's decision (2 January 2027): 15 minutes of
-    faults, at most 20,000 runs, 8 callers, 2 observers, 4 workers."""
+    """What the caller of a long run chooses: the seed, the time of the faulted phase, the most runs, the callers,
+    observers and workers, and the fault kinds."""
 
     seed: int
     faulted_phase: timedelta
