@@ -318,7 +318,7 @@ def _end_word(outcome: RawValue) -> str:
     return 'FAILED'
 
 
-def _wait_raw(outcome: RawValue) -> RawRecord:
+def wait_raw(outcome: RawValue) -> RawRecord:
     outcome_class, reason_code = type(outcome).__name__, _reason_code(outcome)
     if isinstance(outcome, (perennial.StillOpen, perennial.NotRead)):
         return {'ended': False, 'end': None, 'outcome_class': outcome_class, 'reason_code': reason_code}
@@ -409,7 +409,7 @@ def _read_ledger(url: str) -> RawRecord:
     }
 
 
-async def _capture_async(
+async def capture_database(
     scenario_url: str, definitions: perennial.Definitions | None, value_codec: perennial.ValueCodec | None, calls: list[RawRecord],
 ) -> RawRecord:
     created = perennial.AsyncPerennial.create(
@@ -447,7 +447,7 @@ async def _capture_async(
                 'form': form,
                 'history': history,
                 'steps': steps,
-                'wait': _wait_raw(waited),
+                'wait': wait_raw(waited),
                 'state': _state_raw(state),
             }
         task_runs: RawRecord = {}
@@ -461,7 +461,7 @@ async def _capture_async(
             state = await app.state(ref_task)
             task_runs[task_id.to_text()] = {
                 'attempts': [_attempt_raw(attempt) for attempt in attempts_read.value],
-                'wait': _wait_raw(waited),
+                'wait': wait_raw(waited),
                 'state': _state_raw(state),
             }
         return {
@@ -480,7 +480,7 @@ def _capture(nodeid: str, scenario_url: str, recorder: Recorder) -> None:
     target = environment.history_capture_file()
     if not target:
         return
-    raw = asyncio.run(_capture_async(scenario_url, recorder.definitions, recorder.value_codec, recorder.calls))
+    raw = asyncio.run(capture_database(scenario_url, recorder.definitions, recorder.value_codec, recorder.calls))
     raw['scenario'] = nodeid
     path = Path(target)
     path.parent.mkdir(parents=True, exist_ok=True)

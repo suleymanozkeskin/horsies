@@ -89,6 +89,8 @@ class RefusedAnswer(Enum):
     NOT_SENT = 'NotSent'
     NOT_STARTED = 'NotStarted'
     NOT_SIGNALED = 'NotSignaled'
+    KEY_CONFLICT = 'KeyConflict'
+    """The key names a run of another request; the call wrote nothing."""
 
 
 class UnknownAnswer(Enum):

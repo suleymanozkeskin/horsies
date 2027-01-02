@@ -220,7 +220,8 @@ def _second_run_findings(scenario: str, calls: Calls) -> list[Finding]:
 
 def _refused_call_findings(scenario: str, calls: Calls) -> list[Finding]:
     """A refused call wrote nothing: no task run carries its key, unless another call of that key was accepted or is
-    unknown; an `AlreadySent` or `AlreadyStarted` names a run of an earlier call of its key."""
+    unknown; an `AlreadySent` or `AlreadyStarted` names a run of an earlier call of its key; an equal keyed call never
+    meets `KeyConflict` (the calls of one key in a long run carry one input)."""
     findings: list[Finding] = []
     answered: dict[str, list[tuple[Reply, Record]]] = defaultdict(list)
     for op_id, (invoke, _record) in sorted(calls.invokes.items()):
@@ -230,6 +231,11 @@ def _refused_call_findings(scenario: str, calls: Calls) -> list[Finding]:
     for key, replies in sorted(answered.items()):
         wrote = [record for reply, record in replies if not isinstance(reply, CallRefused)]
         for position, (reply, record) in enumerate(replies):
+            if isinstance(reply, CallRefused) and reply.answer is RefusedAnswer.KEY_CONFLICT:
+                findings.append(Finding(
+                    'maybe_resolved_one_way', scenario, f'key {key}', 'the run of the key for an equal keyed call',
+                    'KeyConflict: every call of a key in a long run has the same input', (evidence(record),),
+                ))
             if isinstance(reply, CallRefused) and reply.answer is RefusedAnswer.NOT_SENT \
                     and calls.runs_of_key.get(key) and not wrote:
                 findings.append(Finding(

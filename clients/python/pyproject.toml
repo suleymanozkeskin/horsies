@@ -126,6 +126,9 @@ extraPaths = [
     "../../spec/programs/python",
     "../../spec/programs/python/acme_billing/src",
     "../../spec/programs/python/acme_billing/tests",
+    # The repository root: the long run of the history checker (tests/e2e/history/long_run) uses the fault proxy of
+    # faults/tier1/harness.
+    "../..",
 ]
 
 
